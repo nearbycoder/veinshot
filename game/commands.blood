@@ -23,6 +23,7 @@ const TILT: u64 = 18
 const CYCLE: u64 = 19
 const CENTER: u64 = 20
 const SOUND: u64 = 21
+const RESUME: u64 = 22
 
 fn Run.command(mut r: Run, mut p: Profile, code: u64, arg: u64) {
     if code == TODAY { r.day = arg; return }
@@ -51,7 +52,9 @@ fn Run.command(mut r: Run, mut p: Profile, code: u64, arg: u64) {
         r.charge = 0.0
         return
     }
+    if code == BROWSE && r.state == PAUSE && arg <= 1 { r.page = arg; return }
     if code == BACK {
+        if r.state == PAUSE && r.page != 0 { r.page = 0; return }
         if r.state == PAUSE { r.state = PLAY }
         else if r.state >= ARMORY { r.state = r.parent }
         else if r.state == WON || r.state == FINISHED || r.state == LOST { r.state = LOBBY; r.parent = LOBBY; r.gun = p.gun }
@@ -62,9 +65,10 @@ fn Run.command(mut r: Run, mut p: Profile, code: u64, arg: u64) {
         r.retry(p)
         return
     }
-    if code == DRAFT { r.next(p,arg); return }
+    if code == DRAFT { r.next(mut p,arg); return }
     if code == LOAD_GUN { r.reload(); return }
     if code == SLOW { r.activate(mut p); return }
+    if code == RESUME && r.state == LOBBY { r.resume(p); return }
     if code == BEGIN && (r.state == LOBBY || r.state == MAP) { r.begin(p,CAMPAIGN,arg); return }
     if code == SERIES && r.state == LOBBY { r.begin(p,arg,0); return }
     if code == OPEN && arg >= ARMORY && arg <= HELP && (r.state == LOBBY || r.state == PAUSE || r.state == WON || r.state == FINISHED) {
@@ -171,6 +175,18 @@ fn option_value(key: u64, i: u64) -> str {
     }
 }
 
+fn epitaph(room: u64) -> str {
+    match room {
+        5 => "His last payment bounced."
+        11 => "Clocked out. Permanently."
+        17 => "Finally, some dead air."
+        23 => "Seven years of bad luck. For her."
+        29 => "Even eternity has a deadline."
+        35 => "Saint Vey is silent. No refunds."
+        _ => ""
+    }
+}
+
 fn label(category: u64, id: u64) -> str {
     match category {
         0 => chapter(id).name
@@ -197,6 +213,7 @@ fn label(category: u64, id: u64) -> str {
         21 => "${(weapon(id).reload*1000.0).round().to_u64()}"
         22 => "${(weapon(id).delay*1000.0).round().to_u64()}"
         23 => reward_name(id)
+        24 => epitaph(id)
         _ => ""
     }
 }

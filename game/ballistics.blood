@@ -91,13 +91,20 @@ fn Run.hurt(mut r: Run, at: math.Vec3) {
     r.note(8)
 }
 
-fn Run.score(mut r: Run, value: u64) {
+fn Run.credit(mut r: Run, value: u64, at: math.Vec3) {
+    r.points += value
+    r.arena.cue(POINTS,at,value)
+    r.mark = 0.115
+}
+
+fn Run.score(mut r: Run, value: u64, at: math.Vec3) {
     r.streak += 1
     r.peak = std.num.max(r.peak,r.streak)
     r.chain_time = 3.2
-    r.points += value * (10 + std.num.min(20u64,r.streak-1)) / 10
+    let gain = value * (10 + std.num.min(20u64,r.streak-1)) / 10
+    r.credit(gain,at)
+    if r.message == 1 || r.message == 14 || (r.message == 6 && r.arena.wards() == 0) { r.message_time = 0.0 }
     r.meter = std.f32.min(1.0,r.meter + 0.12 + 0.1 * r.boon[3].to_f32())
-    r.mark = 0.115
 }
 
 fn Run.protected(r: Run, p: Piece) -> bool {
@@ -140,10 +147,10 @@ fn Run.damage(mut r: Run, id: u64, amount: i64, bypass: bool) -> bool {
     if hp <= 0 {
         r.arena.pieces[id].active = false
         r.kills += 1
-        r.score(if p.kind == BOSS { 1500 } else if p.enemy() { 240 } else { 120 })
+        r.score(if p.kind == BOSS { 1500 } else if p.enemy() { 240 } else { 120 },p.pos)
         r.arena.cue(BREAK,p.pos,p.kind)
     } else {
-        r.score(60)
+        r.score(60,p.pos)
         r.arena.cue(GRAZE,p.pos,p.kind)
     }
     true
@@ -168,7 +175,7 @@ fn Run.blast(mut r: Run, pos: math.Vec3, radius: f32, power: i64) -> bool {
                 r.arena.pieces[i].active = false
                 chain[count] = p.pos
                 count += 1
-                r.points += 55
+                r.credit(55,p.pos)
                 success = true
             } else if p.kind == GLASS {
                 r.arena.pieces[i].active = false
@@ -218,6 +225,7 @@ fn Run.switch_on(mut r: Run, id: u64) -> bool {
             r.note(2)
             return false
         }
+        if r.message == 2 { r.message_time = 0.0 }
         r.arena.next_bell += 1
     }
     // A wheel ratchets into place. Pellets, echoes and held fire must never
@@ -240,7 +248,12 @@ fn Run.switch_on(mut r: Run, id: u64) -> bool {
     }
     r.arena.pieces[id].lit = !p.lit
     r.arena.pieces[id].flash = 0.22
-    if p.kind != CRANK { r.points += 60 }
+    // Restarting a bell sequence may relight its notes, never pay for them twice.
+    if p.kind != CRANK && !p.credited {
+        r.arena.pieces[id].credited = true
+        r.credit(60,p.pos)
+    }
+    if r.message == 7 { r.message_time = 0.0 }
     r.arena.cue(SPECIAL,p.pos,p.link)
     r.mark = 0.115
     true
@@ -270,14 +283,14 @@ fn Run.impact(mut r: Run, id: u64, amount: i64, bank: bool, gun: u64, rank: u64)
     }
     if p.kind == KEG {
         r.arena.pieces[id].active = false
-        r.points += 55
+        r.credit(55,p.pos)
         let _ = r.blast(p.pos,2.34,3)
         return true
     }
     if p.kind == GLASS {
         r.arena.pieces[id].active = false
         r.arena.cue(BREAK,p.pos,GLASS)
-        r.points += 25
+        r.credit(25,p.pos)
         return true
     }
     if !p.goal() {
@@ -301,7 +314,8 @@ fn Run.parry(mut r: Run, mut p: Profile, hit: Hit) {
     r.arena.bolts[hit.id].ttl = 0.0
     r.arena.cue(BOUNCE,hit.pos)
     r.award(mut p,12)
-    r.score(85)
+    r.score(85,hit.pos)
+    r.arena.cue(PARRIED,hit.pos)
     if !ward { return }
     r.rounds = std.num.min(r.mag(),r.rounds+1)
     r.ready = std.f32.min(0.14,r.ready)
@@ -353,6 +367,7 @@ fn Run.shoot(mut r: Run, mut profile: Profile, origin: math.Vec3, forward: math.
                 good = true
                 if bank {
                     r.rebounds += 1
+                    r.arena.cue(BANKED,hit.pos)
                     r.award(mut profile,2)
                     if gun == VESPER && rank == 2 { r.rounds = std.num.min(r.mag(),r.rounds+1) }
                 }
@@ -406,6 +421,7 @@ fn Run.fire(mut r: Run, mut p: Profile, origin: math.Vec3, dir: math.Vec3) {
     r.charge = 0.0
     r.began = true
     r.attempts += 1
+    if r.message == 9 || r.message == 13 { r.message_time = 0.0 }
     r.rounds -= 1
     r.recoil = if gun == HORNET { 0.46 } else { 1.0 }
     r.ready = spec.delay / (1.0 + 0.21 * r.boon[0].to_f32())

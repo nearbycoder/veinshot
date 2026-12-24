@@ -29,6 +29,8 @@ struct Effects {
     at: u64 = 0
     ring: u64 = 0
     seed: u64 = 8
+    collapse: f32 = 0.0
+    center: math.Vec3 = ORIGIN
 }
 
 fn Effects.new(mut w: bxr.World,a: Art) -> Effects {
@@ -67,6 +69,7 @@ fn Effects.new(mut w: bxr.World,a: Art) -> Effects {
 }
 
 fn Effects.reset(mut fx: Effects, mut w: bxr.World) {
+    fx.collapse = 0.0
     for i in 0..fx.sparks.len() { fx.sparks[i].life = 0.0; w.set_shown(fx.sparks[i].entity,false) }
     for i in 0..fx.waves.len() { fx.waves[i].life = 0.0; w.set_shown(fx.waves[i].entity,false) }
 }
@@ -150,7 +153,27 @@ fn Effects.step(mut fx: Effects, mut w: bxr.World, a: Art, r: Run, profile: Prof
         w.set_color(e,ink(color,(t.life*1830.0).to_u32()))
     }
     let budget = if reduced { 6u64 } else { 17u64 }
+    // Break the two wings, then the crown. Threshold crossings let the
+    // sequence survive a skipped frame without emitting a second fan.
+    if fx.collapse > 0.0 {
+        let prev = fx.collapse
+        fx.collapse -= dt
+        if prev > 0.22 && fx.collapse <= 0.22 {
+            for side in [-1.0f32,1.0] {
+                let joint = fx.center.add(v(1.54*side,0.47,0.0))
+                fx.burst(mut w,a,joint,GOLD,budget,1.76,false)
+                w.sound(6,joint,0.62,0.77)
+            }
+        }
+        if fx.collapse <= 0.0 {
+            let crown = fx.center.add(v(0.0,1.34,0.23))
+            fx.burst(mut w,a,crown,RED,budget*3,2.25,false)
+            w.sound(7,crown,0.93,0.63)
+            w.haptic(hand.to_u32(),0.44,85.0)
+        }
+    }
     for c in r.arena.cues {
+        if c.code >= POINTS { continue }
         let at = c.pos
         match c.code {
             0 => {
@@ -160,8 +183,15 @@ fn Effects.step(mut fx: Effects, mut w: bxr.World, a: Art, r: Run, profile: Prof
             }
             1 => {
                 let glass = c.value == GLASS
-                fx.burst(mut w,a,at,if glass { 0x88caff } else { RED },budget*2,1.18,glass)
-                w.sound(if glass { 6 } else { 9 },at,1.0,0.96+chance(fx.seed)*0.26)
+                if c.value == BOSS && !reduced {
+                    fx.center = at
+                    fx.collapse = 0.34
+                    fx.burst(mut w,a,at,EMBER,budget*3,2.57,false)
+                    w.sound(7,at,1.0,0.92)
+                } else {
+                    fx.burst(mut w,a,at,if glass { 0x88caff } else { RED },budget*2,1.18,glass)
+                    w.sound(if glass { 6 } else { 9 },at,1.0,0.96+chance(fx.seed)*0.26)
+                }
             }
             2 => { fx.burst(mut w,a,at,BLUE,budget,0.6,false); w.sound(5,at,0.88,1.0) }
             3 => { fx.burst(mut w,a,at,STEEL,budget/2,0.36,false); w.sound(8,at,0.66,0.54) }

@@ -13,6 +13,8 @@ export class AudioRack {
     this.context = null
     this.voices = new Set()
     this.buffers = []
+    this.loading = new Set()
+    this.waiting = new Map()
     this.music = []
     this.targets = []
     this.stopped = false
@@ -20,8 +22,15 @@ export class AudioRack {
     this.lastHead = new Float32Array(7)
     this.lastHead.fill(NaN)
   }
-  // Decoding is deferred until the first user gesture. An unavailable audio
-  // device cannot prevent boot, controls, or headset haptics from working.
+  // Decode the short recordings in parallel with the textures. This
+  // decoder has no speaker output. A real audio device opens on input only.
+  warm() {
+    if (!globalThis.OfflineAudioContext) return
+    try {
+      const decoder = new OfflineAudioContext(2,1,48000)
+      for (let i=0;i<12;i++) this.load(i,decoder)
+    } catch { /* Some browsers need a gesture even to decode. */ }
+  }
   unlock() {
     if (this.stopped || !globalThis.AudioContext) return
     if (this.context) {
@@ -45,12 +54,16 @@ export class AudioRack {
       this.stopped = true
     }
   }
-  async load(i) {
+  async load(i,decoder=this.context) {
+    if (this.buffers[i] || this.loading.has(i)) return
+    this.loading.add(i)
     try {
       const res = await fetch(clipURL(i))
       if (!res.ok) return
-      const buf = await this.context.decodeAudioData(await res.arrayBuffer())
+      const buf = await decoder.decodeAudioData(await res.arrayBuffer())
       this.buffers[i] = buf
+      const queued = this.waiting.get(i)
+      if (queued && performance.now()-queued.time < 160) this.play(i,...queued.args)
       if (i >= 12) {
         const gain = this.context.createGain()
         gain.gain.value = 0
@@ -63,6 +76,11 @@ export class AudioRack {
         this.targets[i-12] = -1
       }
     } catch (e) { console.warn('Silent clip',clips[i],e.message) }
+    finally {
+      this.loading.delete(i)
+      this.waiting.delete(i)
+      if (!this.buffers[i] && this.context && decoder!==this.context) this.load(i)
+    }
   }
   setSilent(mute) {
     if (!this.context || this.stopped) return
@@ -98,7 +116,11 @@ export class AudioRack {
   }
   play(id, volume, pitch = 1, x = NaN, y, z) {
     const ctx = this.context, buffer = this.buffers[id]
-    if (!buffer || !this.audible || this.voices.size >= MAX_SOURCES) return
+    if (!ctx || !this.audible || this.voices.size >= MAX_SOURCES) return
+    if (!buffer) {
+      if (this.loading.has(id)) this.waiting.set(id,{time:performance.now(),args:[volume,pitch,x,y,z]})
+      return
+    }
     const src = ctx.createBufferSource()
     src.buffer = buffer
     src.playbackRate.value = Math.max(0.2,pitch)

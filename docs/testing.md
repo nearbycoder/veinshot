@@ -8,12 +8,17 @@ Run commands from the repository root after [installing the toolchain](../README
 | --- | --- |
 | `npm test` | Blood type checking, unit and integration cases, a release web build, WASM interface, WebXR host tests, content, asset and link checks |
 | `BLOOD_NO_VERDICT_CACHE=1 blood test game` | Rerun Blood simulations without cached test results |
-| `npm run e2e` | Chromium, real pointer and touch events, a simulated Quest 3 WebXR session using IWER, the website, both galleries, playback, captions and offline reload |
+| `npm run e2e` | Chromium, real pointer and touch events, a simulated Quest 3 WebXR session using IWER, the website, both galleries, playback, captions, early taps, sound, saved gift choices, a mirror route, a weight puzzle and offline reload |
 | `npm run native:test` | 2,000 native vs WASM HUD snapshots, offscreen GLES readbacks, left and right views, listener movement and mute |
 | `npm run perf` | Two warmed tours, draw-list sizes and timings for 3,564 measured frames each in flat and simulated stereo modes |
+| `npm run openxr:test` | Optional [OpenXR session check](native.md#openxr-session-check) on Linux with Monado and the simulated device driver |
 | `npm run android` | ARM64 compilation and link, OpenXR loader checksum, library SONAMEs and entry points, manifest checks, ELF and ZIP alignment and APK signature validation |
 
 The seated simulation test fires the starting revolver, drags weights, intercepts projectiles and visits all 36 rooms with their chalices. A second sweep exercises all 288 room and unupgraded daily weapon combinations from a fresh room. These tests aim precisely at visible pieces and use the regular hit tests and cooldowns. They establish paths through the puzzles. They do not measure how easily a new player will find them or promise a perfect score.
+
+The star test checks that every chamber can earn three stars without drafted gifts. The reference run used Vesper, with its two permanent upgrades after five rooms. A separate sweep plays 365 complete UTC daily courses from 13 December 2026 through 12 December 2027, carrying health, gifts and locked equipment between rooms. A checkpoint test reloads before and after each campaign choice through the finale and checks that banked rewards stay unchanged.
+
+For a balance check, `blood test game -k "keeper timing" --show-output` varies aim within a disk about three degrees across its radius, samples positions ten times a second, delays consecutive trigger pulls by about 0.9 seconds and overlooks roughly 42% of volleys. It runs 12 deterministic samples per Keeper and difficulty. This is a regression check on the reaction windows. The test already knows the puzzles, so its success rates are unsuitable as player statistics.
 
 For browser screenshots, set `CAPTURE=1` before `npm run e2e`. Use `SECTIONS=overview,gameplay,arsenal,worlds,modes,how-to-play npm run screens -- 1440x900 390x844` for a responsive review. Captures and logs stay under `reports/`. Browser tests use a fresh temporary server per fixture. To test the deployed site with no game instrumentation, set `LIVE_URL=https://nearbycoder.github.io/veinshot/` when running `node --test tests/site.e2e.mjs`.
 
@@ -27,8 +32,8 @@ A Linux development run on an AMD Ryzen 9 8945HS, Node 26.10.0, Blood 0.0.19, re
 
 | Sample | Frame p50 | p95 | p99 | Peak draw groups | Peak triangles | WASM memory after both tours |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Flat | 0.131 ms | 0.175 ms | 0.486 ms | 61 | 82,262 | 3.625 MiB |
-| Stereo | 0.076 ms | 0.099 ms | 0.252 ms | 70 | 95,822 | 3.6875 MiB |
+| Flat | 0.071 ms | 0.085 ms | 0.110 ms | 61 | 82,262 | 3.625 MiB |
+| Stereo | 0.044 ms | 0.056 ms | 0.077 ms | 70 | 95,822 | 3.6875 MiB |
 
 Use `/play/?go=campaign&stats` for the browser's diagnostic overlay. It shows the observed animation callback rate, draw groups, triangles and module memory on the page. The headset compositor may report different rates. Use runtime profiling tools for device measurements.
 

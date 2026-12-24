@@ -23,7 +23,7 @@
 
 ## Four ways to play
 
-* **Campaign** has six districts of six chambers. Each ends with a three-stage Keeper. Retry the current room without losing the previous room's score or gifts. Campaign health refills between rooms. The room selector reopens completed rooms.
+* **Campaign** has six districts of six chambers. Each ends with a three-stage Keeper. Retry the current room without losing the previous room's score or gifts. Campaign health refills between rooms. The room selector opens any unlocked room with fresh run settings. Pause and select **Run gifts** to see the effects you carry and how many times each has stacked.
 * **Arcade** gives you five timed rooms followed by a Keeper. The clock resets in each room and remaining time earns bonus points. Health carries over.
 * **Survival** adds more enemies, tougher waves and faster movement. Every sixth wave features a Keeper. Survive as long as possible on one run.
 * **Daily challenge** draws four chambers, a Keeper and one fixed unmodified weapon. Standard difficulty, aim margin and base health are shared. A run in progress keeps its original date. Starting a new run after midnight UTC uses the new draw. Scores are personal bests on this device.
@@ -49,7 +49,7 @@ Every weapon has two permanent upgrades costing five and nine ichor. Your equipm
 * Finish room 6 for **Blood ward**. Shooting one bolt clears its entire volley and recovers a round. Room 18 adds **Reversal**, which sends damage back to the shooter. A Keeper behind intact seals stays safe.
 * Finish room 12 for one more starting heart outside the daily challenge. Both defensive arts work immediately in Arcade, Survival and Daily.
 * Earn one star for clearing, one for meeting par and one for at least 85% accuracy with no damage. The best star count and collected chalice are saved separately. In the campaign each new star pays one ichor, each new chalice two. Earning an achievement also pays two.
-* Chain damaging hits within 3.2 seconds for a rising multiplier. Bank shots, time left, chalices and accuracy contribute to your score. One heart, Haste or No focus each adds 50% to the room score. Brutal adds a further 25%. Choose difficulty and oath before starting a run.
+* Chain damaging hits within 3.2 seconds. Each successive hit adds 0.1 to the multiplier up to 3×. A miss or injury breaks the chain. Bank shots, time left, chalices and accuracy contribute to your score. One heart, Haste or No focus each adds 50% to the room score. Brutal adds a further 25%. Choose difficulty and oath before starting a run.
 
 ## Comfort and progress
 
@@ -57,4 +57,8 @@ See [the input table](../README.md#the-game). Default play is seated with no art
 
 The browser's first interaction enables sound. Adjust ambient motion, flashes, target palette, HUD size, aim assistance, gun hand and audio independently. The desk also works as a target for reload, swap, focus and pause. Accessible controls vary by input profile.
 
-The local profile stores unlocks, room stars, chalices, records, equipment and settings. A return visit starts a fresh run at your next chamber. Active combat, carried health, run score and drafted gifts end when you leave the run. From the web game menu choose **Settings → Sound & effects → Export save** to make a backup. Import from the same menu. Import asks before replacing progress. Native and browser profiles are separate.
+The local profile stores unlocks, room stars, chalices, records, equipment and settings. **Continue campaign** starts at the beginning of your next uncleared chamber with your gifts, max hearts, difficulty, oath and score. Closing after a clear but before picking a gift preserves the three offers. Choose **Claim gift** to pick up there. Retries reset the current chamber. Starting from **Rooms** gives you a fresh run and applies any new difficulty or oath. A side trip to an earlier room leaves your campaign checkpoint alone until you clear a new room. Finishing the campaign retires the checkpoint. Arcade, Survival and Daily are single-session runs.
+
+Use the copy icon on a browser results card for a plain-text score and play link. Daily cards include the run's UTC date. That link opens the current day's course. Results stay local until you choose where to paste them.
+
+From the web game menu choose **Settings → Sound & effects → Export save** to make a backup. Import from the same menu. Import asks before replacing progress. Native and browser profiles are separate.

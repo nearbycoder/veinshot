@@ -34,10 +34,11 @@ function fail(error) {
 
 async function launch() {
   resize(canvas)
+  const audio=new AudioRack()
+  audio.warm()
   const modes=supportedModes().catch(()=>({vr:false}))
   const {graphics,game,point}=await boot(canvas)
   const {x,status:s,profile:p}=game
-  const audio=new AudioRack()
   const display=new Display()
   const controls=new Controls(game,point,canvas,audio,enter)
   load(game)
@@ -106,7 +107,7 @@ async function launch() {
   function flat(now) {
     if (stopped || xr) return
     // A static menu should not cost a headset frame budget on a phone.
-    if (s[0]!==S.play && last && now-last<29 && s[0]===display.before[0]) {
+    if (s[0]!==S.play && now>=display.frozen && last && now-last<29 && s[0]===display.before[0]) {
       raf=requestAnimationFrame(flat)
       return
     }

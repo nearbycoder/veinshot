@@ -43,7 +43,12 @@ bool setup_graphics(Host *x) {
         if (supports("GL_OVR_multiview_multisampled_render_to_texture"))
             g->msaa=(PFNGLFRAMEBUFFERTEXTUREMULTISAMPLEMULTIVIEWOVRPROC)eglGetProcAddress("glFramebufferTextureMultisampleMultiviewOVR");
     }
+#ifdef __ANDROID__
     XrGraphicsBindingOpenGLESAndroidKHR graphics={XR_TYPE_GRAPHICS_BINDING_OPENGL_ES_ANDROID_KHR};
+#else
+    XrGraphicsBindingEGLMNDX graphics={XR_TYPE_GRAPHICS_BINDING_EGL_MNDX};
+    graphics.getProcAddress=eglGetProcAddress;
+#endif
     graphics.display=g->display;
     graphics.config=g->config;
     graphics.context=g->context;
@@ -121,7 +126,7 @@ void close_targets(Host *x) {
 static bool surfaces(Host *x,int64_t format) {
     Graphics *g=&x->gpu;
     if (!create_images(x,0,format) || (!g->multiview && !create_images(x,1,format))) return false;
-    g->renderer=renderer_create(&x->game,x->app->activity->assetManager,g->multiview!=NULL);
+    g->renderer=renderer_create(&x->game,x->assets,g->multiview!=NULL);
     return g->renderer!=NULL;
 }
 

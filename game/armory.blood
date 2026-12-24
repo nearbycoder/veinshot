@@ -136,11 +136,11 @@ fn boon_text(id: u64) -> str {
         0 => "Fire and reload faster"
         1 => "Two extra rounds per magazine"
         2 => "Heal one heart after each room"
-        3 => "Charge focus on every hit"
+        3 => "Gain extra focus on every hit"
         4 => "Add two damage to bank shots"
         5 => "Ten more seconds on each clock"
         6 => "Gain one heart and raise max life"
-        _ => "First round deals double damage"
+        _ => "Add base damage to the first round"
     }
 }
 

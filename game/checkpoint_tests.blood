@@ -1,0 +1,90 @@
+namespace veinshot
+
+test "each campaign boundary restores the same three choices and the exact selected gift once" {
+    let p = Profile {}
+    let data = [0u32; 128]
+    let r = Run.new()
+    r.command(mut p,RESUME,0)
+    for n in 0..ROOMS {
+        assert r.state == PLAY && r.room == n && r.round == n
+        r.attempts = n+1
+        r.hits = n+1
+        r.found = n%2 == 0
+        r.points += (n+1)*200
+        r.finish(mut p,true)
+        let score = r.points
+        let coins = p.coins
+        let choices = r.offers
+        let prize = r.prize
+        p.encode(mut data)
+        p = Profile.decode(data)
+        if n == ROOMS-1 {
+            assert r.state == FINISHED && p.checkpoint.next == 0
+            continue
+        }
+        assert p.checkpoint.next == n+1 && p.checkpoint.pending
+        r = Run.new()
+        r.command(mut p,RESUME,0)
+        assert r.state == WON && r.room == n && r.points == score
+        assert choices == r.offers && p.coins == coins && r.prize == prize
+        assert r.found == (n%2 == 0) && r.attempts == n+1 && r.hits == n+1
+        let choice = n % 3
+        let old = r.boon
+        r.command(mut p,DRAFT,choice)
+        r.command(mut p,DRAFT,choice)
+        let gift = choices[choice]
+        if gift < 8 { assert r.boon[gift] == old[gift]+1 }
+        assert !p.checkpoint.pending && r.state == PLAY
+        let expected = r.boon
+        let health = r.max_hp
+        let total = r.points
+        p.encode(mut data)
+        p = Profile.decode(data)
+        r = Run.new()
+        r.command(mut p,RESUME,0)
+        assert r.boon == expected && r.points == total && r.hp == health && p.coins == coins
+    }
+}
+
+test "a practice room and another mode leave the campaign checkpoint alone" {
+    let p = Profile {}
+    let r = Run.new()
+    r.begin(p,CAMPAIGN,0)
+    r.points = 201
+    r.finish(mut p,true)
+    let pending = p.checkpoint.score
+    r.command(mut p,HOME,0)
+    r.command(mut p,OPEN,MAP)
+    r.command(mut p,BEGIN,0)
+    r.points = 35
+    r.finish(mut p,true)
+    r.command(mut p,DRAFT,2)
+    r.command(mut p,HOME,0)
+    r.command(mut p,SERIES,DAILY)
+    r.finish(mut p,true)
+    r.command(mut p,DRAFT,1)
+    r.command(mut p,HOME,0)
+    r.command(mut p,RESUME,0)
+    assert r.state == WON && r.room == 0 && r.points == pending && r.mode == CAMPAIGN
+}
+
+test "older saves continue normally and corrupt checkpoints preserve the valid profile" {
+    let data = [0u32; 128]
+    let p = Profile { coins: 12 }
+    p.levels[0] = 3
+    p.encode(mut data)
+    let r = Run.new()
+    r.resume(Profile.decode(data))
+    assert r.state == PLAY && r.room == 1 && r.points == 0
+    data[35] = 1
+    data[39] = 593
+    data[124] = 3
+    data[117] = 99
+    let clean = Profile.decode(data)
+    assert clean.checkpoint.next == 0 && clean.cleared() == 1 && clean.coins == 12
+    data[117] = 0
+    data[37] = 1
+    assert Profile.decode(data).checkpoint.next == 0
+    data[35] = 99
+    assert Profile.decode(data).checkpoint.next == 0
+}

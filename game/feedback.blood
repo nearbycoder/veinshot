@@ -1,0 +1,105 @@
+/// Group the pellets or chained impacts in one frame into a single number.
+/// This keeps the next target legible even when several casks go at once.
+namespace veinshot
+
+const POINTS: u64 = 15
+const BANKED: u64 = 16
+const PARRIED: u64 = 17
+
+struct Mark {
+    text: bxr.ui.Text
+    shadow: bxr.ui.Text
+    anchor: math.Vec3 = ORIGIN
+    size: f32 = 1.0
+    age: f32 = 2.0
+}
+
+struct Tallies {
+    marks: Vec<Mark> = []
+    at: u64 = 0
+}
+
+fn Tallies.new(mut w: bxr.World, a: Art) -> Tallies {
+    let t = Tallies {}
+    for i in 0..4u64 {
+        let style = bxr.ui.TextStyle { size: 0.168, color: 0x1b0811, anchor: .Middle, align: .Center }
+        // Warm the glyph pool up front. set_int reuses its existing storage.
+        let shadow = bxr.ui.Text.new(mut w,a.ui,"CHAIN +99999",pose(ORIGIN),style)
+        shadow.show(mut w,false)
+        style.color = PAPER
+        let text = bxr.ui.Text.new(mut w,a.ui,"CHAIN +99999",pose(ORIGIN),style)
+        text.show(mut w,false)
+        t.marks.push(Mark { text,shadow })
+    }
+    t
+}
+
+fn Mark.hide(mut m: Mark, mut w: bxr.World) {
+    m.text.show(mut w,false)
+    m.shadow.show(mut w,false)
+    m.age = 2.0
+}
+
+fn Tallies.clear(mut t: Tallies, mut w: bxr.World) {
+    for i in 0..t.marks.len() { t.marks[i].hide(mut w) }
+}
+
+fn Mark.draw(mut m: Mark, mut w: bxr.World, eye_pos: math.Vec3, dt: f32) {
+    if m.age > 0.65 { return }
+    m.age += dt
+    if m.age >= 0.65 { m.hide(mut w); return }
+    let phase = m.age / 0.65
+    let drift = (1.0-(1.0-phase)*(1.0-phase))*0.41
+    let pos = m.anchor.add(v(0.0,m.size*(0.28+drift),0.0))
+    let orient = bxr.ui.facing(pos,eye_pos)
+    let ease = std.f32.min(1.0,(1.0-phase)*4.0)
+    let zoom = m.size*(1.0+0.16*std.f32.max(0.0,1.0-6.8*phase))*ease
+    let offset = orient.mul_vec3(v(0.011,-0.019,-0.012)).scale(zoom)
+    m.shadow.place_at(mut w,pose(pos.add(offset),orient),zoom)
+    m.text.place_at(mut w,pose(pos,orient),zoom)
+}
+
+fn Tallies.show(mut t: Tallies, mut w: bxr.World, r: Run, p: Profile, f: bxr.input.Frame) {
+    if p.options[OPT_MOTION] != 0 || r.state == VIEWER || r.state == PAUSE || r.state == LOBBY {
+        t.clear(mut w)
+        return
+    }
+    let score = 0u64
+    let hits = 0u64
+    let at = ORIGIN
+    let bank = false
+    let parry = false
+    for c in r.arena.cues {
+        if c.code == BANKED { bank = true }
+        if c.code == PARRIED { parry = true }
+        if c.code == POINTS {
+            if hits == 0 { at = c.pos }
+            hits += 1
+            score += c.value
+        }
+    }
+    let from = f.head.pos
+    if score != 0 {
+        let dir = at.sub(from)
+        let d = dir.length()
+        // Keep text behind the firing hand and just in front of the impact.
+        if d > 1.1 {
+            let prefix = if parry { "PARRY +" } else if bank { "BANK +" } else if hits > 1 { "CHAIN +" } else { "+" }
+            let col = if parry || bank { 0x7affffu32 } else if hits > 1 { MONEY } else { PAPER }
+            let reach = std.f32.max(1.21,d-0.84)
+            let wide = if f.mode == bxr.abi.MODE_FLAT && f.views[0].proj.y_axis.y < 1.0 { 1.43f32 } else { 1.0f32 }
+            let size = reach*0.151*wide*(if p.options[OPT_SIZE] != 0 { 1.15f32 } else { 1.0f32 })
+            let i = t.at
+            t.marks[i].anchor = from.add(dir.scale(reach/d))
+            t.marks[i].age = 0.0
+            t.marks[i].size = size
+            t.marks[i].shadow.set_int(mut w,prefix,score.to_i64())
+            t.marks[i].shadow.show(mut w,true)
+            t.marks[i].text.set_int(mut w,prefix,score.to_i64())
+            t.marks[i].text.set_color(mut w,col)
+            t.marks[i].text.show(mut w,true)
+            t.at = (i+1)%t.marks.len()
+        }
+    }
+    for i in 0..t.marks.len() { t.marks[i].draw(mut w,from,clamp(f.dt,0.0,0.075)) }
+}

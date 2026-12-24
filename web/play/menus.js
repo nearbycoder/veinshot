@@ -61,12 +61,12 @@ const frame = (title, sub, body, aside='', className='') =>
 function lobby(g) {
   const p=g.profile, n=cleared(p), room = Math.min(n,35)
   const stats = ['','Best  '+number(p[7]),p[5]+' waves',p[4]===g.status[48] ? 'Best  '+number(p[9]) : 'UTC']
-  const sub = n===36 ? 'Play finale' : n ? 'Continue campaign' : 'Start campaign'
+  const sub = n===36 ? 'Play finale' : p[39]>=512 ? 'Claim gift' : n ? 'Continue campaign' : 'Start campaign'
   return `<section class="lobby">
     <a class="home-link micro" href="../">${icon('back')} Back to site</a>
     <div class="wordmark"><img width="1012" height="232" src="../assets/wordmark.svg" alt="Veinshot"></div>
     <div class="campaign-line">
-      <button class="primary-run" ${key('begin',room)}>
+      <button class="primary-run" ${key('resume')}>
         ${icon('play')}<span><b>${sub}</b><span class="micro">${padded(room+1)} &nbsp;/&nbsp; ${g.label(0,room)}</span></span>
       </button>
       <button ${key('open',S.map)} title="Choose a chamber">${icon('map')}<span>Rooms</span><small>${n} / 36</small></button>
@@ -84,11 +84,29 @@ function lobby(g) {
   </section>`
 }
 
+const giftIcons=['reload','armory','drop','focus','swap','clock','cross','bolt','star','heart','target']
+
+function gifts(g) {
+  const s=g.status
+  const oath=s[46]?g.label(16,1400+s[46]):'No oath'
+  const sub=g.label(16,s[47])+' &nbsp; / &nbsp; '+oath
+  return frame('Run gifts',sub,`
+    <div class="carried">${giftIcons.slice(0,8).map((name,i)=>`
+      <div class="${s[52+i]?'active':''}">${icon(name)}
+        <div><b>${g.label(10,i)} &nbsp; ×${s[52+i]}</b><p>${g.label(11,i)}</p></div>
+      </div>`).join('')}</div>
+    <p class="subtext">Choose one gift after each room. Effects stack for the rest of this run.</p>
+    <div class="row-buttons">${button('back','Back to pause','back')}</div>`,'','gifts-panel')
+}
+
 function pause(g) {
   const s=g.status, p=g.profile
+  if (s[30]===1) return gifts(g)
+  const count=s.slice(52,60).reduce((n,v)=>n+v,0)
   return frame('Paused',originLabel(s),`
     <div class="pause-sub"><h2>${g.label(0,s[2])}</h2><p>${g.label(1,s[2])}</p>
       <div class="pause-stats"><span>${s[22]} / ${s[27]} shots</span><span>${number(s[9])} points</span>${s[25] ? icon('trophy') : ''}</div>
+      <button class="gift-button" ${key('page',1)}>${g.label(16,s[47])} &nbsp; / &nbsp; ${count} run gift${count===1?'':'s'} ${icon('next')}</button>
     </div>
     <div class="pause-buttons">
       ${button('back','Resume','play',0,'btn')}
@@ -98,7 +116,7 @@ function pause(g) {
       ${button('open','How to play','guide',S.help)}
       ${button('home','Main menu','back')}
     </div>
-    <p class="subtext">Progress saves after each room. Leaving ends this run.</p>`,cash(p),'pause-panel')
+    <p class="subtext">${s[1]===0 && s[2]===cleared(p)?'Your next visit starts at the beginning of this room. Earned gifts and earlier points are safe.':'Leaving ends this run. Your permanent unlocks are safe.'}</p>`,cash(p),'pause-panel')
 }
 function map(g) {
   const page=g.status[30], p=g.profile, n=cleared(p)
@@ -140,7 +158,7 @@ function armory(g) {
 
 function settings(g) {
   const page=g.status[30], p=g.profile
-  const tips = ['Difficulty and oaths apply on your next run. An oath adds 50% to your score. Daily runs use standard settings.',
+  const tips = ['New runs use these settings. Start from Rooms to change a saved campaign’s difficulty or oath. Oaths add 50% score.',
     'For seated play, choose Seated and Room scale. Every chamber can be solved without moving.',
     'Reduced motion stills decorative effects. Moving hazards stay active. Sound controls the master volume.']
   return frame('Settings','Preferences',tabs(groups.map(q=>q[0]),page)+`
@@ -172,10 +190,24 @@ function guide(g) {
     <div class="chapters">${help[page][1].map(([glyph,t,b])=>`<div>${icon(glyph)}<div><h2>${t}</h2><p>${b}</p></div></div>`).join('')}</div>`,'','guide-panel')
 }
 
+export function scoreText(g) {
+  const s=g.status,mode=s[1],day=g.profile[4]
+  const date=mode===3?' · '+new Date(day*86400000).toISOString().slice(0,10)+' UTC':''
+  const url=new URL('./',location.href)
+  url.searchParams.set('go',['campaign','arcade','survival','daily'][mode])
+  const room=g.label(0,s[2])
+  const outcome=s[0]===S.lost?'Fell at '+room:'Cleared '+room+' '+('★'.repeat(s[20]))
+  const stage=mode===2?'Wave '+(s[3]+1):mode===0?'Chamber '+padded(s[2]+1):'Room '+(s[3]+1)+'/'+counts[mode]
+  const oath=s[46]?' · '+g.label(16,1400+s[46]):''
+  const play=mode===3?'Play today’s draw':'Play'
+  return ['VEINSHOT · '+modes[mode]+date,number(s[9])+' pts · '+g.label(16,s[47])+oath,
+    stage+' · '+outcome+' · '+g.label(4,s[8]),play+' '+url.href].join('\n')
+}
+
 function result(g) {
   const s=g.status
   const win=s[0]!==S.lost, cleared=s[0]===S.won
-  const title=cleared?'Room cleared':win?(s[1]===0?'Last rites':'Run complete'):(s[26]?'Time ran out':'Bled dry')
+  const title=cleared?(s[41]?'Keeper slain':'Room cleared'):win?(s[1]===0?'Last rites':'Run complete'):(s[26]?'Time ran out':'Bled dry')
   const score=s[9]-s[39]
   const accuracy=s[22] ? Math.min(100,Math.floor(s[21]*100/s[22])) : 0
   let bonus = []
@@ -187,8 +219,10 @@ function result(g) {
     if (unlock) bonus.push(...unlock.split('  /  '))
   }
   return `<section class="result-panel">
+    <div class="copy-score">${small('copy','Copy score and play link','copy')}</div>
     <p class="micro">${originLabel(s)} &nbsp; / &nbsp; ${g.label(0,s[2])}</p>
     <h1>${title}</h1>
+    ${cleared && s[41]?`<p class="epitaph">${g.label(24,s[2])}</p>`:''}
     ${win ? stars(s[20]) : ''}
     <div class="result-stats">
       <div><b>${number(score)}</b>Room score</div>
@@ -200,7 +234,7 @@ function result(g) {
     ${cleared ? `<h2>Choose a gift to continue</h2>
       <div class="gifts">${[0,1,2].map(i=>{
         const id=s[32+i]
-        const glyph=['reload','armory','drop','focus','swap','clock','cross','bolt','star','heart','target'][id]
+        const glyph=giftIcons[id]
         return `<button ${key('next',i)}>${icon(glyph)}<span><b>${g.label(10,id)}</b><small>${g.label(11,id)}</small></span>${icon('next')}</button>`
       }).join('')}</div>` :
       `<p class="ending">${win?(s[1]===0?'Saint Vey is silent. No refunds.':'The city owes you a drink.') : g.label(1,s[2])}</p>`

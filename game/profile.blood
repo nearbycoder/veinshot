@@ -37,6 +37,7 @@ fn choices(i: u64) -> u64 {
 }
 
 struct Profile {
+    checkpoint: Checkpoint = Checkpoint {}
     levels: [u64; 36] = [0u64; 36]
     relics: [u64; 36] = [0u64; 36]
     ranks: [u64; 8] = [0u64; 8]
@@ -94,6 +95,7 @@ fn Profile.encode(p: Profile, mut out: [u32]) {
     if out.len() < SAVE_WORDS { return }
     for i in 0..SAVE_WORDS { out[i] = 0 }
     out[0] = SAVE_MAGIC
+    p.checkpoint.pack(mut out)
     out[1] = p.gun.to_u32()
     out[2] = p.coins.to_u32()
     out[3] = p.badges.to_u32()
@@ -125,6 +127,7 @@ fn Profile.decode(data: [u32]) -> Profile {
         p.levels[i] = std.num.min(3u64,data[40+i].to_u64())
         p.relics[i] = std.num.min(1u64,data[76+i].to_u64())
     }
+    p.checkpoint = Checkpoint.unpack(data,p.cleared())
     let gun = data[1].to_u64()
     if p.available(gun) { p.gun = gun }
     p

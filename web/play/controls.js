@@ -1,6 +1,6 @@
 import {Action as A, State as S, SAVE, dayNumber} from '../lib/bridge.js'
 import {byId,notify} from './hud.js'
-import {cleared,setFullscreenIcon} from './menus.js'
+import {scoreText,setFullscreenIcon} from './menus.js'
 
 function saveValue(game) { return JSON.stringify(Array.from(game.profile)) }
 let offline=false
@@ -32,8 +32,9 @@ export class Controls {
     this.audio=audio
     this.mode='flat'
     this.keys=new Set()
-    this.queued=false
-    this.down=false
+    this.taps=[]
+    this.live={u:point.u,v:point.v,touch:false,visible:false}
+    this.sampled=null
     this.pointer=null
     this.volume=game.profile[28]||8
     this.wheel=0
@@ -41,23 +42,36 @@ export class Controls {
     this.bind(enter)
   }
   clear() {
-    this.queued=false
-    this.down=false
+    this.taps.length=0
+    this.sampled=null
     this.pointer=null
+    this.live.visible=false
     this.keys.clear()
     Object.assign(this.point,{down:false,dx:0,dz:0,visible:false})
   }
   sample() {
     const keys=this.keys,p=this.point
-    p.down=this.queued||this.down
-    this.queued=false
+    // Each press gets its own rising and falling edge. A slow display can
+    // receive an entire pair of taps (and mouse moves) between two paints.
+    if (this.sampled) {
+      Object.assign(p,this.sampled.end||this.live)
+      p.down=!this.sampled.end
+      if (!p.down) this.sampled=null
+    } else if (this.taps.length) {
+      this.sampled=this.taps.shift()
+      Object.assign(p,this.sampled.start)
+      p.down=true
+    } else {
+      Object.assign(p,this.live)
+      p.down=false
+    }
     p.dx=(keys.has('KeyD')||keys.has('ArrowRight'))-(keys.has('KeyA')||keys.has('ArrowLeft'))
     p.dz=(keys.has('KeyS')||keys.has('ArrowDown'))-(keys.has('KeyW')||keys.has('ArrowUp'))
   }
   run(code,value=0,quiet=false) {
     const g=this.game
     if (!code) return
-    if (code===A.begin || code===A.series || code===A.retry) g.action(A.today,dayNumber())
+    if (code===A.begin || code===A.resume || code===A.series || code===A.retry) g.action(A.today,dayNumber())
     if (!quiet && code!==A.reload && code!==A.focus) this.audio.play(8,0.45,1.14)
     const before=g.status[0]
     g.action(code,value)
@@ -66,7 +80,7 @@ export class Controls {
   }
   start() {
     const start=new URL(location.href).searchParams.get('go')
-    if (start==='campaign' || start==='1') this.run(A.begin,Math.min(35,cleared(this.game.profile)))
+    if (start==='campaign' || start==='1') this.run(A.resume)
     if (['arcade','survival','daily'].includes(start)) this.run(A.series,['','arcade','survival','daily'].indexOf(start))
   }
   suspend() {
@@ -74,7 +88,7 @@ export class Controls {
     if (this.game.status[0]===S.play) this.run(A.pause,0,true)
   }
   position(e) {
-    const p=this.point,r=this.canvas.getBoundingClientRect()
+    const p=this.live,r=this.canvas.getBoundingClientRect()
     p.u=Math.max(0,Math.min(1,(e.clientX-r.left)/r.width))
     p.v=Math.max(0,Math.min(1,(e.clientY-r.top)/r.height))
     p.touch=e.pointerType==='touch'
@@ -91,6 +105,29 @@ export class Controls {
       if (document.fullscreenElement) await document.exitFullscreen()
       else await document.documentElement.requestFullscreen({navigationUI:'hide'})
     } catch { notify('Fullscreen is unavailable in this browser.') }
+  }
+  async copyScore() {
+    const text=scoreText(this.game)
+    try {
+      await navigator.clipboard.writeText(text)
+      notify('Score and play link copied.')
+    } catch {
+      // Embedded browsers and offline file hosts can deny clipboard access.
+      const box=byId('menus').querySelector('.result-panel')
+      if (!box) return
+      let field=box.querySelector('textarea')
+      if (!field) {
+        field=document.createElement('textarea')
+        field.setAttribute('aria-label','Score and play link')
+        field.readOnly=true
+        field.rows=5
+        box.append(field)
+      }
+      field.value=text
+      field.focus()
+      field.select()
+      notify('Select Copy to share your result.')
+    }
   }
   exportSave() {
     const a=document.createElement('a')
@@ -122,25 +159,32 @@ export class Controls {
     document.addEventListener('keydown',wake,true)
     world.addEventListener('contextmenu',e=>e.preventDefault())
     world.addEventListener('pointermove',e=>{
-      if (this.pointer===null ? e.isPrimary : e.pointerId===this.pointer) this.position(e)
+      if (this.pointer===null ? e.isPrimary : e.pointerId===this.pointer.id) this.position(e)
     })
-    world.addEventListener('pointerleave',()=>{ if (this.pointer===null) this.point.visible=false })
+    world.addEventListener('pointerleave',e=>{
+      if (!this.pointer && e.pointerType!=='touch') this.live.visible=false
+    })
     world.addEventListener('pointerdown',e=>{
       if (this.mode!=='flat'||this.game.status[0]!==S.play) return
       if (e.button===2) { this.run(A.focus); return }
       if (e.button!==0 || !e.isPrimary || this.pointer!==null) return
       e.preventDefault()
       world.setPointerCapture(e.pointerId)
-      this.pointer=e.pointerId
       this.position(e)
-      this.queued=true
-      this.down=true
+      this.pointer={id:e.pointerId,start:{...this.live},end:null}
+      // Never play out a long tail of stale input after a stalled frame.
+      if (this.taps.length===2) this.taps.pop()
+      this.taps.push(this.pointer)
     })
     const release=e=>{
-      if (this.pointer!==e.pointerId) return
-      if (e.type==='pointerup') this.position(e)
-      else this.queued=false
-      this.down=false
+      if (this.pointer?.id!==e.pointerId) return
+      if (e.type==='pointerup') {
+        this.position(e)
+        this.pointer.end={...this.live}
+      } else if (this.sampled===this.pointer) {
+        // An interrupted drag or charged shot must not become a throw or fire.
+        this.suspend()
+      } else this.taps.pop()
       this.pointer=null
     }
     world.addEventListener('pointerup',release)
@@ -157,6 +201,7 @@ export class Controls {
       const button=e.target.closest('button[data-act]')
       if (!button || button.disabled || this.mode!=='flat') return
       const action=button.dataset.act
+      if (action==='copy') return this.copyScore()
       if (action==='export') return this.exportSave()
       if (action==='import') return byId('restore').click()
       this.run(A[action],Number(button.dataset.id || 0))

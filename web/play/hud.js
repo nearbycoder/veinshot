@@ -41,8 +41,10 @@ export class Display {
         nodes.menus.replaceChildren()
         nodes.world.focus({preventScroll:true})
       }
+      const finale=b[0]===S.play && s[41]>0 && (state===S.won||state===S.finished) && !p[27]
+      document.body.classList.toggle('keeper-down',finale)
       if (state>=S.won && state<=S.finished) {
-        this.frozen=performance.now()+360
+        this.frozen=performance.now()+(finale?910:360)
         nodes.menus.inert=true
       } else nodes.menus.inert=false
     }
@@ -69,7 +71,7 @@ export class Display {
         const key=active?.dataset.id
         const scroll=nodes.menus.scrollTop
         nodes.menus.innerHTML=drawMenu(game)
-        nodes.menus.scrollTop=change?0:scroll
+        nodes.menus.scrollTop=change || state===S.pause?0:scroll
         if (previous!=null && !change) {
           nodes.menus.querySelector('[data-option="'+previous+'"]')?.focus({preventScroll:true})
         } else if (!change && trigger) {
@@ -99,6 +101,17 @@ export class Display {
       nodes.ammo.classList.toggle('loading',s[16]>0)
       nodes.ammo.setAttribute('aria-label','Reload, '+s[6]+' of '+s[7]+' rounds')
     }
+    if (fresh || s[60]!==b[60] || s[16]!==b[16] || s[6]!==b[6]) {
+      const ready=s[60]===0 && s[16]===0 && s[6]>0
+      if (fresh || this.ready!==ready) {
+        this.ready=ready
+        nodes.ammo.dataset.ready=String(ready)
+      }
+      if (s[60]>0 && !s[16] && !p[27]) {
+        if (fresh || s[60]>b[60] || !this.interval) this.interval=s[60]
+        nodes.ammo.style.setProperty('--cycle',(1-s[60]/this.interval)*100+'%')
+      } else if (b[60] || fresh) nodes.ammo.style.removeProperty('--cycle')
+    }
     if (s[16]!==b[16]) nodes.ammo.style.setProperty('--load',(s[16]>0?(1-s[16]/s[62])*100:0)+'%')
     if (fresh || s[4]!==b[4] || s[5]!==b[5]) {
       nodes.health.innerHTML=Array.from({length:s[5]},(_,i)=>'<i class="'+(i<s[4]?'filled':'')+'"></i>').join('')
@@ -106,7 +119,7 @@ export class Display {
     }
     if (fresh || s[9]!==b[9]) set(nodes.score,number(s[9]))
     if (fresh || s[11]!==b[11] || s[12]!==b[12]) set(nodes.count,Math.max(0,s[12]-s[11])+' / '+s[12])
-    if (fresh || s[13]!==b[13]) set(nodes.chain,s[13]>=2?'×'+s[13]:'')
+    if (fresh || s[13]!==b[13]) set(nodes.chain,s[13]>=2?'×'+Math.min(3,1+(s[13]-1)/10).toFixed(1):'')
     if (s[51]>0 && (fresh || Math.ceil(s[10])!==Math.ceil(b[10]))) {
       const n=Math.ceil(s[10])
       nodes.clock.innerHTML=icon('clock')+Math.floor(n/60)+':'+padded(n%60)

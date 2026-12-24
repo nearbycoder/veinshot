@@ -451,3 +451,5 @@ dialog :is(video,img){width:100%;height:auto;display:block;aspect-ratio:16/9}
   dialog .video-bar{padding:.47rem .8rem}
 }
 @media(prefers-reduced-motion:reduce){.embers{display:none}.explore .ic{animation:none}.bars i{animation:none!important}}
+
+.instructions p a{color:var(--paper);text-decoration:underline;text-underline-offset:.21em}

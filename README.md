@@ -19,7 +19,7 @@ Saint Vey has bottled the city's blood. His six Keepers have the keys. You have 
 * **36 authored chambers across six districts.** Align a mirror, break a shutter's sightline, drop a weight or let an exploding cask do the work. Each Keeper has three stages.
 * **Eight weapons with two upgrades apiece.** Bank Vesper's last round, cut through a row with Stitch or let Afterlife fire again after you move your aim.
 * **Four modes.** Take a gift between campaign rooms, race a six-room arcade run, face endless survival waves or try the same five-room daily draw as everyone else. The draw changes at midnight UTC.
-* **Reasons to return.** Chase 108 stars, 36 chalices and 16 achievements. Spend ichor on permanent upgrades and try a score-boosting oath. Your profile stays on the device. There is no account or server-side leaderboard.
+* **Reasons to return.** Chase 108 stars, 36 chalices and 16 achievements. Spend ichor on permanent upgrades and try a score-boosting oath. Continue at the last campaign checkpoint with your gifts and score. Your profile stays on the device. There is no account or server-side leaderboard.
 
 | Action | Pointer or touch | Quest controller | Tracked hands |
 | --- | --- | --- | --- |
@@ -38,7 +38,7 @@ The web build uses WebAssembly, WebGL 2 and Web Audio. Desktop and touch play wo
 
 The [native OpenXR host](docs/native.md) also builds separate ARM64 development APKs for Quest and Android XR. They package the Blood game, renderer, sounds and textures locally. They are development builds signed with a test key.
 
-**Validation boundary.** Automated checks exercise Chromium desktop and touch input, simulated Quest 3 WebXR controllers and hands, native Linux GLES rendering, spatial mixing, and Android compilation and packaging. Physical Quest 3, Quest 3S and Android XR play sessions are still needed. The game requests 90 Hz where available. No on-headset frame rate, comfort or store certification is claimed. See [testing](docs/testing.md).
+**Validation boundary.** Automated checks exercise Chromium desktop and touch input, simulated Quest 3 WebXR controllers and hands, native Linux GLES rendering, spatial mixing, and Android compilation and packaging. The OpenXR session has also run against a simulated Monado headset and two controllers. Physical Quest 3, Quest 3S and Android XR play sessions are still needed. The game requests 90 Hz where available. No on-headset frame rate, comfort or store certification is claimed. See [testing](docs/testing.md).
 
 ## Build locally
 
@@ -65,6 +65,7 @@ Open [localhost:4173](http://localhost:4173/). The following commands run from t
 | `npm run e2e` | Exercise the site, flat game, emulated WebXR and offline cache |
 | `npm run perf` | Measure simulation and draw-list generation without a GPU |
 | `npm run native:test` | Compare native Blood against WASM and render stereo views on Linux |
+| `npm run openxr:test` | Exercise OpenXR with an [optional simulated Monado runtime](docs/native.md#openxr-session-check) |
 | `npm run android` | Build and verify both development APKs with the [Android prerequisites](docs/native.md) |
 
 The web app uses no npm packages at runtime. All fonts, models, sounds, textures, films and gallery captures are included. A static host can serve `dist/` at the root or under a project path. For immersive play use HTTPS and allow `xr-spatial-tracking` for the site. Main-branch CI publishes its tested artifact to GitHub Pages.

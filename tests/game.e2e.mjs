@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { fixture, shoot, eyes } from './browser.mjs'
+import { fixture, project, shoot, eyes } from './browser.mjs'
 
 test('campaign with a mouse, gift, save, pause, settings and reload',async t=>{
   const {page,loaded,shot,clean}=await fixture(t,{scale:process.env.CAPTURE?1:0.4})
@@ -12,10 +12,31 @@ test('campaign with a mouse, gift, save, pause, settings and reload',async t=>{
   await page.getByRole('heading',{name:'Room cleared'}).waitFor()
   assert.equal(await page.locator('.gifts button').count(),3)
   assert.equal(await page.locator('.stars .earned').count(),3)
+  await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{value:{
+    writeText:async text=>{ window.receipt=text }
+  }}))
+  await page.getByRole('button',{name:'Copy score and play link'}).click()
+  const receipt=await page.evaluate(()=>window.receipt)
+  assert.match(receipt,/VEINSHOT · Campaign/)
+  assert.match(receipt,/Cleared The offering ★★★/)
+  assert.match(receipt,/play\/\?go=campaign$/)
+  const draft=await page.locator('.gifts b').allTextContents()
+  const points=await page.evaluate(()=>observed.status[9])
+  await page.reload()
+  await loaded()
+  await page.getByRole('button',{name:/Claim gift/}).click()
+  await page.getByRole('heading',{name:'Room cleared'}).waitFor()
+  assert.deepEqual(await page.locator('.gifts b').allTextContents(),draft)
+  assert.equal(await page.evaluate(()=>observed.profile[2]),7)
   await page.locator('.gifts button').first().click()
   await page.getByRole('heading',{name:'Under glass'}).waitFor()
   assert.equal(await page.evaluate(()=>observed.status.slice(52,60).reduce((a,b)=>a+b)),1)
   await page.keyboard.press('Escape')
+  await page.getByRole('button',{name:/1 run gift/}).click()
+  await page.getByRole('heading',{name:'Run gifts'}).waitFor()
+  assert.ok((await page.locator('.carried .active b').textContent()).startsWith(draft[0]))
+  await shot('carried-gifts')
+  await page.getByRole('button',{name:'Back to pause'}).click()
   await page.getByRole('button',{name:'Settings'}).click()
   await page.getByLabel('Difficulty').selectOption('0')
   await page.getByRole('button',{name:'Comfort',exact:true}).click()
@@ -27,7 +48,10 @@ test('campaign with a mouse, gift, save, pause, settings and reload',async t=>{
   await loaded()
   await page.getByRole('button',{name:/Continue campaign/}).click()
   await page.getByRole('heading',{name:'Under glass'}).waitFor()
-  assert.deepEqual(await page.evaluate(()=>[observed.status[47],observed.profile[20]]),[0,2])
+  // Comfort changes take effect now. Difficulty is fixed for a continued run.
+  assert.deepEqual(await page.evaluate(()=>[observed.status[47],observed.profile[18],observed.profile[20]]),[1,0,2])
+  assert.equal(await page.evaluate(()=>observed.status[9]),points)
+  assert.equal(await page.evaluate(()=>observed.status.slice(52,60).reduce((a,b)=>a+b)),1)
   await shoot(page,[0,1.2,7])
   await page.keyboard.press('r')
   await page.waitForFunction(()=>observed.status[16]>0)
@@ -58,6 +82,27 @@ test('portrait touch, landscape control sizes and a deliberate tap between paint
   clean()
 })
 
+test('two touch taps before the next paint preserve both trigger edges and both rays',async t=>{
+  const {page,clean}=await fixture(t,{mobile:true,path:'play/?go=campaign'})
+  // Stall the next scheduled paint, keeping the browser's real touch events.
+  await page.evaluate(()=>new Promise(resolve=>{
+    const frame=window.requestAnimationFrame.bind(window)
+    const queued=[]
+    window.requestAnimationFrame=cb=>{ queued.push(cb); resolve(); return 0 }
+    window.releaseFrames=()=>{
+      window.requestAnimationFrame=frame
+      for (const cb of queued) frame(cb)
+    }
+  }))
+  for (const target of eyes.slice(0,2)) await page.touchscreen.tap(...project(...target,page.viewportSize()))
+  await page.evaluate(()=>releaseFrames())
+  await page.waitForFunction(()=>observed.status[22]===2 && document.getElementById('ammo').dataset.ready==='true')
+  assert.equal(await page.locator('#count').textContent(),'2 / 3')
+  await shoot(page,eyes[2],true)
+  await page.getByRole('heading',{name:'Room cleared'}).waitFor()
+  clean()
+})
+
 test('all run modes are selectable and can pause and return',async t=>{
   const {page,clean}=await fixture(t)
   for (const [index,name] of ['Arcade','Survival','Daily challenge'].entries()) {
@@ -67,5 +112,72 @@ test('all run modes are selectable and can pause and return',async t=>{
     await page.locator('#pause').click()
     await page.getByRole('button',{name:'Main menu'}).click()
   }
+  clean()
+})
+
+test('direct Play now keeps the first shot and impact audible and respects mute',async t=>{
+  const {page,clean,progress}=await fixture(t,{path:'play/?go=campaign',listen:true})
+  await progress(3)
+  assert.deepEqual(await page.evaluate(()=>soundTrace),[])
+  await shoot(page,eyes[0])
+  await page.waitForFunction(()=>soundTrace.filter(a=>!a.loop).length>=2)
+  const clips=await page.evaluate(()=>soundTrace.filter(a=>!a.loop).map(a=>a.duration))
+  assert.ok(clips.some(seconds=>seconds>1 && seconds<1.3),'Vesper fires')
+  assert.ok(clips.some(seconds=>seconds>.65 && seconds<.9),'The core breaks')
+  await page.keyboard.press('m')
+  await progress(2)
+  const before=await page.evaluate(()=>soundTrace.filter(a=>!a.loop).length)
+  await shoot(page,eyes[1])
+  await progress(3)
+  assert.equal(await page.evaluate(()=>soundTrace.filter(a=>!a.loop).length),before)
+  clean()
+})
+
+test('use the room map, bank a blocked shot, then move a weight without firing',async t=>{
+  const {page,loaded,progress,shot,clean}=await fixture(t,{scale:process.env.CAPTURE?1:0.45})
+  // Seed only the map. Every action from here uses the ordinary browser UI.
+  await page.evaluate(()=>{
+    const p=observed.profile.slice()
+    p.fill(1,40,48)
+    localStorage.setItem('veinshot.profile.v1',JSON.stringify([...p]))
+  })
+  await page.reload()
+  await loaded()
+  const pick=async room=>{
+    await page.getByRole('button',{name:/Rooms/}).click()
+    await page.locator('.district-dots button').nth(Math.floor(room/6)).click()
+    await page.locator('.room[data-id="'+room+'"]').click()
+    await page.waitForFunction(n=>observed.status[0]===1 && observed.status[2]===n,room)
+    await progress(2)
+  }
+  await pick(4)
+  await shoot(page,[2.12,2.12,8.8])
+  assert.equal(await page.evaluate(()=>observed.status[21]),0,'A direct hit on the shield does not count')
+  await page.mouse.move(...project(-2.74,2.28,6.5,page.viewportSize()))
+  await progress(2)
+  await shot('bank-line')
+  await shoot(page,[-2.74,2.28,6.5])
+  assert.equal(await page.evaluate(()=>observed.status[43]),1)
+  assert.ok(await page.locator('#note').isHidden(),'The blocked shot hint cleared after the bank')
+  await shot('bank-hit')
+  await shoot(page,[0,3.45,8.5])
+  assert.equal(await page.locator('#chain').textContent(),'×1.1')
+  await shoot(page,[-.4,1.16,7])
+  await page.getByRole('heading',{name:'Room cleared'}).waitFor()
+  await page.getByRole('button',{name:'Main menu'}).click()
+  await pick(7)
+  const move=async(x,steps=1)=>page.mouse.move(...project(x,1.25,5.8,page.viewportSize()),{steps})
+  await move(-2.35)
+  await page.mouse.down()
+  await page.waitForFunction(()=>observed.status[45]!==999)
+  await move(.5,5)
+  await shot('dragging')
+  await move(2.35,5)
+  await page.mouse.up()
+  await page.waitForFunction(()=>observed.status[45]===999 && observed.status[23]>.75)
+  assert.equal(await page.evaluate(()=>observed.status[22]),0)
+  for (const target of [[-1.52,2.81,8.5],[1.52,2.81,8.5],[0,3.92,8.5]]) await shoot(page,target)
+  await page.getByRole('heading',{name:'Room cleared'}).waitFor()
+  assert.equal(await page.locator('.stars .earned').count(),3)
   clean()
 })

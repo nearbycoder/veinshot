@@ -38,8 +38,28 @@ test "three shots unlock the second chamber, stars, coins and a new run perk" {
     assert p.coins == 7
     assert p.cleared() == 1
     let id = r.offers[0]
-    r.next(p,0)
+    r.next(mut p,0)
     assert r.boon[id] == 1 && r.room == 1
+}
+
+test "early drafts match the powers available and always include three distinct gifts" {
+    let r = Run.new()
+    for seed in 0..96u64 {
+        r.seed = seed
+        for i in 0..10u64 {
+            r.room = i
+            r.draft()
+            let taken = 0u64
+            for id in r.offers {
+                assert id < 8 && id != 2
+                assert id != 3 || i >= 2
+                assert id != 5 || i >= 9
+                let bit = 1u64 << id
+                assert taken & bit == 0
+                taken |= bit
+            }
+        }
+    }
 }
 
 test "the first mirror really banks into the shield" {
@@ -54,6 +74,24 @@ test "the first mirror really banks into the shield" {
     aim(mut r,mut p,mirror)
     assert !r.arena.pieces[0].active && r.rebounds == 1
     assert p.has(2)
+}
+
+test "an incorrect bell resets the lights but does not reopen their score" {
+    let p = Profile {}
+    let r = Run.new()
+    r.open_room(p,12)
+    let bells = [NONE; 3]
+    for i in 0..r.arena.pieces.len() {
+        let b = r.arena.pieces[i]
+        if b.kind == BELL { bells[b.link-1] = i }
+    }
+    assert r.switch_on(bells[0])
+    assert !r.switch_on(bells[2])
+    assert r.points == 60 && r.arena.next_bell == 1 && r.message_time > 0.0
+    assert r.switch_on(bells[0])
+    assert r.points == 60 && r.message_time == 0.0
+    assert r.switch_on(bells[1]) && r.switch_on(bells[2])
+    assert r.points == 180
 }
 
 test "a chain reaction counts once per piece" {
@@ -142,22 +180,27 @@ priv fn decide(r: Run, want_cup: bool) -> u64 {
     chosen
 }
 
-priv fn exercise(n: u64, want_cup: bool, skill: u64, report: bool, daily_weapon: u64 = NONE) -> bool {
-    let p = Profile {}
-    let r = Run.new()
-    r.skill = skill
-    if daily_weapon != NONE {
-        r.mode = DAILY
-        while mix(r.seed + 81) % WEAPONS != daily_weapon { r.seed += 1 }
-    }
-    r.open_room(p,n)
-    r.hp = if skill == 0 { 9 } else if skill == 2 { 3 } else { 5 }
-    let limit = 6000u64
+// Deliberate error is a uniform disk in aim space. An old aim sample and a
+// slower trigger limit test reaction windows separately from perfect routes.
+priv fn offset(attempt: u64, pos: math.Vec3, shake: u64) -> math.Vec3 {
+    if shake == 0 { return pos }
+    let seed = shake*923 + attempt*7
+    let radius = 0.053*pos.distance(eye())*chance(seed).sqrt()
+    let turn = chance(seed+1)*6.283185
+    pos.add(v(radius*turn.cos(),radius*turn.sin(),0.0))
+}
+
+priv fn play_room(mut r: Run, mut p: Profile, want_cup: bool, delay: u64 = 31, shake: u64 = 0) {
+    let limit = 8400u64
+    let history = [ORIGIN; 32]
     let cooldown = 0u64
     for frame in 0..limit {
         if r.state != PLAY { break }
         r.tick(mut p,1.0/90.0,eye())
         r.arena.cues.clear()
+        if shake != 0 && frame%9 == 0 {
+            for i in 0..r.arena.pieces.len() { history[i] = r.arena.pieces[i].pos }
+        }
         if cooldown > 0 { cooldown -= 1; continue }
         if r.ready > 0.0 || r.reloading > 0.0 { continue }
         // Defend against the nearest bolt on a collision course. Non-threatening
@@ -167,6 +210,8 @@ priv fn exercise(n: u64, want_cup: bool, skill: u64, report: bool, daily_weapon:
         for i in 0..MAX_BOLTS {
             let bolt = r.arena.bolts[i]
             if bolt.ttl <= 0.0 { continue }
+            // Some volleys go unnoticed while a player works on another target.
+            if shake != 0 && chance(shake*91+bolt.volley*23) < 0.42 { continue }
             let d = eye().sub(bolt.pos)
             let t = d.dot(bolt.velocity) / bolt.velocity.length_sq()
             if t > 0.0 && t < how_soon && d.sub(bolt.velocity.scale(t)).length() < bolt.radius+0.155 {
@@ -177,8 +222,8 @@ priv fn exercise(n: u64, want_cup: bool, skill: u64, report: bool, daily_weapon:
         if danger != NONE {
             if r.focus <= 0.0 && r.meter >= 0.999 { r.activate(mut p) }
             let at = r.arena.bolts[danger].pos
-            aim(mut r,mut p,at)
-            cooldown = 28
+            aim(mut r,mut p,offset(r.attempts,at,shake))
+            cooldown = delay-3
             continue
         }
         let id = decide(r,want_cup)
@@ -194,10 +239,37 @@ priv fn exercise(n: u64, want_cup: bool, skill: u64, report: bool, daily_weapon:
             }
             r.arena.release(false)
             r.began = true
-        } else { aim(mut r,mut p,q.pos) }
-        cooldown = 31
+        } else {
+            let center = if shake > 0 { history[id] } else { q.pos }
+            aim(mut r,mut p,offset(r.attempts,center,shake))
+        }
+        cooldown = delay
     }
+}
+
+priv fn exercise(n: u64, want_cup: bool, skill: u64, report: bool, daily_weapon: u64 = NONE, star_weapon: u64 = NONE) -> bool {
+    let p = Profile {}
+    let r = Run.new()
+    r.skill = skill
+    if star_weapon != NONE {
+        // No drafted perks. The previous chambers fund a single rank-two gun.
+        for i in 0..n { p.levels[i] = 3 }
+        if !p.available(star_weapon) { return false }
+        p.gun = star_weapon
+        if n >= 5 { p.ranks[star_weapon] = 2 }
+    }
+    if daily_weapon != NONE {
+        r.mode = DAILY
+        while mix(r.seed + 81) % WEAPONS != daily_weapon { r.seed += 1 }
+    }
+    r.open_room(p,n)
+    r.hp = if skill == 0 { 9 } else if skill == 2 { 3 } else { 5 }
+    play_room(mut r,mut p,want_cup)
     let success = (r.state == WON || r.state == FINISHED) && (!want_cup || r.found)
+    if star_weapon != NONE {
+        if r.stars == 3 { dbg("Three stars in room ${n+1}, gun ${r.gun}, ${r.attempts}/${r.arena.par} shots") }
+        return success && r.stars == 3
+    }
     if report || !success {
         dbg("Room $n, gun ${r.gun}, clear $success, time ${r.time}, shots ${r.attempts}/${r.arena.par}, hp ${r.hp}, trophy ${r.found}")
     }
@@ -214,6 +286,18 @@ test "all chambers and their chalices are reachable seated with an unmodified Ve
     let failures = 0u64
     for i in 0..ROOMS {
         if !exercise(i,true,1,true) { failures += 1 }
+    }
+    assert failures == 0
+}
+
+test "all 108 campaign stars can be earned with equipment available by that chamber" {
+    let failures = 0u64
+    for i in 0..ROOMS {
+        let solved = false
+        for gun in 0..WEAPONS {
+            if exercise(i,false,1,false,NONE,gun) { solved = true; break }
+        }
+        if !solved { dbg("Par or accuracy problem in room ${i+1}"); failures += 1 }
     }
     assert failures == 0
 }
@@ -301,4 +385,52 @@ test "a clear grants its unlock once, while a replay can still improve its best 
     r.hits = 3
     r.finish(mut p,true)
     assert !r.first_clear && p.coins == coins+4
+}
+
+
+test "keeper timing with delayed aim samples and a slower trigger" {
+    let clears = [0u64; 3]
+    for skill in 0..3u64 {
+        for d in 0..6u64 {
+            let wins = 0u64
+            let wounds = 0u64
+            let seconds = 0.0f32
+            let shots = 0u64
+            for k in 1..13u64 {
+                let p = Profile {}
+                let n = d*6+5
+                p.options[OPT_SKILL] = skill
+                for i in 0..n { p.levels[i] = 2 }
+                p.ranks[VESPER] = if n >= 10 { 2 } else { 1 }
+                let r = Run.new()
+                r.begin(p,CAMPAIGN,n)
+                play_room(mut r,mut p,false,81,k)
+                seconds += r.time
+                wounds += r.injuries
+                shots += r.attempts
+                if r.state == WON || r.state == FINISHED { wins += 1 }
+            }
+            dbg("Pace ${skill}, keeper ${d+1}, wins ${wins}/12, injuries ${wounds}, shots ${shots}, time ${seconds}")
+            // Keep the easiest setting approachable in every arena.
+            if skill == 0 { assert wins >= 10 }
+            clears[skill] += wins
+        }
+    }
+    assert clears[0] > clears[2] && clears[1] >= 48
+}
+
+test "a year of daily runs carries health and gifts through each five-room course" {
+    for date in 20800..21165u64 {
+        let p = Profile {}
+        let r = Run.new()
+        r.day = date
+        r.begin(p,DAILY,0)
+        for step in 0..5u64 {
+            assert r.round == step && r.state == PLAY
+            play_room(mut r,mut p,false)
+            if r.state == WON { r.next(mut p,step%3) }
+            else if r.state != FINISHED { dbg("Daily $date halted on chamber ${r.room+1} with gun ${r.gun}") }
+        }
+        assert r.state == FINISHED && p.day == date && p.records[DAILY] == r.points
+    }
 }

@@ -52,6 +52,7 @@ struct Piece {
     link: u64 = 0
     active: bool = true
     lit: bool = false
+    credited: bool = false
     delay: f32 = 0.0
     flash: f32 = 0.0
     shield: f32 = 0.0

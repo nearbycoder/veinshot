@@ -1,11 +1,13 @@
-// A NativeActivity shell. Blood owns the scene, hands, rig, logic and menus.
-// Only OpenXR, Android lifecycle, driver and file I/O live on this side.
+// Shared OpenXR session. Blood owns the scene, hands, rig, logic and menus.
+// The Linux check uses the same events, predicted times and submitted layers.
 #include "host.h"
-#include <android/keycodes.h>
 #include <stdlib.h>
 #include <unistd.h>
 
-#ifdef VEINSHOT_QUEST
+#ifndef __ANDROID__
+#define DEVICE BXR_DEVICE_DESKTOP
+#define API XR_MAKE_VERSION(1,0,34)
+#elif defined(VEINSHOT_QUEST)
 #define DEVICE BXR_DEVICE_QUEST
 #define API XR_MAKE_VERSION(1,0,34)
 #else
@@ -19,6 +21,7 @@ static bool supported(const XrExtensionProperties *ext,unsigned n,const char *na
 }
 
 static bool open_loader(Host *x) {
+#ifdef __ANDROID__
     ANativeActivity *activity=x->app->activity;
     PFN_xrInitializeLoaderKHR init=NULL;
     TRY(xrGetInstanceProcAddr(XR_NULL_HANDLE,"xrInitializeLoaderKHR",(PFN_xrVoidFunction *)&init));
@@ -26,6 +29,10 @@ static bool open_loader(Host *x) {
     load.applicationVM=activity->vm;
     load.applicationContext=activity->clazz;
     TRY(init((const XrLoaderInitInfoBaseHeaderKHR *)&load));
+    const char *platform=XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME;
+#else
+    const char *platform=XR_MNDX_EGL_ENABLE_EXTENSION_NAME;
+#endif
     unsigned n=0;
     TRY(xrEnumerateInstanceExtensionProperties(NULL,0,&n,NULL));
     XrExtensionProperties *ext=calloc(n,sizeof *ext);
@@ -33,7 +40,7 @@ static bool open_loader(Host *x) {
     for (unsigned i=0;i<n;i++) ext[i].type=XR_TYPE_EXTENSION_PROPERTIES;
     XrResult r=xrEnumerateInstanceExtensionProperties(NULL,n,&n,ext);
     if (XR_FAILED(r)) { free(ext); return false; }
-    const char *enabled[12]={XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME,XR_KHR_OPENGL_ES_ENABLE_EXTENSION_NAME};
+    const char *enabled[12]={platform,XR_KHR_OPENGL_ES_ENABLE_EXTENSION_NAME};
     unsigned count=2;
     for (unsigned i=0;i<count;i++) if (!supported(ext,n,enabled[i])) {
         WARN("Missing required OpenXR extension %s",enabled[i]);
@@ -45,7 +52,9 @@ static bool open_loader(Host *x) {
         {XR_META_TOUCH_CONTROLLER_PLUS_EXTENSION_NAME,&x->plus},
         {XR_EXT_LOCAL_FLOOR_EXTENSION_NAME,&x->local_floor},
         {XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME,&x->refresh},
+#ifdef __ANDROID__
         {XR_KHR_ANDROID_THREAD_SETTINGS_EXTENSION_NAME,&x->thread_settings}
+#endif
     };
     for (unsigned i=0;i<COUNT(opts);i++) if (supported(ext,n,opts[i].name)) {
         enabled[count++]=opts[i].name;
@@ -59,10 +68,13 @@ static bool open_loader(Host *x) {
     }
 #endif
     free(ext);
+    XrInstanceCreateInfo info={XR_TYPE_INSTANCE_CREATE_INFO};
+#ifdef __ANDROID__
     XrInstanceCreateInfoAndroidKHR android={XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR};
     android.applicationVM=activity->vm;
     android.applicationActivity=activity->clazz;
-    XrInstanceCreateInfo info={XR_TYPE_INSTANCE_CREATE_INFO,&android};
+    info.next=&android;
+#endif
     info.enabledExtensionCount=count;
     info.enabledExtensionNames=enabled;
     strcpy(info.applicationInfo.applicationName,"Veinshot");
@@ -115,7 +127,7 @@ static void prefer_ninety(Host *x) {
     x->GetDisplayRefreshRateFB(x->session,&x->rate);
 }
 
-static void focus(Host *x) {
+void host_focus(Host *x) {
     bool f=x->resumed && x->state==XR_SESSION_STATE_FOCUSED;
     if (x->focus==f) return;
     x->focus=f;
@@ -129,7 +141,7 @@ static void focus(Host *x) {
     }
 }
 
-static bool xr_events(Host *x) {
+bool host_poll(Host *x) {
     for (;;) {
         XrEventDataBuffer buffer={XR_TYPE_EVENT_DATA_BUFFER};
         XrResult result=xrPollEvent(x->instance,&buffer);
@@ -163,7 +175,7 @@ static bool xr_events(Host *x) {
                 TRY(xrEndSession(x->session));
                 x->running=false;
             } else if (x->state==XR_SESSION_STATE_EXITING || x->state==XR_SESSION_STATE_LOSS_PENDING) x->exit=true;
-            focus(x);
+            host_focus(x);
             break;
         }
         default: break;
@@ -223,7 +235,7 @@ static bool scene(Host *x,const XrFrameState *step,XrCompositionLayerProjectionV
             tanf(f.angleLeft),tanf(f.angleRight),tanf(f.angleDown),tanf(f.angleUp));
     }
     read_hands(x,time);
-    if (!engine_tick(&x->game,x->app->activity->internalDataPath)) return false;
+    if (!engine_tick(&x->game,x->save_dir)) return false;
     audio_update(x->sound,&x->game,x->focus);
     pulse(x);
     if (!draw(x,dst)) return false;
@@ -231,7 +243,7 @@ static bool scene(Host *x,const XrFrameState *step,XrCompositionLayerProjectionV
     return true;
 }
 
-static bool frame(Host *x) {
+bool host_frame(Host *x) {
     XrFrameWaitInfo wait={XR_TYPE_FRAME_WAIT_INFO};
     XrFrameState step={XR_TYPE_FRAME_STATE};
     TRY(xrWaitFrame(x->session,&wait,&step));
@@ -255,26 +267,27 @@ static bool frame(Host *x) {
     return ok;
 }
 
-static bool startup(Host *x) {
+bool host_open(Host *x) {
     if (!open_loader(x) || !setup_graphics(x) || !spaces(x) || !setup_inputs(x)) return false;
+#ifdef __ANDROID__
     if (x->thread_settings && XR_SUCCEEDED(PROC(SetAndroidApplicationThreadKHR)))
         x->SetAndroidApplicationThreadKHR(x->session,XR_ANDROID_THREAD_TYPE_APPLICATION_MAIN_KHR,(uint32_t)gettid());
-    ANativeActivity *activity=x->app->activity;
-    if (!engine_start(&x->game,activity->internalDataPath)) return false;
+#endif
+    if (!engine_start(&x->game,x->save_dir)) return false;
     float *in=x->game.in;
     in[BXR_IN_MODE]=BXR_MODE_VR;
     in[BXR_IN_VIEW_COUNT]=2;
     in[BXR_IN_HEAD+1]=1.55f;
     in[BXR_IN_HEAD+6]=1;
     for (int i=0;i<2;i++) camera_matrix(in+BXR_IN_VIEWS+i*BXR_VIEW_STRIDE,in+BXR_IN_HEAD,-1,1,-1,1);
-    if (!engine_tick(&x->game,activity->internalDataPath) || !setup_targets(x)) return false;
+    if (!engine_tick(&x->game,x->save_dir) || !setup_targets(x)) return false;
     engine_action(&x->game,RECENTER,0);
-    x->sound=audio_open(activity->assetManager);
+    x->sound=audio_open(x->assets);
     x->ready=true;
     return true;
 }
 
-static void shutdown_host(Host *x) {
+void host_close(Host *x) {
     x->ready=false;
     audio_close(x->sound);
     close_targets(x);
@@ -285,59 +298,4 @@ static void shutdown_host(Host *x) {
     if (x->session) xrDestroySession(x->session);
     close_graphics(x);
     if (x->instance) xrDestroyInstance(x->instance);
-}
-
-static void lifecycle(struct android_app *app,int32_t cmd) {
-    Host *x=app->userData;
-    if (cmd==APP_CMD_RESUME) x->resumed=true;
-    if (cmd==APP_CMD_PAUSE || cmd==APP_CMD_STOP) x->resumed=false;
-    if (x->ready) focus(x);
-}
-
-static int32_t key(struct android_app *app,AInputEvent *event) {
-    Host *x=app->userData;
-    if (AInputEvent_getType(event)!=AINPUT_EVENT_TYPE_KEY || AKeyEvent_getKeyCode(event)!=AKEYCODE_BACK) return 0;
-    if (!x->ready || x->game.status[0]==0) return 0;
-    if (AKeyEvent_getAction(event)==AKEY_EVENT_ACTION_UP)
-        engine_action(&x->game,x->game.status[0]==1?PAUSE_GAME:4,0);
-    return 1;
-}
-
-static bool android_events(Host *x,int timeout) {
-    struct android_poll_source *source=NULL;
-    int events;
-    while (ALooper_pollOnce(timeout,NULL,&events,(void **)&source)>=0) {
-        if (source) source->process(x->app,source);
-        if (x->app->destroyRequested) return false;
-        timeout=0;
-    }
-    return !x->app->destroyRequested;
-}
-
-void android_main(struct android_app *app) {
-    JavaVM *vm=app->activity->vm;
-    JNIEnv *env=NULL;
-    if ((*vm)->AttachCurrentThread(vm,&env,NULL)!=JNI_OK) {
-        WARN("Cannot attach the OpenXR thread");
-        ANativeActivity_finish(app->activity);
-        return;
-    }
-    Host x={.app=app};
-    app->userData=&x;
-    app->onAppCmd=lifecycle;
-    app->onInputEvent=key;
-    while (!x.resumed && android_events(&x,-1)) {}
-    if (!app->destroyRequested) {
-        if (startup(&x)) {
-            while (android_events(&x,x.running?0:20) && xr_events(&x) && !x.exit) {
-                if (x.running && !frame(&x)) break;
-            }
-        } else WARN("OpenXR initialization failed");
-        shutdown_host(&x);
-    }
-    if (!app->destroyRequested) {
-        ANativeActivity_finish(app->activity);
-        while (android_events(&x,-1)) {}
-    }
-    (*vm)->DetachCurrentThread(vm);
 }

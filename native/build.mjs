@@ -79,7 +79,7 @@ function compile(quest) {
   const host=join(libs,'libveinshot_host.so')
   run(clang,[...common,...(quest?['-DVEINSHOT_QUEST']:[]),'-shared','-Wl,--no-undefined',
     '-Wl,-z,max-page-size=16384','-Wl,-soname,libveinshot_host.so','-Wl,--build-id=sha1',
-    'native/xr.c','native/actions.c','native/graphics.c','native/audio.c','native/renderer.c','native/engine.c',
+    'native/android.c','native/xr.c','native/actions.c','native/graphics.c','native/audio.c','native/renderer.c','native/engine.c',
     join(out,'glue.o'),'-L'+libs,'-lveinshot','-lopenxr_loader','-lGLESv3','-lEGL','-ljnigraphics',
     '-landroid','-llog','-lm','-laaudio','-o',host])
   run(join(bin,'llvm-strip'),['--strip-unneeded',host])

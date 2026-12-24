@@ -98,8 +98,9 @@ async function test() {
     const vr=id%6===3
     for (let k=0;k<55;k++) {
       if (vr) emulatedFrame(t.input,k+55*(id+1),true)
-      else flatInput(t.input,16/9,{u:.52,v:.5,down:k===24},(k+55*(id+1))/90,1/90)
+      else flatInput(t.input,16/9,{u:id===0?.294:.52,v:id===0?.554:.5,down:k===24},(k+55*(id+1))/90,1/90)
       t.frame(k===29 && [0,3,5,14,17,25,35].includes(id)?id+10:0)
+      if (id===0 && k===29) assert.equal(t.game.status[9],120)
     }
   }
   t.run(1280,720)

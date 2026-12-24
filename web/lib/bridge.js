@@ -2,7 +2,7 @@ import * as a from '../xr/host/abi.js'
 import { Experience } from '../xr/host/core.js'
 
 export const State = Object.freeze({ lobby:0, play:1, pause:2, won:3, lost:4, finished:5, armory:6, map:7, settings:8, trophies:9, help:10, viewer:11 })
-export const Action = Object.freeze({ begin:1, series:2, pause:3, back:4, home:5, retry:6, next:7, open:8, page:9, equip:10, buy:11, option:12, reload:13, focus:14, today:15, inspect:16, angle:17, tilt:18, cycle:19, center:20, sound:21 })
+export const Action = Object.freeze({ begin:1, series:2, pause:3, back:4, home:5, retry:6, next:7, open:8, page:9, equip:10, buy:11, option:12, reload:13, focus:14, today:15, inspect:16, angle:17, tilt:18, cycle:19, center:20, sound:21, resume:22 })
 export const SAVE = 'veinshot.profile.v1'
 export const dayNumber = () => Math.floor(Date.now()/86400000)
 const decoder = new TextDecoder()

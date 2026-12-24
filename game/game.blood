@@ -13,10 +13,12 @@ pub struct Game {
     rails: Vec<bxr.Entity> = []
     gun: Gun = Gun {}
     effects: Effects
+    tallies: Tallies
     desk: Lectern = Lectern {}
     tracker: bxr.input.Tracker
     loco: bxr.interact.Locomotion
     last_room: u64 = 0
+    last_gun: u64 = NONE
     last_contrast: u64 = NONE
     last_mode: u32 = 99
     last_height: u64 = NONE
@@ -40,7 +42,8 @@ pub fn setup(mut w: bxr.World) -> Game {
     loco.run.on = false
     loco.on_page = true
     loco.hint.on = false
-    Game { run: Run.new(),art,effects,tracker: bxr.input.Tracker.new(),loco }
+    let tallies = Tallies.new(mut w,art)
+    Game { run: Run.new(),art,effects,tallies,tracker: bxr.input.Tracker.new(),loco }
 }
 
 fn Game.build(mut g: Game, mut w: bxr.World) {
@@ -67,6 +70,7 @@ fn Game.build(mut g: Game, mut w: bxr.World) {
         }
     }
     g.effects.reset(mut w)
+    g.tallies.clear(mut w)
 }
 
 fn Game.locate(mut g: Game, mut w: bxr.World, f: bxr.input.Frame) {
@@ -135,6 +139,7 @@ fn Game.intent(mut g: Game, mut w: bxr.World, f: bxr.input.Frame, acts: [bxr.int
         return
     }
     if !who.active || g.loco.busy[main] { g.trigger = false; g.buffered = false; g.run.charge = 0.0; return }
+    if g.run.reloading > 0.0 || g.last_gun != g.run.gun { g.buffered = false }
     if who.select.down { g.trigger = true }
     if g.run.gun == PIKE {
         if g.trigger && who.select.held && g.run.ready <= 0.0 && g.run.reloading <= 0.0 {
@@ -147,7 +152,7 @@ fn Game.intent(mut g: Game, mut w: bxr.World, f: bxr.input.Frame, acts: [bxr.int
     } else {
         // A tap just before the cylinder locks should count at its original
         // position even when it begins and ends between browser paint frames.
-        if who.select.down && g.run.ready > 0.0 && g.run.ready <= 0.139 && g.run.reloading == 0.0 {
+        if who.select.down && !g.buffered && g.run.ready > 0.0 && g.run.ready <= 0.26 && g.run.reloading == 0.0 {
             g.buffered = true
             g.pressed = who.aim
         }
@@ -217,7 +222,11 @@ pub fn update(mut g: Game, mut w: bxr.World, f: bxr.input.Frame) {
     let still = g.profile.options[OPT_MOTION] != 0
     g.time += dt
     g.tracker.update(f)
-    if g.last_room != g.run.serial || g.last_state != g.run.state { g.trigger = false; g.buffered = false }
+    if g.last_room != g.run.serial || g.last_state != g.run.state || g.last_gun != g.run.gun {
+        g.trigger = false
+        g.buffered = false
+    }
+    g.last_gun = g.run.gun
     let actors = bxr.interact.actors(g.tracker,f)
     // Controller poses are predicted by the runtime. Filtering that pose a
     // second time loses fast flick shots. Keep Blood XR's filter for pinches.
@@ -247,6 +256,7 @@ pub fn update(mut g: Game, mut w: bxr.World, f: bxr.input.Frame) {
     let hand = actors[g.primary]
     g.gun.show(mut w,g.art,g.run,g.profile,f.head,hand.aim,flat,g.profile.options[OPT_HAND]==1,hand.active,g.time,f.views[0].proj)
     g.effects.step(mut w,g.art,g.run,g.profile,g.gun,g.primary,dt)
+    g.tallies.show(mut w,g.run,g.profile,f)
     g.pointer(mut w,actors,flat)
     g.run.arena.cues.clear()
     g.last_state = g.run.state

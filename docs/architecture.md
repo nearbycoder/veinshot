@@ -25,14 +25,14 @@ This distribution pins [Blood XR revision 5dfcc10](https://github.com/nearbycode
 | --- | --- |
 | Use host commands and read data safely after WASM memory growth | [Experience.refresh](../vendor/blood-xr/host/core.js) and [GameBridge](../web/lib/bridge.js) rebind typed views. |
 | Gothic materials in both renderers | [GLSL generator](../vendor/blood-xr/host/gl/shaders.js) supplies stone, gilding, lit cores, panorama, water and stylized atmospheric effects. [Native generation](../native/generate.mjs) specializes shader keys from the live Blood material table, emits ABI constants and adapts output for an sRGB framebuffer. |
-| Run a Blood XR experience without a browser on ARM64 | [NativeActivity and session](../native/xr.c), [input profiles](../native/actions.c), [swapchains](../native/graphics.c), [GLES](../native/renderer.c), [AAudio](../native/audio.c) and [host buffers](../native/engine.c) implement the Android path. |
-| Capture and compare native and web execution without a headset | [Replay](../native/check.mjs) records action, save and frame packets. The [Linux host](../native/check.c) renders selected frames and checks the mixer. |
+| Run a Blood XR experience without a browser on ARM64 | [NativeActivity](../native/android.c), [shared session](../native/xr.c), [input profiles](../native/actions.c), [swapchains](../native/graphics.c), [GLES](../native/renderer.c), [AAudio](../native/audio.c) and [host buffers](../native/engine.c) implement the Android path. |
+| Capture and compare native and web execution without a headset | [Replay](../native/check.mjs) records action, save and frame packets. The [Linux host](../native/check.c) renders selected frames and checks the mixer. The [Monado session check](../native/session-test.c) submits actual OpenXR composition layers to a simulated headset. |
 
 ### Sound and rendering
 
 Web Audio places effects at Blood's world-space impact positions, with HRTF for the first voices and lower-cost equal-power panning when busy. The browser unlocks audio after a gesture. Native audio mixes the same source recordings with listener-relative stereo panning and attenuation. The callback consumes queued events and predecoded PCM. Volume, music, background focus and hand haptics are handled by the hosts.
 
-The game keeps pools for beams, bolts, shards and impact waves. Shader and mesh preparation happens at boot. Adaptive resolution is separate from simulation timing. The campaign has no forced camera motion. The marketing weapon viewer loads lazily and draws on demand. Preview stills provide a fallback if WebGL is unavailable.
+The game keeps pools for beams, bolts, shards, impact waves and [floating hit scores](../game/feedback.blood). The flat host preserves two ordered pointer presses between paints. Blood buffers one early shot at its original aim and drops it on weapon changes, reload or pause. Shader and mesh preparation happens at boot. Adaptive resolution is separate from simulation timing. The campaign has no forced camera motion. The marketing weapon viewer loads lazily and draws on demand. Preview stills provide a fallback if WebGL is unavailable.
 
 ## Host extensions and storage
 
@@ -45,9 +45,14 @@ The engine's baseline ABI remains intact. Veinshot adds `bxr_action`, `bxr_statu
 | 6–9 | Campaign, arcade, survival and daily high scores |
 | 10–17 | Weapon ranks, 0–2 |
 | 18–34 | Settings, with per-field bounds |
+| 35–39 | Next campaign chamber index, seed, round, score and packed difficulty, oath, max hearts and pending gift |
 | 40–75 | Best stars by room, 0–3 |
 | 76–111 | Chalice flags |
-| Other | Reserved |
+| 112–119 | Carried campaign gift counts |
+| 120–126 | Pending result card with previous score, shots, hits, injuries, stars, chalice and ichor |
+| 127 | Reserved |
+
+[Campaign checkpoints](../game/checkpoint.blood) use the slots older builds left at zero. The saved frontier must match the first uncleared chamber. A malformed checkpoint is discarded separately from the profile. When a choice is pending the draft is derived again from the same seed and round. Restoring it skips all award and purchase logic. Once a gift is selected the saved checkpoint advances to the next room with that gift. The room map opens an independent run. Only clearing a new chamber can replace an unrelated campaign checkpoint.
 
 Browser storage uses a JSON array under `veinshot.profile.v1`. Import validates type, length, tag and integer range and requests confirmation. The game bounds individual fields again. The native host writes the words to a temporary file, flushes and renames it in private app storage. These records hold progress between runs. No player identifier, sensor history, network account or analytics system is involved.
 

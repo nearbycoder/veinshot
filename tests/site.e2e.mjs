@@ -93,7 +93,7 @@ test('the trailer starts on request, plays captions and returns audio to the sit
 })
 
 test('mobile navigation, touch input guide and Play now reach a playable game',async t=>{
-  const {page,loaded,clean}=await fixture(t,{...site,mobile:true,scale:1})
+  const {page,loaded,url,clean}=await fixture(t,{...site,mobile:true,scale:1})
   await instantly(page)
   for(const [width,height] of [[320,568],[360,740],[844,390],[768,1024],[390,844]]) {
     await page.setViewportSize({width,height})
@@ -110,13 +110,37 @@ test('mobile navigation, touch input guide and Play now reach a playable game',a
   await page.locator('#top .btn').tap()
   await loaded()
   await page.getByRole('heading',{name:'The offering'}).waitFor()
-  // No instrumentation here. Use only the live hit counter to confirm taps.
+  // No instrumentation here. Wait for the hit counter and ready indicator between taps.
   for(const [i,target] of eyes.entries()) {
     await page.touchscreen.tap(...project(...target,page.viewportSize()))
     if (i<2) await page.waitForFunction(n=>document.getElementById('count').textContent.startsWith(n)
-      && document.getElementById('sight').hidden,String(i+1))
+      && document.getElementById('ammo').dataset.ready==='true',String(i+1))
   }
   await page.getByRole('heading',{name:'Room cleared'}).waitFor()
+  const offers=await page.locator('.gifts b').allTextContents()
+  const score=await page.locator('.result-stats b').last().textContent()
+  await page.goto(url+'play/?go=campaign')
+  await loaded()
+  await page.getByRole('heading',{name:'Room cleared'}).waitFor()
+  assert.deepEqual(await page.locator('.gifts b').allTextContents(),offers)
+  assert.equal(await page.locator('.result-stats b').last().textContent(),score)
+  await page.waitForFunction(()=>!document.getElementById('menus').inert)
+  await page.locator('.gifts button').first().tap()
+  await page.getByRole('heading',{name:'Under glass'}).waitFor()
+  await page.locator('#pause').tap()
+  await page.getByRole('button',{name:'Armory',exact:true}).tap()
+  await page.getByRole('button',{name:/Upgrade.*5 ichor/i}).tap()
+  await page.getByRole('button',{name:/Upgrade.*9 ichor/i}).waitFor()
+  await page.goto(url+'play/?go=campaign')
+  await loaded()
+  await page.getByRole('heading',{name:'Under glass'}).waitFor()
+  assert.equal(await page.locator('#score').textContent(),score)
+  await page.locator('#pause').tap()
+  await page.getByRole('button',{name:/1 run gift/}).tap()
+  assert.ok((await page.locator('.carried .active b').textContent()).startsWith(offers[0]))
+  await page.getByRole('button',{name:'Back to pause'}).tap()
+  await page.getByRole('button',{name:'Armory',exact:true}).tap()
+  assert.ok(await page.getByRole('button',{name:/Upgrade.*9 ichor/i}).isDisabled())
   clean()
 })
 

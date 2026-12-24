@@ -147,8 +147,8 @@ test "daily loadouts ignore saves and lock in every gameplay sub-menu" {
             if j < 4 {
                 r.command(mut p,OPEN,ARMORY)
                 assert r.state == WON
-                r.next(p,1)
-                s.next(q,1)
+                r.next(mut p,1)
+                s.next(mut q,1)
             }
         }
         assert r.state == FINISHED
@@ -169,4 +169,33 @@ test "the animated final keeper with its XR desk does not allocate on a steady f
     let before = std.perf.heap_allocs()
     for i in 0..181u64 { vr_frame(mut w,mut g,target,false) }
     assert std.perf.heap_allocs() == before
+}
+
+test "a Keeper shatters in stages before the XR rewards appear, with an immediate reduced motion path" {
+    for motion in 0..2u64 {
+        let w = bxr.World.new()
+        let g = setup(mut w)
+        g.profile.options[OPT_MOTION] = motion
+        g.run.open_room(g.profile,5)
+        let at = g.run.arena.pieces[0].pos
+        vr_frame(mut w,mut g,at,false)
+        assert g.desk.state == PLAY
+        for phase in 0..3u64 {
+            for i in 0..g.run.arena.pieces.len() {
+                if g.run.arena.pieces[i].kind == WARD { assert g.run.damage(i,1,true) }
+            }
+            assert g.run.damage(0,100,true)
+            vr_frame(mut w,mut g,at,false)
+        }
+        assert g.run.state == WON
+        if motion == 0 {
+            assert g.desk.state == NONE && g.effects.collapse > 0.0
+            for i in 0..36u64 { vr_frame(mut w,mut g,at,true) }
+            assert g.desk.state == NONE && g.effects.collapse <= 0.0
+            for i in 0..36u64 { vr_frame(mut w,mut g,at,true) }
+        } else {
+            assert g.effects.collapse == 0.0
+        }
+        assert g.run.state == WON && g.desk.state == WON
+    }
 }

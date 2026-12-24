@@ -1,8 +1,12 @@
 #pragma once
-#define XR_USE_PLATFORM_ANDROID
 #define XR_USE_GRAPHICS_API_OPENGL_ES
+#ifdef __ANDROID__
+#define XR_USE_PLATFORM_ANDROID
 #include <jni.h>
 #include <android_native_app_glue.h>
+#else
+#define XR_USE_PLATFORM_EGL
+#endif
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
 #include <GLES2/gl2ext.h>
@@ -45,7 +49,12 @@ typedef struct {
     unsigned overdue,on_time;
 } Graphics;
 typedef struct {
+#ifdef __ANDROID__
     struct android_app *app;
+    PFN_xrSetAndroidApplicationThreadKHR SetAndroidApplicationThreadKHR;
+#endif
+    void *assets;
+    const char *save_dir;
     XrInstance instance;
     XrSystemId system;
     XrSession session;
@@ -60,7 +69,6 @@ typedef struct {
     PFN_xrRequestDisplayRefreshRateFB RequestDisplayRefreshRateFB;
     PFN_xrEnumerateDisplayRefreshRatesFB EnumerateDisplayRefreshRatesFB;
     PFN_xrGetDisplayRefreshRateFB GetDisplayRefreshRateFB;
-    PFN_xrSetAndroidApplicationThreadKHR SetAndroidApplicationThreadKHR;
     PFN_xrCreateHandTrackerEXT CreateHandTrackerEXT;
     PFN_xrDestroyHandTrackerEXT DestroyHandTrackerEXT;
     PFN_xrLocateHandJointsEXT LocateHandJointsEXT;
@@ -80,6 +88,11 @@ static inline void pose(float *p,const XrPosef *src) {
 }
 static inline XrPosef identity(void) { return (XrPosef){.orientation.w=1}; }
 
+bool host_open(Host *x);
+void host_focus(Host *x);
+bool host_poll(Host *x);
+bool host_frame(Host *x);
+void host_close(Host *x);
 bool setup_inputs(Host *x);
 void input_profiles(Host *x);
 void read_hands(Host *x,XrTime time);

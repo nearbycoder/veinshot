@@ -26,6 +26,7 @@ struct Echo {
 struct Run {
     arena: Arena
     state: u64 = LOBBY
+    reveal: f32 = 0.0
     parent: u64 = LOBBY
     mode: u64 = CAMPAIGN
     page: u64 = 0
@@ -67,6 +68,7 @@ struct Run {
     prize_base: u64 = 0
     found: bool = false
     first_clear: bool = false
+    continuing: bool = false
     expired: bool = false
     began: bool = false
     boon: [u64; 8] = [0u64; 8]
@@ -125,6 +127,7 @@ fn Run.open_room(mut r: Run, p: Profile, id: u64) {
     r.room = id
     r.arena = build_room(id)
     r.state = PLAY
+    r.reveal = 0.0
     r.parent = PLAY
     r.serial += 1
     r.base = r.points
@@ -187,6 +190,7 @@ fn Run.throws_reset(mut r: Run) {
 fn Run.begin(mut r: Run, p: Profile, mode: u64, start: u64) {
     if mode > DAILY || (mode == CAMPAIGN && (start > p.cleared() || start >= ROOMS)) { return }
     r.mode = mode
+    r.continuing = false
     r.round = 0
     r.start = if mode == CAMPAIGN { start } else { 0 }
     r.skill = if mode == DAILY { 1 } else { p.options[OPT_SKILL] }
@@ -210,7 +214,9 @@ fn Run.draft(mut r: Run) {
         let id = (first+i*3)%8
         if (id == 2 && (r.mode == CAMPAIGN || r.oath == 1)) ||
            (id == 6 && (r.oath == 1 || r.max_hp >= 16)) ||
-           (id == 3 && r.oath == 3) || r.boon[id] >= 8 { continue }
+           (id == 3 && (r.oath == 3 || (r.mode == CAMPAIGN && r.room < 2))) ||
+           (id == 5 && ((r.mode == CAMPAIGN && r.room < 9) || (r.mode == ENDLESS && r.round < 12))) ||
+           r.boon[id] >= 8 { continue }
         r.offers[count] = id
         count += 1
         if count == 3 { return }
@@ -219,7 +225,7 @@ fn Run.draft(mut r: Run) {
     for i in count..3u64 { r.offers[i] = 8+i }
 }
 
-fn Run.next(mut r: Run, p: Profile, choice: u64) {
+fn Run.next(mut r: Run, mut p: Profile, choice: u64) {
     if r.state != WON || choice >= 3 { return }
     let id = r.offers[choice]
     if id >= 8 {
@@ -233,6 +239,7 @@ fn Run.next(mut r: Run, p: Profile, choice: u64) {
     r.round += 1
     let next_id = if r.mode == CAMPAIGN { r.room + 1 } else { course(r.mode,r.round,r.seed) }
     r.open_room(p,next_id)
+    r.checkpoint(mut p,false)
 }
 
 fn Run.accuracy(r: Run) -> u64 {
@@ -245,6 +252,7 @@ fn Run.finish(mut r: Run, mut p: Profile, win: bool) {
     r.state = if win { WON } else { LOST }
     let last = (r.mode == CAMPAIGN && r.room == ROOMS - 1) || (r.mode == ARCADE && r.round == 5) || (r.mode == DAILY && r.round == 4)
     if win {
+        if p.options[OPT_MOTION] == 0 { r.reveal = if r.arena.boss != NONE { 0.71 } else { 0.14 } }
         if last { r.state = FINISHED }
         r.stars = 1
         if r.attempts <= r.arena.par { r.stars += 1 }
@@ -256,6 +264,10 @@ fn Run.finish(mut r: Run, mut p: Profile, win: bool) {
         if r.mode == CAMPAIGN {
             let prev = p.levels[r.room]
             r.first_clear = prev == 0
+            if r.first_clear {
+                r.continuing = true
+                if r.room == 11 && r.oath != 1 && r.max_hp < 16 { r.max_hp += 1 }
+            }
             if r.stars > prev { p.coins += r.stars - prev; p.levels[r.room] = r.stars }
             if r.found && p.relics[r.room] == 0 { p.relics[r.room] = 1; p.coins += 2 }
             if p.cups() >= 12 { r.award(mut p,6) }
@@ -283,6 +295,7 @@ fn Run.finish(mut r: Run, mut p: Profile, win: bool) {
     p.records[r.mode] = std.num.max(r.points,p.records[r.mode])
     p.revision += 1
     r.prize = p.coins - std.num.min(p.coins,r.prize_base)
+    if win { r.checkpoint(mut p,true) }
     r.arena.grabbed = NONE
     r.charge = 0.0
 }

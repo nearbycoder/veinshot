@@ -13,12 +13,16 @@ export async function launch() {
     '--enable-unsafe-swiftshader','--disable-dev-shm-usage','--autoplay-policy=no-user-gesture-required']})
 }
 
-export async function fixture(t,{path='play/', mobile=false, viewport, scale=0.4, headset=false, instrument=true}={}) {
+export async function fixture(t,{path='play/', mobile=false, viewport, scale=0.4, headset=false, listen=false, instrument=true}={}) {
   const {server,url}=process.env.LIVE_URL ? {url:new URL('./',process.env.LIVE_URL).href} : await serve()
   if (server) t.after(()=>server.close())
   const browser=await launch()
   t.after(()=>browser.close())
   const page=await browser.newPage({viewport:viewport||(mobile?{width:390,height:844}:{width:1280,height:800}),
+    // A production service worker can satisfy a reload from its unmodified
+    // cache, bypassing the test-only frame observer below. The uninstrumented
+    // site and offline tests keep the real worker for the entire session.
+    serviceWorkers:instrument?'block':'allow',
     deviceScaleFactor:scale,hasTouch:mobile,isMobile:mobile})
   const errors=[]
   page.on('pageerror',e=>errors.push(e.stack||String(e)))
@@ -28,6 +32,16 @@ export async function fixture(t,{path='play/', mobile=false, viewport, scale=0.4
   })
   page.on('response',res=>{ if (res.status()>=400) errors.push(res.status()+' '+res.url()) })
   page.setDefaultTimeout(process.env.LIVE_URL?45000:25000)
+  if (listen) {
+    await page.addInitScript(()=>{
+      window.soundTrace=[]
+      const play=AudioBufferSourceNode.prototype.start
+      AudioBufferSourceNode.prototype.start=function(...args){
+        soundTrace.push({loop:this.loop,duration:this.buffer.duration,channels:this.buffer.numberOfChannels})
+        return play.call(this,...args)
+      }
+    })
+  }
   if (headset) {
     const iwer=readFileSync(join(root,'node_modules/iwer/build/iwer.min.js'),'utf8')
     await page.addInitScript({content:iwer+`;

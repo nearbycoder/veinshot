@@ -71,7 +71,7 @@ fn Run.weights(mut r: Run, dt: f32) {
         let p = r.arena.pieces[i]
         if !p.active { continue }
         if p.kind == WEIGHT && !p.lit {
-            if r.arena.seat(i) { r.points += 150; r.note(11); continue }
+            if r.arena.seat(i) { r.credit(150,r.arena.pieces[i].pos); r.note(11); continue }
             if r.arena.grabbed == i { continue }
             let pos = p.pos
             let vel = p.velocity
@@ -220,6 +220,7 @@ fn Run.physics(mut r: Run, dt: f32, head: math.Vec3) {
 
 fn Run.tick(mut r: Run, mut p: Profile, raw_dt: f32, head: math.Vec3) {
     let dt = clamp(raw_dt,0.0,0.075)
+    r.reveal = std.f32.max(0.0,r.reveal-dt)
     r.badge_time -= dt
     r.message_time -= dt
     r.mark -= dt

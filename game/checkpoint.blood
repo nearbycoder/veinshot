@@ -1,0 +1,115 @@
+/// A campaign resumes on the farthest cleared boundary. While a reward is
+/// unclaimed we retain the previous score card and regenerate the same draft.
+/// No positions, pointers, pending projectiles or clock values cross a launch.
+namespace veinshot
+
+@derive(Copy)
+struct Checkpoint {
+    next: u64 = 0
+    pending: bool = false
+    seed: u64 = 0
+    round: u64 = 0
+    score: u64 = 0
+    skill: u64 = 1
+    oath: u64 = 0
+    max_hp: i64 = 5
+    gifts: [u64; 8] = [0u64; 8]
+    base: u64 = 0
+    attempts: u64 = 0
+    hits: u64 = 0
+    injuries: u64 = 0
+    stars: u64 = 0
+    found: bool = false
+    prize: u64 = 0
+}
+
+fn Checkpoint.pack(c: Checkpoint, mut out: [u32]) {
+    if c.next == 0 { return }
+    out[35] = c.next.to_u32()
+    out[36] = c.seed.to_u32()
+    out[37] = c.round.to_u32()
+    out[38] = c.score.to_u32()
+    let flags = c.skill + c.oath*4 + c.max_hp.to_u64()*16 + (if c.pending { 512u64 } else { 0u64 })
+    out[39] = flags.to_u32()
+    for i in 0..8u64 { out[112+i] = c.gifts[i].to_u32() }
+    if !c.pending { return }
+    out[120] = c.base.to_u32()
+    out[121] = c.attempts.to_u32()
+    out[122] = c.hits.to_u32()
+    out[123] = c.injuries.to_u32()
+    out[124] = c.stars.to_u32()
+    out[125] = if c.found { 1 } else { 0 }
+    out[126] = c.prize.to_u32()
+}
+
+/// Slots were previously zero. A malformed checkpoint can only discard the
+/// checkpoint, never unlock rooms or invalidate the rest of an existing save.
+fn Checkpoint.unpack(data: [u32], cleared: u64) -> Checkpoint {
+    let n = data[35].to_u64()
+    if n == 0 || n >= ROOMS || n != cleared { return Checkpoint {} }
+    let flags = data[39].to_u64()
+    let c = Checkpoint {
+        next: n, seed: data[36].to_u64(), round: data[37].to_u64(), score: data[38].to_u64(),
+        skill: flags%4, oath: (flags/4)%4, max_hp: ((flags/16)%32).to_i64(), pending: flags >= 512,
+        base: data[120].to_u64(), attempts: data[121].to_u64(), hits: data[122].to_u64(),
+        injuries: data[123].to_u64(), stars: data[124].to_u64(), found: data[125] == 1, prize: data[126].to_u64()
+    }
+    if flags >= 1024 || c.skill > 2 || c.seed >= 10000000 || c.round > n ||
+       c.max_hp < 1 || c.max_hp > 16 || (c.oath == 1 && c.max_hp != 1) ||
+       c.score > 100000000 || c.base > c.score || c.hits > c.attempts || c.attempts > 1000000 ||
+       c.injuries > 16 || c.prize > 1000 || c.stars > 3 ||
+       (c.pending && (c.round == n || c.stars == 0)) { return Checkpoint {} }
+    let spent = 0u64
+    for i in 0..8u64 {
+        c.gifts[i] = data[112+i].to_u64()
+        if c.gifts[i] > 8 { return Checkpoint {} }
+        spent += c.gifts[i]
+    }
+    if spent > c.round { return Checkpoint {} }
+    c
+}
+
+fn Run.checkpoint(r: Run, mut p: Profile, pending: bool) {
+    let id = if pending { r.room+1 } else { r.room }
+    if r.mode != CAMPAIGN || id == 0 || id != p.cleared() { return }
+    if id == ROOMS { p.checkpoint = Checkpoint {}; return }
+    // A side trip through the map cannot replace the player's current run.
+    if !r.continuing { return }
+    p.checkpoint = Checkpoint { next: id, pending, seed: r.seed, round: r.round, score: r.points,
+        skill: r.skill, oath: r.oath, max_hp: r.max_hp, gifts: r.boon, base: r.base,
+        attempts: r.attempts, hits: r.hits, injuries: r.injuries, stars: r.stars, found: r.found, prize: r.prize }
+    if !pending { p.revision += 1 }
+}
+
+fn Run.resume(mut r: Run, p: Profile) {
+    let c = p.checkpoint
+    if c.next == 0 || c.next != p.cleared() {
+        r.begin(p,CAMPAIGN,std.num.min(ROOMS-1,p.cleared()))
+        return
+    }
+    let room = if c.pending { c.next-1 } else { c.next }
+    r.continuing = true
+    r.mode = CAMPAIGN
+    r.start = room-c.round
+    r.seed = c.seed
+    r.round = c.round
+    r.skill = c.skill
+    r.oath = c.oath
+    r.hp = c.max_hp
+    r.max_hp = c.max_hp
+    r.points = c.score
+    r.boon = c.gifts
+    r.open_room(p,room)
+    if !c.pending { return }
+    r.state = WON
+    r.base = c.base
+    r.attempts = c.attempts
+    r.hits = c.hits
+    r.injuries = c.injuries
+    r.stars = c.stars
+    r.found = c.found
+    r.prize = c.prize
+    r.first_clear = true
+    for i in 0..r.arena.pieces.len() { r.arena.pieces[i].active = false }
+    r.draft()
+}

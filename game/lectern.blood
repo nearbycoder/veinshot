@@ -103,8 +103,8 @@ fn Lectern.home(mut l: Lectern, mut w: bxr.World, a: Art, p: Profile) {
     let n = p.cleared()
     let id = std.num.min(ROOMS-1,n)
     l.title(mut w,a,"V E I N S H O T","Point and pull the trigger or pinch to choose")
-    let next = if n == 0 { "Start campaign" } else { "Continue" }
-    l.button(mut w,a,"${next}    /    ${id+1}   ${chapter(id).name}",BEGIN,id,-0.29,0.197,1.23,0.151,true)
+    let next = if n == 0 { "Start campaign" } else if p.checkpoint.pending { "Claim gift" } else { "Continue" }
+    l.button(mut w,a,"${next}    /    ${id+1}   ${chapter(id).name}",RESUME,id,-0.29,0.197,1.23,0.151,true)
     l.button(mut w,a,"Rooms  ${n} / 36",OPEN,MAP,0.632,0.197,0.548,0.151)
     for i in 1..4u64 {
         l.button(mut w,a,mode_name(i),SERIES,i,(i.to_f32()-2.0)*0.61,0.015,0.578)
@@ -118,6 +118,20 @@ fn Lectern.home(mut l: Lectern, mut w: bxr.World, a: Art, p: Profile) {
 }
 
 fn Lectern.pause_menu(mut l: Lectern, mut w: bxr.World, a: Art, r: Run) {
+    if r.page == 1 {
+        let skill = option_value(OPT_SKILL,r.skill)
+        let oath = if r.oath == 0 { "No oath" } else { option_value(OPT_CONTRACT,r.oath) }
+        l.title(mut w,a,"Run gifts","${skill}    /    ${oath}    /    ${r.points} points")
+        for i in 0..8u64 {
+            let count = r.boon[i]
+            let x = if i%2 == 0 { -0.462f32 } else { 0.462f32 }
+            let y = 0.239-(i/2).to_f32()*0.171
+            l.print(mut w,a,"${boon_name(i)}  x${count}",x,y,0.035,if count > 0 { MONEY } else { MUTED },0.834)
+            l.print(mut w,a,boon_text(i),x,y-0.061,0.027,if count > 0 { PAPER } else { MUTED },0.834)
+        }
+        l.button(mut w,a,"Back to pause",BROWSE,0,0.0,-0.479,0.889)
+        return
+    }
     l.title(mut w,a,"Paused",chapter(r.room).hint)
     l.button(mut w,a,"Resume",BACK,0,-0.455,0.19,0.874,0.168,true)
     l.button(mut w,a,"Recenter",CENTER,0,0.455,0.19,0.874,0.168)
@@ -126,16 +140,19 @@ fn Lectern.pause_menu(mut l: Lectern, mut w: bxr.World, a: Art, r: Run) {
         if r.mode == DAILY { 0 } else { OPEN },ARMORY,0.455,-0.008,0.874,0.158)
     l.button(mut w,a,"How to play",OPEN,HELP,-0.455,-0.2,0.874,0.158)
     l.button(mut w,a,if r.mode == CAMPAIGN { "Retry room" } else { "Restart run" },AGAIN,0,0.455,-0.2,0.874,0.158)
-    l.button(mut w,a,"Leave run",HOME,0,0.0,-0.462,0.874)
+    l.button(mut w,a,"Run gifts",BROWSE,1,-0.455,-0.455,0.874)
+    l.button(mut w,a,"Main menu",HOME,0,0.455,-0.455,0.874)
 }
 
 fn Lectern.results(mut l: Lectern, mut w: bxr.World, a: Art, r: Run, p: Profile) {
     let won = r.state != LOST
     let title = if !won { if r.expired { "Time ran out" } else { "Bled dry" } }
-        else if r.state == FINISHED { "Last rites" } else { "Room cleared" }
+        else if r.state == FINISHED { if r.mode == CAMPAIGN { "Last rites" } else { "Run complete" } }
+        else if r.arena.boss != NONE { "Keeper slain" } else { "Room cleared" }
     l.title(mut w,a,title,"${r.points} points    /    ${r.accuracy()}% accuracy    /    ${r.attempts} shots    /    ${r.stars} stars")
     if r.state == WON {
-        l.print(mut w,a,"Pick a gift to continue",0.0,0.254,0.037)
+        let line = if r.arena.boss == NONE { "Pick a gift to continue" } else { "${epitaph(r.room)}   /   Pick a gift" }
+        l.print(mut w,a,line,0.0,0.254,0.037)
         for i in 0..3u64 {
             let id = r.offers[i]
             l.button(mut w,a,"${boon_name(id)}    /    ${boon_text(id)}",DRAFT,i,0.0,0.102-i.to_f32()*0.143,1.78,0.119,i == 0)
@@ -193,7 +210,7 @@ fn Lectern.map(mut l: Lectern, mut w: bxr.World, a: Art, page: u64, p: Profile) 
 fn Lectern.settings(mut l: Lectern, mut w: bxr.World, a: Art, page: u64, p: Profile) {
     let order = [0u64,14,5,8,4,13,1,2,3,16,12,15,6,7,9,10,11]
     let group = ["Combat","Comfort","Effects and sound"]
-    let tips = ["Difficulty and oaths apply on the next run. Oaths add 50% score.",
+    let tips = ["Start from Rooms to apply new difficulty or oath. Oaths add 50%.",
                 "Snap turning and seated play are the defaults.",
                 "Reduced motion keeps hazards moving and stills the scenery."]
     l.title(mut w,a,group[page],tips[page])
@@ -346,6 +363,10 @@ fn Game.controls(mut g: Game, mut w: bxr.World, f: bxr.input.Frame, actors: [bxr
     if f.mode == bxr.abi.MODE_FLAT {
         if g.desk.state != NONE || g.desk.root.gen != 0 { g.desk.clear(mut w) }
         return false
+    }
+    if (g.run.state == WON || g.run.state == FINISHED) && g.run.reveal > 0.0 {
+        if g.desk.root.gen != 0 { g.desk.clear(mut w) }
+        return true
     }
     let head = w.rig.carry(f.rig,f.head)
     if g.desk.state == PLAY && head.pos.distance(g.desk.anchor) > 0.87 { g.desk.state = NONE }
