@@ -21,6 +21,7 @@ struct Echo {
     start: math.Vec3 = math.Vec3.ZERO
     dir: math.Vec3 = math.Vec3.ZERO
     damage: i64 = 0
+    uncredited: u64 = 0
 }
 
 struct Run {
@@ -43,6 +44,7 @@ struct Run {
     hp: i64 = 5
     max_hp: i64 = 5
     rounds: u64 = 6
+    fired_since_load: u64 = 0
     ready: f32 = 0.0
     reloading: f32 = 0.0
     charge: f32 = 0.0
@@ -117,6 +119,7 @@ fn Run.choose(mut r: Run, mut p: Profile, gun: u64) {
     p.revision += 1
     r.rank = p.ranks[gun]
     r.rounds = r.mag()
+    r.fired_since_load = 0
     r.charge = 0.0
     r.reloading = 0.0
     r.ready = 0.22
@@ -139,6 +142,7 @@ fn Run.open_room(mut r: Run, p: Profile, id: u64) {
     r.charge = 0.0
     r.recoil = 0.0
     r.rounds = r.mag()
+    r.fired_since_load = 0
     r.echoes = [Echo {}; 3]
     r.invulnerable = 0.0
     r.streak = 0

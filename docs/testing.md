@@ -19,6 +19,8 @@ The seated simulation test fires the starting revolver, drags weights, intercept
 
 Two more campaign tours feed poses and trigger presses through the actual Blood XR input path, once seated with a right controller and once standing with a left controller. Both start at the lobby, collect the chalices, drag weights, take gifts at the lectern and finish the game. Movement tests check snap turns, cancelling teleport during pause, platform edges and the calibrated eye height after walking and landing. A survival sweep tests each layout with five extra opponents and maximum wave speed. A second run plays 76 consecutive waves to check health, gifts, district order, Keepers and reward options when upgrades reach the cap. The projectile checks compare the actual volley with the gold warnings before launch, including the moving origins and all three Keeper phases.
 
+The [weapon tests](../game/weapon_tests.blood) verify base and upgraded piercing, pellet counts, splash radius, dart timing after a magazine extension or a refund, arc damage and charged shots. Afterlife must preserve overlapping delayed shots at maximum fire rate and grant at most one accuracy credit per trigger pull.
+
 The star test checks that every chamber can earn three stars without drafted gifts. The reference run used Vesper, with its two permanent upgrades after five rooms. A separate sweep plays 365 complete UTC daily courses from 13 December 2026 through 12 December 2027, carrying health, gifts and locked equipment between rooms. A checkpoint test reloads before and after each campaign choice through the finale and checks that banked rewards stay unchanged.
 
 For a balance check, `blood test game -k "keeper timing" --show-output` varies aim within a disk about three degrees across its radius, samples positions ten times a second, delays consecutive trigger pulls by about 0.9 seconds and overlooks roughly 42% of volleys. It runs 12 deterministic samples per Keeper and difficulty. This is a regression check on the reaction windows. The test already knows the puzzles, so its success rates are unsuitable as player statistics.
@@ -27,7 +29,7 @@ For browser screenshots, set `CAPTURE=1` before `npm run e2e`. Use `SECTIONS=ove
 
 ## Reproducibility
 
-Release compiles get a fresh Blood database. This prevents the sequence of earlier edits in an incremental check database from influencing optimized function order. CI builds the static site twice and compares sorted SHA-256 lists of every output file. It also rebuilds and checks the portable web ZIP byte for byte. The comparison assumes the same compiler, linker and Node versions. Development APK signatures depend on a local test key, so compare APK checksums against the published files from a specific release.
+Release compiles get a fresh Blood database. This prevents the sequence of earlier edits in an incremental check database from influencing optimized function order. CI builds the static site twice and compares sorted SHA-256 lists of every output file. It also rebuilds and checks the portable web ZIP byte for byte. The comparison assumes the same compiler, linker and Node versions. The release website ZIP uses the Ubuntu CI build with LLVM 19. Other versions of wasm-ld can change the binary layout and its cache key. Development APK signatures depend on a local test key, so compare APK checksums against the published files from a specific release.
 
 ## Reference CPU pass
 

@@ -41,7 +41,7 @@ fn weapon(id: u64) -> Weapon {
             class_name: "Needle rifle"
             description: "Skewer a row of targets. A single steel needle punches through two bodies."
             first: "Suture  /  pierce four bodies"
-            second: "Barbs  /  triple damage"
+            second: "Barbs  /  three damage per hit"
             unlock: 5, capacity: 4, delay: 0.48, reload: 1.05, damage: 2, sound: 2
         }
         3 => Weapon {

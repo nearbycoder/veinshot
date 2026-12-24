@@ -1,0 +1,139 @@
+namespace veinshot
+
+priv fn range_dummy(gun: u64, rank: u64) -> Run {
+    let r = Run.new()
+    r.state = PLAY
+    r.gun = gun
+    r.rank = rank
+    r.arena = Arena {}
+    let i = r.arena.add(HEART,0.0,1.55,7.0)
+    r.arena.pieces[i].hp = 100
+    r.rounds = r.mag()
+    r
+}
+
+priv fn advance_shots(mut r: Run, mut p: Profile, n: u64) {
+    for i in 0..n {
+        r.tick(mut p,1.0/90.0,eye())
+        r.arena.cues.clear()
+    }
+}
+
+test "Hornet keeps the fourth or second shot hot even when the clip changes size or parries refund ammo" {
+    let p = Profile {}
+    for rank in 0..3u64 {
+        for gift in 0..3u64 {
+            let r = range_dummy(HORNET,rank)
+            r.boon[1] = gift
+            r.rounds = r.mag()
+            let pulse = if rank == 2 { 2u64 } else { 4u64 }
+            for n in 1..9u64 {
+                let before = r.arena.pieces[0].hp
+                r.fire(mut p,eye(),math.Vec3.NEG_Z)
+                let expected = if n%pulse == 0 { 2i64 } else { 1i64 }
+                assert before-r.arena.pieces[0].hp == expected
+                if n == 3 { r.rounds += 1 }
+                advance_shots(mut r,mut p,15)
+            }
+            r.reload()
+            advance_shots(mut r,mut p,123)
+            let before = r.arena.pieces[0].hp
+            r.fire(mut p,eye(),math.Vec3.NEG_Z)
+            assert before-r.arena.pieces[0].hp == 1
+        }
+    }
+}
+
+test "Quick draw preserves every Afterlife echo at its original aim" {
+    let p = Profile {}
+    let r = range_dummy(ECHO,2)
+    let i = r.arena.add(HEART,2.0,1.55,7.0)
+    r.arena.pieces[i].hp = 100
+    r.boon[0] = 8
+    for shot in 0..6u64 {
+        let dir = r.arena.pieces[shot%2].pos.sub(eye()).normalize_or_zero()
+        r.fire(mut p,eye(),dir)
+        advance_shots(mut r,mut p,13)
+    }
+    advance_shots(mut r,mut p,42)
+    assert r.attempts == 6 && r.hits == 6
+    assert r.arena.pieces[0].hp == 91 && r.arena.pieces[i].hp == 91
+}
+
+test "Afterlife gives one accuracy credit when a target moves into two delayed hits" {
+    let p = Profile {}
+    let r = range_dummy(ECHO,2)
+    let center = r.arena.pieces[0].pos
+    r.arena.pieces[0].pos.x = 3.0
+    r.fire(mut p,eye(),math.Vec3.NEG_Z)
+    assert r.hits == 0
+    r.arena.pieces[0].pos = center
+    advance_shots(mut r,mut p,32)
+    assert r.arena.pieces[0].hp == 98 && r.hits == 1 && r.accuracy() == 100
+}
+
+test "the first-round gift needs a reload, not just a parry refund" {
+    let p = Profile {}
+    let r = range_dummy(VESPER,2)
+    r.boon[7] = 2
+    r.fire(mut p,eye(),math.Vec3.NEG_Z)
+    assert r.arena.pieces[0].hp == 97
+    r.rounds += 1
+    advance_shots(mut r,mut p,28)
+    r.fire(mut p,eye(),math.Vec3.NEG_Z)
+    assert r.arena.pieces[0].hp == 96
+    r.reload()
+    advance_shots(mut r,mut p,90)
+    r.fire(mut p,eye(),math.Vec3.NEG_Z)
+    assert r.arena.pieces[0].hp == 93
+}
+
+test "pellets, piercing and charge apply the damage shown in the armory" {
+    let p = Profile {}
+    for rank in 0..3u64 {
+        let choir = range_dummy(CHOIR,rank)
+        choir.arena.pieces[0].radius = 1.0
+        choir.fire(mut p,eye(),math.Vec3.NEG_Z)
+        assert choir.arena.pieces[0].hp == (if rank == 2 { 91i64 } else { 93i64 })
+        assert choir.attempts == 1 && choir.hits == 1
+
+        let stitch = range_dummy(STITCH,rank)
+        for n in 0..4u64 {
+            let i = stitch.arena.add(HEART,0.0,1.55,8.5+1.5*n.to_f32())
+            stitch.arena.pieces[i].hp = 100
+        }
+        stitch.fire(mut p,eye(),math.Vec3.NEG_Z)
+        for i in 0..5u64 {
+            let pierced = i < (if rank == 0 { 2u64 } else { 4u64 })
+            let lost = if !pierced { 0i64 } else if rank == 2 { 3i64 } else { 2i64 }
+            assert stitch.arena.pieces[i].hp == 100-lost
+        }
+        let pike = range_dummy(PIKE,rank)
+        pike.charge = 1.0
+        pike.fire(mut p,eye(),math.Vec3.NEG_Z)
+        assert pike.arena.pieces[0].hp == (if rank == 2 { 93i64 } else { 95i64 })
+        assert pike.charge == 0.0
+    }
+}
+
+test "splash and arc upgrades widen the reach and raise the secondary damage" {
+    let p = Profile {}
+    for rank in 0..3u64 {
+        let mortar = range_dummy(MORTAR,rank)
+        let next = mortar.arena.add(HEART,2.11,1.55,7.0)
+        mortar.arena.pieces[next].hp = 100
+        mortar.fire(mut p,eye(),math.Vec3.NEG_Z)
+        assert mortar.arena.pieces[next].hp == 100-rank.to_i64()
+        let arc = range_dummy(ARC,rank)
+        for n in 1..6u64 {
+            let i = arc.arena.add(HEART,2.22*n.to_f32(),1.55,7.0)
+            arc.arena.pieces[i].hp = 100
+        }
+        arc.fire(mut p,eye(),math.Vec3.NEG_Z)
+        for i in 1..6u64 {
+            let charged = i <= (if rank == 0 { 2u64 } else { 4u64 })
+            let lost = if !charged { 0i64 } else if rank == 2 { 2i64 } else { 1i64 }
+            assert arc.arena.pieces[i].hp == 100-lost
+        }
+    }
+}

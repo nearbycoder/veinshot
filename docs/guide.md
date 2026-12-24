@@ -40,7 +40,7 @@
 | 12 | Censer | Splash reaches around obstacles. Even a shot into a nearby solid surface can work. |
 | 16 | Volta | Electrical arcs jump between nearby goals. Start at one end of a line. |
 | 21 | Penance | Hold to charge and release to shoot. A charged shot pierces guard and wraith armor. |
-| 27 | Afterlife | A delayed shot repeats the original trajectory. Aim where a moving enemy will be. |
+| 27 | Afterlife | A delayed shot repeats the original trajectory. Aim where a moving enemy will be. If only the echo connects, the shot still counts as a hit. |
 
 Every weapon has two permanent upgrades costing five and nine ichor. Your equipment is shared across modes except the daily challenge.
 

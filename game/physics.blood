@@ -264,14 +264,22 @@ fn Run.tick(mut r: Run, mut p: Profile, raw_dt: f32, head: math.Vec3) {
     }
     if r.reloading > 0.0 {
         r.reloading = std.f32.max(0.0,r.reloading-dt)
-        if r.reloading == 0.0 { r.rounds = r.mag(); r.arena.cue(TICK,eye()) }
+        if r.reloading == 0.0 { r.rounds = r.mag(); r.fired_since_load = 0; r.arena.cue(TICK,eye()) }
     }
-    for i in 0..3u64 {
+    for i in 0..r.echoes.len() {
         let echo = r.echoes[i]
         if echo.wait <= 0.0 { continue }
         r.echoes[i].wait -= dt
         if r.echoes[i].wait <= 0.0 {
-            let _ = r.shoot(mut p,echo.start,echo.dir,echo.damage,ECHO,r.rank,r.aim_margin(p))
+            let before = r.kills
+            let hit = r.shoot(mut p,echo.start,echo.dir,echo.damage,ECHO,r.rank,r.aim_margin(p))
+            if hit && echo.uncredited != 0 {
+                r.hits += 1
+                for j in 0..r.echoes.len() {
+                    if r.echoes[j].uncredited == echo.uncredited { r.echoes[j].uncredited = 0 }
+                }
+            }
+            if r.kills >= before+3 { r.award(mut p,3) }
             r.arena.cue(BOUNCE,echo.start)
         }
     }

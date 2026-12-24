@@ -418,8 +418,15 @@ fn Run.activate(mut r: Run, mut p: Profile) {
     r.award(mut p,7)
 }
 
-/// Each pellet shares a single shot credit. Echoes retain their initial ray and
-/// never consume another round. Practice and automatic fire use the same path.
+// At maximum Quick draw, shots are 134 ms apart. The 120 ms copy
+// has fired by then, while the preceding 250 ms copy is still in flight.
+fn Run.defer_echo(mut r: Run, echo: Echo) {
+    for i in 0..r.echoes.len() {
+        if r.echoes[i].wait <= 0.0 { r.echoes[i] = echo; return }
+    }
+}
+
+/// Pellets and echoes share the trigger pull’s accuracy credit and cost one round.
 fn Run.fire(mut r: Run, mut p: Profile, origin: math.Vec3, dir: math.Vec3) {
     if r.state != PLAY || r.reloading > 0.0 || r.ready > 0.0 { return }
     if r.rounds == 0 { r.reload(); return }
@@ -430,13 +437,14 @@ fn Run.fire(mut r: Run, mut p: Profile, origin: math.Vec3, dir: math.Vec3) {
     let damage = spec.damage
     if gun == VESPER && r.rounds == 1 { damage = if rank > 0 { 3 } else { 2 } }
     if gun == STITCH && rank == 2 { damage = 3 }
-    if gun == HORNET && r.rounds % (if rank == 2 { 2u64 } else { 4u64 }) == 1 { damage = 2 }
+    if gun == HORNET && (r.fired_since_load+1) % (if rank == 2 { 2u64 } else { 4u64 }) == 0 { damage = 2 }
     if gun == PIKE && r.charge >= 0.98 { damage = if rank == 2 { 7 } else { 5 } }
-    if r.boon[7] > 0 && r.rounds == r.mag() { damage += r.boon[7].to_i64() * spec.damage }
+    if r.boon[7] > 0 && r.fired_since_load == 0 { damage += r.boon[7].to_i64() * spec.damage }
     r.charge = 0.0
     r.began = true
     r.attempts += 1
     if r.message == 9 || r.message == 13 { r.message_time = 0.0 }
+    r.fired_since_load += 1
     r.rounds -= 1
     r.recoil = if gun == HORNET { 0.46 } else { 1.0 }
     r.ready = spec.delay / (1.0 + 0.21 * r.boon[0].to_f32())
@@ -455,8 +463,9 @@ fn Run.fire(mut r: Run, mut p: Profile, origin: math.Vec3, dir: math.Vec3) {
         }
     }
     if gun == ECHO {
-        r.echoes[0] = Echo { wait: if rank > 0 { 0.12 } else { 0.23 },start: origin,dir,damage }
-        if rank == 2 { r.echoes[1] = Echo { wait: 0.25,start: origin,dir,damage } }
+        let uncredited = if good { 0u64 } else { r.attempts }
+        r.defer_echo(Echo { wait: if rank > 0 { 0.12 } else { 0.23 },start: origin,dir,damage,uncredited })
+        if rank == 2 { r.defer_echo(Echo { wait: 0.25,start: origin,dir,damage,uncredited }) }
     }
     if good { r.hits += 1 } else { r.streak = 0 }
     if r.kills >= before + 3 { r.award(mut p,3) }
