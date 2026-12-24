@@ -1,0 +1,22 @@
+namespace bxr.geo
+
+fn corner(m: Mesh, i: u64) -> math.Vec3 {
+    let at = m.indices[i].to_u64() * bxr.abi.VERTEX_STRIDE
+    math.Vec3.new(m.verts[at], m.verts[at + 1], m.verts[at + 2])
+}
+
+test "a cuboid has six outward faces" {
+    let m = cuboid(math.Vec3.new(2.0, 4.0, 6.0))
+    assert m.vertex_count() == 24
+    assert m.indices.len() == 36
+    for t in 0..12u64 {
+        let a = corner(m, t * 3)
+        let n = corner(m, t * 3 + 1).sub(a).cross(corner(m, t * 3 + 2).sub(a))
+        // The origin is inside, so an outward normal agrees with the corner it starts from.
+        assert n.dot(a) > 0.0
+    }
+}
+
+test "radius reaches the farthest corner" {
+    assert (cuboid(math.Vec3.new(2.0, 4.0, 4.0)).radius() - 3.0).abs() < 0.0001
+}

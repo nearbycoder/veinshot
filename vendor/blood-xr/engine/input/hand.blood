@@ -1,0 +1,155 @@
+/// What a tracked hand is doing, measured from one frame's joints.
+///
+/// Distances are fractions of the hand's own size and curls are angles, so a child's hand and an
+/// adult's give the same numbers. This file has no memory; `Tracker` adds hysteresis and time.
+namespace bxr.input
+
+pub const LEFT: u64 = 0
+pub const RIGHT: u64 = 1
+
+pub fn other_hand(hand: u64) -> u64 { 1 - hand }
+
+/// -1 for the left hand and 1 for the right: multiply an X offset by it to mirror a layout.
+pub fn side(hand: u64) -> f32 { if hand == LEFT { -1.0 } else { 1.0 } }
+
+/// Joint numbers. A finger's five joints are consecutive: metacarpal, proximal (the knuckle),
+/// intermediate, distal, tip. The thumb has no intermediate joint.
+pub const JOINT_WRIST: u64 = 0
+pub const JOINT_THUMB_KNUCKLE: u64 = 2
+pub const JOINT_THUMB_TIP: u64 = 4
+pub const JOINT_INDEX_KNUCKLE: u64 = 6
+pub const JOINT_INDEX_TIP: u64 = 9
+pub const JOINT_MIDDLE_KNUCKLE: u64 = 11
+pub const JOINT_MIDDLE_TIP: u64 = 14
+pub const JOINT_RING_KNUCKLE: u64 = 16
+pub const JOINT_RING_TIP: u64 = 19
+pub const JOINT_LITTLE_KNUCKLE: u64 = 21
+pub const JOINT_LITTLE_TIP: u64 = 24
+
+/// Indices into `curl`.
+pub const THUMB: u64 = 0
+pub const INDEX: u64 = 1
+pub const MIDDLE: u64 = 2
+pub const RING: u64 = 3
+pub const LITTLE: u64 = 4
+
+/// Wrist to middle knuckle, in metres. It is about 0.095 in an adult and 0.06 in a small child.
+/// Joints outside this range are a tracking failure, not a hand.
+const HAND_SIZE_MIN: f32 = 0.04
+const HAND_SIZE_MAX: f32 = 0.16
+
+/// Thumb tip to index tip as a fraction of hand size. Touching fingertips still measure about a
+/// centimetre, because tip joints sit inside the finger.
+const PINCH_CLOSED: f32 = 0.12
+const PINCH_OPEN: f32 = 0.55
+
+/// Total bend along a finger, in radians. A straight finger is never quite straight, and a tight
+/// fist bends about 80, 100 and 45 degrees at its three joints.
+const FINGER_STRAIGHT: f32 = 0.25
+const FINGER_CURLED: f32 = 3.6
+const THUMB_STRAIGHT: f32 = 0.25
+const THUMB_CURLED: f32 = 1.5
+
+/// Inside a fist the thumb lies near the index tip, which looks like a pinch. A pinching index
+/// finger curls to about 0.55, so past these curls the pinch fades out.
+const FIST_HIDES_PINCH_FROM: f32 = 0.75
+const FIST_HIDES_PINCH_TO: f32 = 0.9
+
+/// Average curl of the middle, ring and little fingers. A relaxed hand rests near 0.3. People
+/// grabbing something that isn't there close to about 0.8, short of a tight fist.
+const GRASP_OPEN: f32 = 0.35
+const GRASP_CLOSED: f32 = 0.8
+
+const EXTENDED: f32 = 0.3
+const FOLDED: f32 = 0.55
+/// Thumb tip to index knuckle, over hand size, when the thumb stands clear of a fist.
+const THUMB_CLEAR: f32 = 0.5
+/// Cosine of 45 degrees.
+const THUMB_UPRIGHT: f32 = 0.7
+
+@derive(Copy, Eq)
+pub enum Gesture { None, Point, OpenPalm, Fist, ThumbsUp }
+
+@derive(Copy)
+pub struct HandShape {
+    /// Wrist to middle knuckle, in metres.
+    pub size: f32 = 0.0
+    /// 0 straight, 1 fully curled. Thumb first.
+    pub curl: [f32; 5] = [0.0; 5]
+    /// 0 apart, 1 touching.
+    pub pinch: f32 = 0.0
+    /// 0 open, 1 closed around something, from the middle, ring and little fingers.
+    pub grasp: f32 = 0.0
+    /// Halfway between the thumb and index tips.
+    pub pinch_point: math.Vec3 = math.Vec3.ZERO
+    pub palm: math.Vec3 = math.Vec3.ZERO
+    /// Unit vector out of the palm, away from the back of the hand.
+    pub palm_normal: math.Vec3 = math.Vec3.ZERO
+    pub gesture: Gesture = Gesture.None
+}
+
+/// Measures hand `hand`, or `.None` when it has no usable joints.
+pub fn HandShape.measure(f: Frame, hand: u64) -> Option<HandShape> {
+    if !f.has_joints(hand) { return .None }
+    let wrist = f.joint_pos(hand, JOINT_WRIST)
+    let middle = f.joint_pos(hand, JOINT_MIDDLE_KNUCKLE)
+    let size = wrist.distance(middle)
+    // Written so that NaN joints fail it too.
+    if !(size > HAND_SIZE_MIN && size < HAND_SIZE_MAX) { return .None }
+    let index = f.joint_pos(hand, JOINT_INDEX_KNUCKLE)
+    let little = f.joint_pos(hand, JOINT_LITTLE_KNUCKLE)
+    let thumb_tip = f.joint_pos(hand, JOINT_THUMB_TIP)
+    let index_tip = f.joint_pos(hand, JOINT_INDEX_TIP)
+    let gap = thumb_tip.distance(index_tip) / size
+    if !std.f32.is_finite(gap) { return .None }
+
+    let curl: [f32; 5] = [0.0; 5]
+    curl[THUMB] = ramp(bend(f, hand, 1, 4), THUMB_STRAIGHT, THUMB_CURLED)
+    for i in 1..5u64 { curl[i] = ramp(bend(f, hand, i * 5, i * 5 + 4), FINGER_STRAIGHT, FINGER_CURLED) }
+
+    let in_fist = ramp(curl[INDEX], FIST_HIDES_PINCH_FROM, FIST_HIDES_PINCH_TO)
+    let across = index.sub(wrist).cross(little.sub(wrist)).normalize_or_zero()
+    let s = HandShape {
+        size
+        curl
+        pinch: ramp(gap, PINCH_OPEN, PINCH_CLOSED) * (1.0 - in_fist)
+        grasp: ramp((curl[MIDDLE] + curl[RING] + curl[LITTLE]) / 3.0, GRASP_OPEN, GRASP_CLOSED)
+        pinch_point: thumb_tip.lerp(index_tip, 0.5)
+        palm: wrist.lerp(middle, 0.6)
+        palm_normal: across.scale(side(hand))
+    }
+    let thumb = thumb_tip.sub(f.joint_pos(hand, JOINT_THUMB_KNUCKLE)).normalize_or_zero()
+    let thumb_up = thumb.y > THUMB_UPRIGHT && thumb_tip.distance(index) > THUMB_CLEAR * size
+    s.gesture = classify(curl, thumb_up)
+    .Some(s)
+}
+
+priv fn classify(curl: [f32; 5], thumb_up: bool) -> Gesture {
+    let rest = std.f32.min(curl[MIDDLE], std.f32.min(curl[RING], curl[LITTLE])) > FOLDED
+    if rest && curl[INDEX] < EXTENDED { return .Point }
+    if rest && curl[INDEX] > FOLDED { return if thumb_up { .ThumbsUp } else { .Fist } }
+    if straight(curl) { .OpenPalm } else { .None }
+}
+
+/// Whether all four fingers are extended.
+priv fn straight(curl: [f32; 5]) -> bool {
+    std.f32.max(std.f32.max(curl[INDEX], curl[MIDDLE]), std.f32.max(curl[RING], curl[LITTLE])) < EXTENDED
+}
+
+/// Sum of the angles between successive bones from joint `first` to joint `last`.
+priv fn bend(f: Frame, hand: u64, first: u64, last: u64) -> f32 {
+    let at = f.joint_pos(hand, first + 1)
+    let bone = at.sub(f.joint_pos(hand, first)).normalize_or_zero()
+    let sum: f32 = 0.0
+    for j in first + 2..last + 1 {
+        let next = f.joint_pos(hand, j)
+        let dir = next.sub(at).normalize_or_zero()
+        sum += std.f32.acos(std.f32.clamp(bone.dot(dir), -1.0, 1.0))
+        at = next
+        bone = dir
+    }
+    sum
+}
+
+/// Where `x` lies between `from` and `to`, clamped to 0..1. `from` may be the larger one.
+priv fn ramp(x: f32, from: f32, to: f32) -> f32 { std.f32.clamp((x - from) / (to - from), 0.0, 1.0) }

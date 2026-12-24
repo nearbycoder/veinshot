@@ -1,0 +1,149 @@
+/// Walls and edges for someone who is moved, not for someone who really walks: pushing the view back
+/// when they lean into a wall would move the world without their asking.
+namespace bxr.interact
+
+/// Metres from the middle of a body to a wall.
+const GIRTH: f32 = 0.25
+/// What is lower than this can be stepped over, or up onto, or down from. A longer drop is a ledge.
+const STEP_OVER: f32 = 0.3
+/// The longest step taken without looking, so that no wall is jumped.
+const PACE: f32 = 0.1
+
+/// A point of a path that winds or slopes, where rectangles of [`Ground`] would have corners to catch on.
+/// A list of them is one path, and people can walk `half` to each side of it.
+@derive(Copy)
+pub struct Lane {
+    /// On the ground, in the middle of the path.
+    pub at: math.Vec3
+    pub half: f32
+}
+
+/// Where feet at `from` get to if they go by `step`, and at what height. They slide along walls and the
+/// edges of the ground, and climb no more than they go forward. `tall` is the height of the head.
+/// Starting inside a wall or off the ground, they may leave.
+pub fn walk_clear(ground: [Ground], lane: [Lane], walls: [math.Aabb], from: math.Vec3, step: math.Vec3, tall: f32) -> math.Vec3 {
+    let length = std.f32.hypot(step.x, step.z)
+    if length <= 0.0 { return from }
+    // A stalled frame can ask for a long step. Past ten metres it is no longer walking.
+    let parts = (std.f32.min(length, 10.0) / PACE).to_u64() + 1
+    let part = math.Vec3.new(step.x, 0.0, step.z).scale(std.f32.min(10.0 / length, 1.0) / parts.to_f32())
+    let most = part.length()
+    let at = from
+    for _ in 0..parts {
+        let to = push_out(walls, at, at.add(part), tall)
+        let next = footing(ground, lane, at, to, most)
+        if next is .None && footing(ground, lane, at, at, most).is_some() {
+            next = footing(ground, lane, at, math.Vec3.new(to.x, at.y, at.z), most)
+            if next is .None { next = footing(ground, lane, at, math.Vec3.new(at.x, at.y, to.z), most) }
+            if next is .None { break }
+        }
+        // Nowhere to stand here either, so they may go where they like until there is.
+        let feet = next ?? to
+        at = math.Vec3.new(feet.x, at.y + std.f32.clamp(feet.y - at.y, -most, most), feet.z)
+    }
+    at
+}
+
+/// Where someone at `at` who wants to stand at `to` ends up, or nothing if there is no ground there.
+priv fn footing(ground: [Ground], lane: [Lane], at: math.Vec3, to: math.Vec3, most: f32) -> Option<math.Vec3> {
+    let feet = math.Vec3.new(to.x, at.y, to.z)
+    if ground.len() == 0 && lane.len() < 2 { return .Some(feet) }
+    let floor: Option<f32> = .None
+    for g in ground {
+        if (to.x - g.center.x).abs() > g.half.x || (to.z - g.center.z).abs() > g.half.y { continue }
+        if (g.center.y - at.y).abs() >= STEP_OVER { continue }
+        // A pond or a flower bed, even when it lies a little above the floor or below it.
+        if !g.open { return .None }
+        floor = .Some(std.f32.max(floor ?? g.center.y, g.center.y))
+    }
+    if floor is .Some(y) { return .Some(math.Vec3.new(to.x, y, to.z)) }
+    let near = on_lane(lane, feet) ?? return .None
+    if (near.y - at.y).abs() >= STEP_OVER { return .None }
+    // Someone who has walked out over the edge in their own room is let back a little at a time.
+    let away = math.Vec3.new(near.x - at.x, 0.0, near.z - at.z)
+    let long = away.length()
+    if long > most && long > 0.0 {
+        away = away.scale(most / long)
+        near = math.Vec3.new(at.x + away.x, near.y, at.z + away.z)
+    }
+    .Some(near)
+}
+
+/// `p`, or if it lies beyond an end of the lane, the point level with that end. So the ends are square.
+priv fn before_end(end: Lane, inner: Lane, p: math.Vec3) -> math.Vec3 {
+    let x = end.at.x - inner.at.x
+    let z = end.at.z - inner.at.z
+    let dx = p.x - end.at.x
+    let dz = p.z - end.at.z
+    let along = (dx * x + dz * z) / std.f32.max(x * x + z * z, 1.0e-6)
+    // A path may wind back past its own end, and that part is someone else's business.
+    if along <= 0.0 || std.f32.hypot(dx, dz) > end.half + 1.0 { return p }
+    math.Vec3.new(p.x - x * along, p.y, p.z - z * along)
+}
+
+/// The nearest point of a lane's ground to `want`.
+fn on_lane(lane: [Lane], want: math.Vec3) -> Option<math.Vec3> {
+    if lane.len() < 2 { return .None }
+    let last = lane.len() - 1
+    let p = before_end(lane[last], lane[last - 1], before_end(lane[0], lane[1], want))
+    let best = std.f32.INFINITY
+    let middle = std.f32.INFINITY
+    let out = p
+    for i in 0..last {
+        let a = lane[i]
+        let b = lane[i + 1]
+        let x = b.at.x - a.at.x
+        let z = b.at.z - a.at.z
+        let t = std.f32.clamp(((p.x - a.at.x) * x + (p.z - a.at.z) * z) / std.f32.max(x * x + z * z, 1.0e-6), 0.0, 1.0)
+        let q = a.at.lerp(b.at, t)
+        let dx = p.x - q.x
+        let dz = p.z - q.z
+        let d = std.f32.hypot(dx, dz)
+        let half = a.half + (b.half - a.half) * t
+        let k = if d > half { half / d } else { 1.0 }
+        let here = math.Vec3.new(q.x + dx * k, q.y, q.z + dz * k)
+        let away = std.f32.hypot(p.x - here.x, p.z - here.z)
+        // Inside, the height is that of the nearest part of the middle.
+        if away < best - 1.0e-5 || (away < best + 1.0e-5 && d < middle) {
+            best = away
+            middle = d
+            out = here
+        }
+    }
+    .Some(out)
+}
+
+priv fn push_out(walls: [math.Aabb], from: math.Vec3, want: math.Vec3, tall: f32) -> math.Vec3 {
+    let to = want
+    // Twice, so that a corner between two walls holds.
+    for _ in 0..2u64 {
+        for b in walls {
+            if b.min.y > from.y + tall || b.max.y < from.y + STEP_OVER { continue }
+            let near = outside(b, to)
+            if near.length() >= GIRTH { continue }
+            let was = outside(b, from).length()
+            if was == 0.0 {
+                // Already in the wall: only the way out is open.
+                if deep(b, to) > deep(b, from) { to = from }
+                continue
+            }
+            // As close as they already were, if that was closer than a body should be.
+            let keep = std.f32.min(was, GIRTH)
+            let gap = near.length()
+            if gap >= keep { continue }
+            if gap == 0.0 { to = from; continue }
+            to = to.add(near.scale((keep - gap) / gap))
+        }
+    }
+    to
+}
+
+/// From the nearest point of a box to `p`, seen from above. Zero inside it.
+priv fn outside(b: math.Aabb, p: math.Vec3) -> math.Vec3 {
+    math.Vec3.new(p.x - std.f32.clamp(p.x, b.min.x, b.max.x), 0.0, p.z - std.f32.clamp(p.z, b.min.z, b.max.z))
+}
+
+/// How far inside a box `p` is.
+priv fn deep(b: math.Aabb, p: math.Vec3) -> f32 {
+    std.f32.min(std.f32.min(p.x - b.min.x, b.max.x - p.x), std.f32.min(p.z - b.min.z, b.max.z - p.z))
+}

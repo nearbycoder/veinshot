@@ -1,0 +1,187 @@
+/// All times in seconds. The same specs drive the armory cards, simulation and gun models.
+namespace veinshot
+
+const WEAPONS: u64 = 8
+const VESPER: u64 = 0
+const CHOIR: u64 = 1
+const STITCH: u64 = 2
+const HORNET: u64 = 3
+const MORTAR: u64 = 4
+const ARC: u64 = 5
+const PIKE: u64 = 6
+const ECHO: u64 = 7
+
+struct Weapon {
+    name: str
+    class_name: str
+    description: str
+    first: str
+    second: str
+    unlock: u64 = 0
+    capacity: u64
+    delay: f32
+    reload: f32
+    damage: i64 = 1
+    sound: u32 = 0
+    tone: f32 = 1.0
+}
+
+fn weapon(id: u64) -> Weapon {
+    match id {
+        1 => Weapon {
+            name: "Choir"
+            class_name: "Scattergun"
+            description: "Seven consecrated pellets in a tight fan. Devastating at the foot of the altar."
+            first: "Choke  /  tighter spread"
+            second: "Requiem  /  two more pellets"
+            unlock: 2, capacity: 2, delay: 0.62, reload: 1.15, sound: 1
+        }
+        2 => Weapon {
+            name: "Stitch"
+            class_name: "Needle rifle"
+            description: "Skewer a row of targets. A single steel needle punches through two bodies."
+            first: "Suture  /  pierce four bodies"
+            second: "Barbs  /  triple damage"
+            unlock: 5, capacity: 4, delay: 0.48, reload: 1.05, damage: 2, sound: 2
+        }
+        3 => Weapon {
+            name: "Hornet"
+            class_name: "Auto pistol"
+            description: "Hold the trigger to empty a magazine of hypodermic darts. Each fourth shot stings twice."
+            first: "Swarm  /  six extra darts"
+            second: "Venom  /  double every other hit"
+            unlock: 8, capacity: 16, delay: 0.115, reload: 1.28, sound: 2, tone: 1.35
+        }
+        4 => Weapon {
+            name: "Censer"
+            class_name: "Blast cannon"
+            description: "Hurl a shell of unstable ichor. The explosion reaches around cover and bursts sealed hearts."
+            first: "Incense  /  wider blast"
+            second: "Furnace  /  double splash"
+            unlock: 12, capacity: 2, delay: 0.78, reload: 1.56, damage: 2, sound: 1, tone: 0.72
+        }
+        5 => Weapon {
+            name: "Volta"
+            class_name: "Arc caster"
+            description: "Pass an electric charge between nearby enemies. Find the right conductor and clear a whole line."
+            first: "Relay  /  two extra jumps"
+            second: "Storm  /  jumps deal double"
+            unlock: 16, capacity: 5, delay: 0.47, reload: 1.24, sound: 3
+        }
+        6 => Weapon {
+            name: "Penance"
+            class_name: "Blood lance"
+            description: "Hold to charge a lance. Release at full heat for a punishing shot that shatters armor."
+            first: "Fervor  /  charge twice as fast"
+            second: "Judgment  /  seven damage"
+            unlock: 21, capacity: 3, delay: 0.38, reload: 1.08, damage: 2, sound: 3, tone: 0.65
+        }
+        7 => Weapon {
+            name: "Afterlife"
+            class_name: "Echo carbine"
+            description: "Each shot returns along your original sightline after a short delay. Line up the next arrival."
+            first: "Reprise  /  faster echo"
+            second: "Encore  /  second echo"
+            unlock: 27, capacity: 6, delay: 0.36, reload: 1.2, sound: 0, tone: 1.3
+        }
+        _ => Weapon {
+            name: "Vesper"
+            class_name: "Hand cannon"
+            description: "Six rounds of distilled blood. Bank shots deal double damage and the last round hits harder."
+            first: "Silver  /  stronger final shot"
+            second: "Mercy  /  bank hits refund ammo"
+            capacity: 6, delay: 0.26, reload: 0.86
+        }
+    }
+}
+
+fn reward_name(room: u64) -> str {
+    match room {
+        2 => "Focus unlocked  /  Slow time with a full meter"
+        5 => "Blood ward  /  Shoot one bolt to break a volley and reclaim a round"
+        11 => "Censer unlocked  /  One extra heart"
+        17 => "Reversal  /  Intercepted bolts strike their attackers"
+        23 => "Deep focus  /  Slow time lasts longer"
+        _ => {
+            for i in 1..WEAPONS {
+                let spec = weapon(i)
+                if spec.unlock == room+1 { return "${spec.name} unlocked" }
+            }
+            ""
+        }
+    }
+}
+
+fn boon_name(id: u64) -> str {
+    if id == 8 { return "Ransom" }
+    if id == 9 { return "Transfusion" }
+    if id == 10 { return "High stakes" }
+    match id {
+        0 => "Quick draw"
+        1 => "Deep wells"
+        2 => "Blood tithe"
+        3 => "Second sight"
+        4 => "Mirror pact"
+        5 => "Long fuse"
+        6 => "Iron skin"
+        _ => "Hot lead"
+    }
+}
+
+fn boon_text(id: u64) -> str {
+    if id == 8 { return "Bank 1,500 points" }
+    if id == 9 { return "Refill all hearts" }
+    if id == 10 { return "250 points plus 500 per streak hit" }
+    match id {
+        0 => "Fire and reload faster"
+        1 => "Two extra rounds per magazine"
+        2 => "Heal one heart after each room"
+        3 => "Charge focus on every hit"
+        4 => "Add two damage to bank shots"
+        5 => "Ten more seconds on each clock"
+        6 => "Gain one heart and raise max life"
+        _ => "First round deals double damage"
+    }
+}
+
+fn badge_name(id: u64) -> str {
+    match id {
+        0 => "First blood"
+        1 => "Clean hands"
+        2 => "Return to sender"
+        3 => "Group discount"
+        4 => "Occupational hazard"
+        5 => "Last rites"
+        6 => "Grave robber"
+        7 => "Time of death"
+        8 => "Night shift"
+        9 => "One for the road"
+        10 => "Full metal jacket"
+        11 => "Saint of sinners"
+        12 => "Catch this"
+        13 => "No overtime"
+        14 => "Choirmaster"
+        _ => "The perfect donor"
+    }
+}
+
+fn badge_rule(id: u64) -> str {
+    match id {
+        0 => "Clear your first chamber"
+        1 => "Clear a room without missing or taking damage"
+        2 => "Bank a shot off a mirror"
+        3 => "Break three targets with one shot"
+        4 => "Defeat a district keeper"
+        5 => "Finish the campaign"
+        6 => "Gather twelve golden chalices"
+        7 => "Use focus to slow time"
+        8 => "Survive ten waves"
+        9 => "Complete a daily challenge"
+        10 => "Fully upgrade any weapon"
+        11 => "Find all thirty-six chalices"
+        12 => "Shoot down a hostile bolt"
+        13 => "Complete an arcade run"
+        14 => "Clear a room with a 10-hit combo"
+        _ => "Earn all 108 campaign stars"
+    }
+}

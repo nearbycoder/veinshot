@@ -1,0 +1,153 @@
+/// Batches: many entities with one mesh and material in consecutive slots, so a simulation can
+/// write their transforms as plain slices instead of one checked handle at a time.
+namespace bxr
+
+/// Entities that were spawned together and leave together. Goes stale like an [`Entity`].
+@derive(Copy)
+pub struct Batch { id: u32, gen: u32, first: u32, count: u32 }
+
+@derive(Copy)
+struct BatchSlot { gen: u32, first: u32, count: u32, shown: u32 }
+
+pub fn Batch.len(b: Batch) -> u64 { b.count.to_u64() }
+
+/// Spawns `count` entities at the origin. Place them with [`World.positions`] or
+/// [`World.edit_batch`].
+pub fn World.spawn_batch(mut w: World, mesh: MeshId, material: MaterialId, count: u64) -> Batch {
+    let group = group_of(mut w, mesh, material)
+    let first = take_run(mut w, count)
+    for i in first..first + count { occupy(mut w, i, group, math.Vec3.ZERO, SHOWN | BATCHED) }
+    let gen = next_stamp(mut w)
+    let n = count.to_u32()
+    let made = BatchSlot { gen, first: first.to_u32(), count: n, shown: n }
+    let id = w.batches.find_index { b => b.gen == 0 } ?? w.batches.len()
+    if id == w.batches.len() { w.batches.push(made) } else { w.batches[id] = made }
+    Batch { id: id.to_u32(), gen, first: first.to_u32(), count: n }
+}
+
+/// Finds `count` consecutive empty slots.
+priv fn take_run(mut w: World, count: u64) -> u64 {
+    if count == 0 { return 0 }
+    for r in 0..w.runs.len() {
+        let run = w.runs[r]
+        if run.count.to_u64() < count { continue }
+        let n = count.to_u32()
+        if run.count == n {
+            let _ = w.runs.swap_remove(r) ?? run
+        } else {
+            w.runs[r] = Run { first: run.first + n, count: run.count - n }
+        }
+        return run.first.to_u64()
+    }
+    grow(mut w, count)
+}
+
+pub fn World.batch_alive(w: World, b: Batch) -> bool {
+    b.id.to_u64() < w.batches.len() && w.batches[b.id.to_u64()].gen == b.gen && b.gen != 0
+}
+
+/// Removes a batch, its entities and their children. A stale handle does nothing.
+pub fn World.despawn_batch(mut w: World, b: Batch) {
+    if !w.batch_alive(b) { return }
+    let first = b.first.to_u64()
+    for i in first..first + b.len() {
+        if w.gen[i] != 0 { vacate(mut w, i) }
+        w.state[i] = 0
+    }
+    w.batches[b.id.to_u64()] = BatchSlot { gen: 0, first: 0, count: 0, shown: 0 }
+    if b.count != 0 { free_run(mut w, Run { first: b.first, count: b.count }) }
+}
+
+/// Returns slots, joined with the empty runs beside them so that a later batch fits.
+fn free_run(mut w: World, run: Run) {
+    let joined = run
+    let r: u64 = 0
+    while r < w.runs.len() {
+        let other = w.runs[r]
+        if other.first + other.count == joined.first || joined.first + joined.count == other.first {
+            joined = Run { first: std.num.min(other.first, joined.first), count: other.count + joined.count }
+            let _ = w.runs.swap_remove(r) ?? other
+            r = 0
+        } else {
+            r += 1
+        }
+    }
+    if (joined.first + joined.count).to_u64() == w.used { w.used = joined.first.to_u64() } else { w.runs.push(joined) }
+}
+
+priv fn members(w: World, b: Batch) -> Run {
+    assert w.batch_alive(b)
+    Run { first: b.first, count: b.count }
+}
+
+/// One entity of a batch, or nothing if it was despawned by itself. Such a gap closes only when
+/// the whole batch goes.
+pub fn World.batch_entity(w: World, b: Batch, i: u64) -> Option<Entity> {
+    let _ = members(w, b)
+    assert i < b.len()
+    w.entity_at(b.first.to_u64() + i)
+}
+
+/// Shows the first `n` entities of a batch and hides the rest, for a pool that grows and shrinks.
+/// Costs only as much as the number changed.
+pub fn World.show_first(mut w: World, b: Batch, n: u64) {
+    let _ = members(w, b)
+    let was = w.batches[b.id.to_u64()].shown.to_u64()
+    let now = std.num.min(n, b.len())
+    let first = b.first.to_u64()
+    for i in first + std.num.min(was, now)..first + std.num.max(was, now) {
+        flag(mut w, i, SHOWN, now > was)
+        if w.gen[i] != 0 { refresh(mut w, i) }
+    }
+    w.batches[b.id.to_u64()].shown = now.to_u32()
+}
+
+// The slices below are relative to the world. Writing one for an entity that has a parent does
+// nothing: use `set_pos` for those.
+
+pub fn World.positions(mut w: World, b: Batch) -> [math.Vec3] {
+    let r = members(w, b)
+    w.pos.slice_mut(r.first.to_u64(), (r.first + r.count).to_u64())
+}
+
+pub fn World.rotations(mut w: World, b: Batch) -> [math.Quat] {
+    let r = members(w, b)
+    w.rot.slice_mut(r.first.to_u64(), (r.first + r.count).to_u64())
+}
+
+pub fn World.scales(mut w: World, b: Batch) -> [math.Vec3] {
+    let r = members(w, b)
+    lend_scales(mut w, r)
+    w.scale.slice_mut(r.first.to_u64(), (r.first + r.count).to_u64())
+}
+
+pub fn World.colors(mut w: World, b: Batch) -> [u32] {
+    let r = members(w, b)
+    w.color.slice_mut(r.first.to_u64(), (r.first + r.count).to_u64())
+}
+
+pub fn World.params(mut w: World, b: Batch) -> [f32] {
+    let r = members(w, b)
+    w.param.slice_mut(r.first.to_u64(), (r.first + r.count).to_u64())
+}
+
+/// Lends positions, rotations and scales together:
+/// `w.edit_batch(b) { mut pos, mut rot, mut scale => ... }`.
+pub fn World.edit_batch(
+    mut w: World, b: Batch,
+    f: |mut [math.Vec3], mut [math.Quat], mut [math.Vec3]| -> () from { f },
+) {
+    let r = members(w, b)
+    lend_scales(mut w, r)
+    let from = r.first.to_u64()
+    let to = from + r.count.to_u64()
+    f(mut w.pos.slice_mut(from, to), mut w.rot.slice_mut(from, to), mut w.scale.slice_mut(from, to))
+}
+
+priv fn lend_scales(mut w: World, r: Run) {
+    if r.count == 0 { return }
+    if w.rescaled.count == 0 { w.rescaled = r; return }
+    let first = std.num.min(w.rescaled.first, r.first)
+    let end = std.num.max(w.rescaled.first + w.rescaled.count, r.first + r.count)
+    w.rescaled = Run { first, count: end - first }
+}

@@ -1,0 +1,178 @@
+/// Steadying: a One Euro filter for poses, and velocity from a short history.
+namespace bxr.input
+
+/// How hard to smooth. A low cutoff removes jitter from a still hand; the gains raise the cutoff
+/// with speed, so a moving hand doesn't lag.
+@derive(Copy)
+pub struct Smoothing {
+    /// Hz, at rest.
+    pub cutoff: f32
+    /// Hz added per metre per second.
+    pub gain_pos: f32
+    /// Hz added per radian per second.
+    pub gain_rot: f32
+}
+
+/// Hz. The speed estimate needs its own smoothing, or noise would look like motion and open the
+/// filter. 1 Hz is the value the One Euro paper recommends.
+const SPEED_CUTOFF: f32 = 1.0
+
+/// One Euro filter (Casiez, Roussel and Vogel, 2012) over a pose. Speeds are smoothed as vectors,
+/// so jitter in opposite directions cancels before it is measured.
+@derive(Copy)
+pub struct PoseFilter {
+    priv out: Pose = Pose.IDENTITY
+    priv raw: Pose = Pose.IDENTITY
+    priv vel: math.Vec3 = math.Vec3.ZERO
+    priv omega: math.Vec3 = math.Vec3.ZERO
+    priv primed: bool = false
+}
+
+pub fn PoseFilter.new() -> PoseFilter { PoseFilter {} }
+
+/// The next sample passes through untouched and becomes the new starting point.
+pub fn PoseFilter.reset(mut o: PoseFilter) { o = PoseFilter {} }
+
+/// Moves everything remembered from one rig's world to another's, so a teleport isn't seen as speed.
+pub fn PoseFilter.carry(mut o: PoseFilter, to: Rig, from: Rig) {
+    let turn = math.Quat.from_rotation_y(to.yaw - from.yaw)
+    o.out = to.carry(from, o.out)
+    o.raw = to.carry(from, o.raw)
+    o.vel = turn.mul_vec3(o.vel)
+    o.omega = turn.mul_vec3(o.omega)
+}
+
+pub fn PoseFilter.step(mut o: PoseFilter, p: Pose, dt: f32, k: Smoothing) -> Pose {
+    if !o.primed {
+        o = PoseFilter { out: p, raw: p, primed: true }
+        return p
+    }
+    if dt <= 0.0 { return o.out }
+    let a = blend(SPEED_CUTOFF, dt)
+    o.vel = o.vel.lerp(p.pos.sub(o.raw.pos).scale(1.0 / dt), a)
+    o.omega = o.omega.lerp(turn_between(o.raw.rot, p.rot).scale(1.0 / dt), a)
+    o.raw = p
+    o.out.pos = o.out.pos.lerp(p.pos, blend(k.cutoff + k.gain_pos * o.vel.length(), dt))
+    o.out.rot = o.out.rot.nlerp(p.rot, blend(k.cutoff + k.gain_rot * o.omega.length(), dt))
+    o.out
+}
+
+/// How far a low-pass filter moves towards its input in one step.
+priv fn blend(cutoff: f32, dt: f32) -> f32 {
+    let w = std.f32.TAU * cutoff * dt
+    w / (1.0 + w)
+}
+
+/// The rotation from `a` to `b` as axis times angle, by the shorter way round.
+priv fn turn_between(a: math.Quat, b: math.Quat) -> math.Vec3 {
+    let q = b.mul(a.conjugate())
+    let v = math.Vec3.new(q.x, q.y, q.z)
+    if q.w < 0.0 { v = v.neg() }
+    let s = v.length()
+    if s < 0.000001 { return v.scale(2.0) }
+    v.scale(2.0 * std.f32.atan2(s, q.w.abs()) / s)
+}
+
+/// A rotation whose -Z axis looks along `dir`, level with the horizon.
+pub fn look_along(dir: math.Vec3) -> math.Quat {
+    let yaw = std.f32.atan2(-dir.x, -dir.z)
+    let pitch = std.f32.atan2(dir.y, std.f32.hypot(dir.x, dir.z))
+    math.Quat.from_rotation_y(yaw).mul(math.Quat.from_rotation_x(pitch))
+}
+
+/// Samples kept: enough to look 0.1 s back at 120 Hz.
+const HISTORY: u64 = 14
+/// Frames in a velocity estimate. Fewer lets jitter through; more lags a throw's last flick.
+const VELOCITY_FRAMES: u64 = 5
+/// Seconds. After a gap in tracking, older samples say nothing about the present.
+const VELOCITY_WINDOW: f32 = 0.1
+
+@derive(Copy)
+priv struct Sample {
+    /// Seconds since the sample before it.
+    dt: f32 = 0.0
+    grip: Pose = Pose.IDENTITY
+    aim: Pose = Pose.IDENTITY
+}
+
+/// The last few poses of one hand, newest at `newest`.
+@derive(Copy)
+pub struct History {
+    priv ring: [Sample; 14] = [Sample {}; 14]
+    priv newest: u64 = 0
+    priv count: u64 = 0
+}
+
+@derive(Copy)
+pub struct Motion {
+    pub linear: math.Vec3 = math.Vec3.ZERO
+    /// Axis times radians per second.
+    pub angular: math.Vec3 = math.Vec3.ZERO
+}
+
+pub fn History.clear(mut h: History) { h.count = 0 }
+
+/// As [`PoseFilter.carry`].
+pub fn History.carry(mut h: History, to: Rig, from: Rig) {
+    for i in 0..HISTORY {
+        h.ring[i].grip = to.carry(from, h.ring[i].grip)
+        h.ring[i].aim = to.carry(from, h.ring[i].aim)
+    }
+}
+
+pub fn History.push(mut h: History, grip: Pose, aim: Pose, dt: f32) {
+    h.newest = (h.newest + 1) % HISTORY
+    h.ring[h.newest] = Sample { dt, grip, aim }
+    h.count = std.num.min(h.count + 1, HISTORY)
+}
+
+/// The aim about `seconds` ago, or the oldest one known.
+pub fn History.aim_before(h: History, seconds: f32) -> Pose {
+    let at = h.newest
+    let age: f32 = 0.0
+    for _ in 1..h.count {
+        if age >= seconds { break }
+        age += h.ring[at].dt
+        at = (at + HISTORY - 1) % HISTORY
+    }
+    h.ring[at].aim
+}
+
+/// Velocity of the grip: the least-squares slope through the last few samples. A last-frame
+/// difference would multiply tracking noise by the frame rate.
+pub fn History.motion(h: History) -> Motion {
+    let n = std.num.min(h.count, VELOCITY_FRAMES)
+    if n < 2 { return Motion {} }
+    let origin = h.ring[h.newest].grip
+    let at = h.newest
+    let t: f32 = 0.0
+    let used: f32 = 0.0
+    let st: f32 = 0.0
+    let stt: f32 = 0.0
+    let sx = math.Vec3.ZERO
+    let stx = math.Vec3.ZERO
+    let sr = math.Vec3.ZERO
+    let srt = math.Vec3.ZERO
+    for _ in 0..n {
+        // Measured from the newest sample, which keeps the numbers small and exact.
+        let x = h.ring[at].grip.pos.sub(origin.pos)
+        let r = turn_between(origin.rot, h.ring[at].grip.rot)
+        used += 1.0
+        st += t
+        stt += t * t
+        sx = sx.add(x)
+        stx = stx.add(x.scale(t))
+        sr = sr.add(r)
+        srt = srt.add(r.scale(t))
+        t -= h.ring[at].dt
+        if t < -VELOCITY_WINDOW { break }
+        at = (at + HISTORY - 1) % HISTORY
+    }
+    let spread = stt - st * st / used
+    if spread < 0.0000001 { return Motion {} }
+    let mean = st / used
+    Motion {
+        linear: stx.sub(sx.scale(mean)).scale(1.0 / spread)
+        angular: srt.sub(sr.scale(mean)).scale(1.0 / spread)
+    }
+}

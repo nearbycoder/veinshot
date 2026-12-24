@@ -1,0 +1,12 @@
+/// Grab, throw, point, poke and move around: the interactions every experience shares.
+Package {
+    name: "bxr.interact"
+    deps: [
+        Dep { name: "math", source: .Blood }
+        Dep { name: "bxr", source: .Path { path: "../world" } }
+        Dep { name: "bxr.abi", source: .Path { path: "../abi" } }
+        Dep { name: "bxr.geo", source: .Path { path: "../geo" } }
+        Dep { name: "bxr.input", source: .Path { path: "../input" } }
+    ]
+    caps: []
+}

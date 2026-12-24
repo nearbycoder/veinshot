@@ -1,0 +1,564 @@
+/// Entities live in parallel arrays indexed by slot, so a handle never moves. Each entity belongs
+/// to a group: one mesh with one material, which is what one instanced draw covers. Nothing keeps
+/// the entities sorted, so spawning and despawning cost the same however many there are;
+/// `frame.blood` sorts the visible ones by group as it writes them.
+namespace bxr
+
+/// A handle that goes stale when its entity is despawned. `gen` is never 0 and never repeats.
+@derive(Copy, Eq)
+pub struct Entity { pub slot: u32, pub gen: u32 }
+
+@derive(Copy, Eq)
+pub struct MeshId { pub raw: u32 }
+
+/// Buffer sizes an experience asks its host for.
+pub const MAX_INSTANCES: u64 = 16384
+pub const MAX_DRAWS: u64 = 512
+pub const MAX_EVENTS: u64 = 128
+
+const WHITE: u32 = 0xffff_ffff
+const NONE: u32 = 0xffff_ffff
+/// The `reach` of a slot that must not be drawn. No distance to a plane is that generous.
+const UNSEEN: f32 = std.f32.NEG_INFINITY
+
+const SHOWN: u8 = 1
+/// Has a parent, so its own transform is in `links` and the arrays hold the world transform.
+const CHILD: u8 = 2
+/// A parent, or a parent's parent, is hidden.
+const SHADED: u8 = 4
+/// Belongs to a batch, so its slot is not free until the whole batch goes.
+const BATCHED: u8 = 8
+const NAMED: u8 = 16
+const UNPICKABLE: u8 = 32
+
+struct MeshSlot {
+    mesh: bxr.geo.Mesh
+    radius: f32
+    triangles: u32
+    rev: u32
+    lo: math.Vec3
+    hi: math.Vec3
+    /// The host holds the vertices, so only the radius is known.
+    remote: bool
+    /// Rewritten often, in place: `mesh` is as long as it may get, and only this much is in use.
+    stream: bool = false
+    vertices: u32 = 0
+    indices: u32 = 0
+}
+
+@derive(Copy)
+struct Group { mesh: u32, material: u32, radius: f32, triangles: u32 }
+
+/// Consecutive slots that nothing uses.
+@derive(Copy)
+struct Run { first: u32, count: u32 }
+
+pub struct World {
+    pub env: Env = Env {}
+    /// Stationary lights used by meshes added after the room has been baked.
+    pub fixtures: Vec<Fixture> = []
+    /// User-built rooms can grow without limit. Bound the work sent to each view.
+    pub limit_view: bool = false
+    pub reflection: u32 = 0
+    /// Where the player's room stands in this world. Changing it moves the player from the next
+    /// frame on. Leave it alone in AR, or things stop lining up with the real room.
+    pub rig: bxr.input.Rig = bxr.input.Rig {}
+    priv pointed: f32 = 0.0
+    priv walking: bool = false
+    priv pos: Vec<math.Vec3> = []
+    priv rot: Vec<math.Quat> = []
+    priv scale: Vec<math.Vec3> = []
+    priv color: Vec<u32> = []
+    priv param: Vec<f32> = []
+    /// Bounding radius after scaling, or `UNSEEN`.
+    priv reach: Vec<f32> = []
+    priv group: Vec<u32> = []
+    /// 0 marks an empty slot.
+    priv gen: Vec<u32> = []
+    priv state: Vec<u8> = []
+    /// Slots handed out so far. The arrays are longer: a multiple of 4, for SIMD.
+    priv used: u64 = 0
+    priv live: u64 = 0
+    priv drawable: u64 = 0
+    priv stamp: u32 = 0
+    priv free: Vec<u32> = []
+    priv runs: Vec<Run> = []
+
+    priv meshes: Vec<MeshSlot> = []
+    priv mesh_rev: u32 = 0
+    priv stream_rev: u32 = 0
+    priv materials: Vec<Material> = []
+    priv material_rev: u32 = 0
+    priv groups: Vec<Group> = []
+    /// Group of a mesh and material, `bxr.abi.MAX_MATERIALS` entries per mesh.
+    priv group_at: Vec<u32> = []
+
+    priv nodes: Vec<Node> = []
+    priv links: Vec<Link> = []
+    priv tick: u32 = 0
+    priv batches: Vec<BatchSlot> = []
+    /// Slots whose scales were lent out, so their `reach` is out of date.
+    priv rescaled: Run = Run { first: 0, count: 0 }
+
+    priv names: Map<u32, str> = Map.new()
+    priv mesh_names: Map<u32, str> = Map.new()
+    priv material_names: Map<u32, str> = Map.new()
+
+    priv scratch: Scratch = Scratch {}
+    priv dropped: u64 = 0
+
+    priv events: Vec<u32> = []
+    priv texts: Vec<str> = []
+    /// Words of `events` the host took last frame.
+    priv sent: u64 = 0
+    priv next_texture: u32 = 2
+    priv next_sound: u32 = 64
+    priv saved: Map<str, str> = Map.new()
+    /// What edits put in, for an experience with physics. Kept by `bxr.live`.
+    pub guests: Vec<Guest> = []
+    priv firms: Vec<(Entity, Firm)> = []
+}
+
+pub fn World.new() -> World {
+    let w = World {}
+    // So that the first busy frame doesn't have to find room.
+    w.events.reserve(MAX_EVENTS * bxr.abi.EVENT_STRIDE)
+    w
+}
+
+/// The larger of two numbers. `std.f32.max` also orders NaN and signed zero, with four branches.
+@inline(always)
+fn larger(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+
+// ── Meshes and materials ───────────────────────────────────────────────────────────────────────
+
+fn measured(move m: bxr.geo.Mesh, rev: u32) -> MeshSlot {
+    let lo = math.Vec3.ZERO
+    let hi = math.Vec3.ZERO
+    for i in 0..m.vertex_count() {
+        let at = i * bxr.abi.VERTEX_STRIDE
+        let p = math.Vec3.new(m.verts[at], m.verts[at + 1], m.verts[at + 2])
+        lo = if i == 0 { p } else { lo.min(p) }
+        hi = if i == 0 { p } else { hi.max(p) }
+    }
+    let radius = m.radius()
+    let triangles = (m.indices.len() / 3).to_u32()
+    MeshSlot { mesh: m, radius, triangles, rev, lo, hi, remote: false }
+}
+
+pub fn World.mesh(mut w: World, move m: bxr.geo.Mesh) -> MeshId {
+    let id = w.meshes.len().to_u32()
+    w.mesh_rev += 1
+    w.meshes.push(measured(move m, w.mesh_rev))
+    for _ in 0..bxr.abi.MAX_MATERIALS { w.group_at.push(NONE) }
+    MeshId { raw: id }
+}
+
+/// Replaces a mesh's contents. Everything that uses it changes on the next frame.
+pub fn World.update_mesh(mut w: World, id: MeshId, move m: bxr.geo.Mesh) {
+    w.mesh_rev += 1
+    w.meshes[id.raw.to_u64()] = measured(move m, w.mesh_rev)
+    remeasure(mut w, id.raw)
+}
+
+/// Reserves a mesh that is rewritten every frame or so, such as the skin of a liquid. It never has
+/// more than `vertices` vertices and `indices` indices, and always lies within `radius` metres of its
+/// own origin. Rewriting it allocates nothing, in Blood or in the host. Fill it with
+/// [`World.write_stream`]. [`World.pick`] sees only the box around that ball.
+pub fn World.stream_mesh(mut w: World, vertices: u64, indices: u64, radius: f32) -> MeshId {
+    let id = w.mesh(bxr.geo.Mesh.new())
+    let slot = id.raw.to_u64()
+    let mesh = bxr.geo.Mesh {
+        verts: Vec.with_capacity<f32>(vertices * bxr.abi.VERTEX_STRIDE)
+        indices: Vec.with_capacity<u32>(indices)
+    }
+    for _ in 0..vertices * bxr.abi.VERTEX_STRIDE { mesh.verts.push(0.0) }
+    for _ in 0..indices { mesh.indices.push(0) }
+    w.meshes[slot].mesh = move mesh
+    w.meshes[slot].stream = true
+    w.meshes[slot].radius = radius
+    w.meshes[slot].lo = math.Vec3.splat(-radius)
+    w.meshes[slot].hi = math.Vec3.splat(radius)
+    id
+}
+
+/// Lends a streamed mesh's memory, `w.write_stream(id) { mut verts, mut indices => ... }`. The
+/// closure returns how many vertices and indices it wrote. Everything after them is ignored.
+pub fn World.write_stream(mut w: World, id: MeshId, f: |mut [f32], mut [u32]| -> (u64, u64) from { f }) {
+    let i = id.raw.to_u64()
+    assert w.meshes[i].stream
+    let verts = w.meshes[i].mesh.verts.len()
+    let most = w.meshes[i].mesh.indices.len()
+    let (vertices, indices) = f(
+        mut w.meshes[i].mesh.verts.slice_mut(0, verts), mut w.meshes[i].mesh.indices.slice_mut(0, most),
+    )
+    assert vertices * bxr.abi.VERTEX_STRIDE <= verts && indices <= most
+    w.stream_rev += 1
+    w.meshes[i].rev = w.stream_rev
+    w.meshes[i].vertices = vertices.to_u32()
+    w.meshes[i].indices = indices.to_u32()
+    let triangles = (indices / 3).to_u32()
+    let was = w.meshes[i].triangles
+    w.meshes[i].triangles = triangles
+    if (was == 0) != (triangles == 0) { remeasure(mut w, id.raw); return }
+    for g in 0..w.groups.len() { if w.groups[g].mesh == id.raw { w.groups[g].triangles = triangles } }
+}
+
+pub fn World.mesh_count(w: World) -> u64 { w.meshes.len() }
+
+pub fn World.material(mut w: World, m: Material) -> MaterialId {
+    let id = w.materials.len().to_u32()
+    assert id.to_u64() < bxr.abi.MAX_MATERIALS
+    w.materials.push(m)
+    w.material_rev += 1
+    MaterialId { raw: id }
+}
+
+/// Changes a material in place. Everything that uses it changes on the next frame.
+pub fn World.update_material(mut w: World, id: MaterialId, m: Material) {
+    w.materials[id.raw.to_u64()] = m
+    w.material_rev += 1
+}
+
+pub fn World.material_at(w: World, id: MaterialId) -> Material { w.materials[id.raw.to_u64()] }
+
+pub fn World.material_count(w: World) -> u64 { w.materials.len() }
+
+/// Reserves a mesh the host loads from `url`. It draws nothing until it arrives.
+pub fn World.load_mesh(mut w: World, url: str) -> MeshId {
+    let id = w.mesh(bxr.geo.Mesh.new())
+    w.load(url, bxr.abi.LOAD_MESH, id.raw)
+    id
+}
+
+/// Reserves a mesh whose triangles come from `url` by way of live editing, so that unlike those of
+/// [`World.load_mesh`] they are known here.
+pub fn World.load_figure(mut w: World, url: str) -> MeshId {
+    let id = w.mesh(bxr.geo.Mesh.new())
+    w.load(url, bxr.abi.LOAD_FIGURE, id.raw)
+    id
+}
+
+/// Reserves a texture for `Material.texture`.
+pub fn World.load_texture(mut w: World, url: str) -> u32 {
+    let id = w.next_texture
+    w.next_texture += 1
+    w.load(url, bxr.abi.LOAD_TEXTURE, id)
+    id
+}
+
+/// Make a new picture in the same texture slot. Existing materials keep their handle.
+pub fn World.replace_texture(mut w: World,id: u32,url: str) {
+    assert id>0 && id<w.next_texture
+    w.load(url,bxr.abi.LOAD_TEXTURE,id)
+}
+
+/// Reserves a sound for [`World.sound`].
+pub fn World.load_sound(mut w: World, url: str) -> u32 {
+    let id = w.next_sound
+    w.next_sound += 1
+    w.load(url, bxr.abi.LOAD_SOUND, id)
+    id
+}
+
+/// The host finished a load. Meshes report the bounding radius and triangle count that culling
+/// and statistics need, because their vertices stay on the host's side.
+pub fn World.loaded(mut w: World, kind: u32, id: u32, radius: f32, triangles: u32) {
+    let i = id.to_u64()
+    if kind != bxr.abi.LOAD_MESH || i >= w.meshes.len() { return }
+    w.meshes[i].radius = radius
+    w.meshes[i].triangles = triangles
+    w.meshes[i].remote = true
+    remeasure(mut w, id)
+}
+
+/// Carries a mesh's new size to its groups and entities.
+priv fn remeasure(mut w: World, mesh: u32) {
+    let radius = w.meshes[mesh.to_u64()].radius
+    let triangles = w.meshes[mesh.to_u64()].triangles
+    for g in 0..w.groups.len() {
+        if w.groups[g].mesh != mesh { continue }
+        w.groups[g].radius = radius
+        w.groups[g].triangles = triangles
+    }
+    for i in 0..w.used {
+        if w.gen[i] != 0 && w.groups[w.group[i].to_u64()].mesh == mesh { refresh(mut w, i) }
+    }
+}
+
+fn group_of(mut w: World, mesh: MeshId, material: MaterialId) -> u32 {
+    assert material.raw.to_u64() < w.materials.len()
+    let at = mesh.raw.to_u64() * bxr.abi.MAX_MATERIALS + material.raw.to_u64()
+    let known = w.group_at[at]
+    if known != NONE { return known }
+    let id = w.groups.len().to_u32()
+    let m = mesh.raw.to_u64()
+    let radius = w.meshes[m].radius
+    let triangles = w.meshes[m].triangles
+    w.groups.push(Group { mesh: mesh.raw, material: material.raw, radius, triangles })
+    w.group_at[at] = id
+    w.scratch.tally.push(Tally {})
+    id
+}
+
+// ── Slots ──────────────────────────────────────────────────────────────────────────────────────
+
+/// Sets a slot's `reach` from its scale, mesh and visibility.
+fn refresh(mut w: World, i: u64) {
+    let was = w.reach[i] != UNSEEN
+    let g = w.groups[w.group[i].to_u64()]
+    let now = w.gen[i] != 0 && (w.state[i] & (SHOWN | SHADED)) == SHOWN && g.triangles != 0
+    w.reach[i] = if now { stretch(g.radius, w.scale[i]) } else { UNSEEN }
+    if was && !now { w.drawable -= 1 }
+    if now && !was { w.drawable += 1 }
+}
+
+/// A radius after a scale.
+@inline(always)
+fn stretch(radius: f32, s: math.Vec3) -> f32 {
+    radius * larger(s.x.abs(), larger(s.y.abs(), s.z.abs()))
+}
+
+fn next_stamp(mut w: World) -> u32 {
+    w.stamp = if w.stamp == std.u32.MAX { 1 } else { w.stamp + 1 }
+    w.stamp
+}
+
+/// Adds `count` empty slots at the end and returns the first.
+fn grow(mut w: World, count: u64) -> u64 {
+    let first = w.used
+    w.used += count
+    while w.pos.len() < w.used {
+        for _ in 0..4u64 {
+            w.pos.push(math.Vec3.ZERO)
+            w.rot.push(math.Quat.IDENTITY)
+            w.scale.push(math.Vec3.ONE)
+            w.color.push(WHITE)
+            w.param.push(0.0)
+            w.reach.push(UNSEEN)
+            w.group.push(0)
+            w.gen.push(0)
+            w.state.push(0)
+            w.scratch.seen.push(0)
+        }
+    }
+    while w.scratch.seen.len() < w.pos.len() + 4 { w.scratch.seen.push(0) }
+    first
+}
+
+priv fn take_slot(mut w: World) -> u64 {
+    if w.free.len() != 0 { return (w.free.pop() ?? 0).to_u64() }
+    let r = w.runs.len()
+    if r == 0 { return grow(mut w, 1) }
+    let run = w.runs[r - 1]
+    if run.count == 1 { let _ = w.runs.pop() ?? run } else { w.runs[r - 1] = Run { first: run.first, count: run.count - 1 } }
+    (run.first + run.count - 1).to_u64()
+}
+
+/// Puts a new entity in an empty slot.
+fn occupy(mut w: World, i: u64, group: u32, at: math.Vec3, state: u8) {
+    w.pos[i] = at
+    w.rot[i] = math.Quat.IDENTITY
+    w.scale[i] = math.Vec3.ONE
+    w.color[i] = WHITE
+    w.param[i] = 0.0
+    w.group[i] = group
+    w.state[i] = state
+    w.gen[i] = next_stamp(mut w)
+    let g = w.groups[group.to_u64()]
+    if g.triangles != 0 {
+        w.reach[i] = g.radius
+        w.drawable += 1
+    }
+    w.live += 1
+}
+
+/// Empties a slot and everything parented to it.
+fn vacate(mut w: World, i: u64) {
+    let state = w.state[i]
+    if w.links.len() != 0 { detach_all(mut w, i) }
+    if (state & NAMED) != 0 { let _ = w.names.remove(i.to_u32()) }
+    if w.reach[i] != UNSEEN { w.drawable -= 1 }
+    w.reach[i] = UNSEEN
+    w.gen[i] = 0
+    w.state[i] = state & BATCHED
+    w.live -= 1
+    if (state & BATCHED) == 0 { w.free.push(i.to_u32()) }
+}
+
+// ── Entities ───────────────────────────────────────────────────────────────────────────────────
+
+pub fn World.spawn(mut w: World, mesh: MeshId, material: MaterialId, at: math.Vec3) -> Entity {
+    let group = group_of(mut w, mesh, material)
+    let i = take_slot(mut w)
+    occupy(mut w, i, group, at, SHOWN)
+    Entity { slot: i.to_u32(), gen: w.gen[i] }
+}
+
+pub fn World.alive(w: World, e: Entity) -> bool {
+    let i = e.slot.to_u64()
+    i < w.gen.len() && w.gen[i] == e.gen && e.gen != 0
+}
+
+/// Removes an entity and its children. A stale handle does nothing.
+pub fn World.despawn(mut w: World, e: Entity) {
+    if w.alive(e) { vacate(mut w, e.slot.to_u64()) }
+}
+
+/// Removes every entity and batch. Meshes and materials stay, and old handles go stale.
+pub fn World.clear(mut w: World) {
+    for i in 0..w.used {
+        w.gen[i] = 0
+        w.reach[i] = UNSEEN
+        w.state[i] = 0
+    }
+    w.used = 0
+    w.live = 0
+    w.drawable = 0
+    w.free.clear()
+    w.runs.clear()
+    w.links.clear()
+    w.nodes.clear()
+    w.batches.clear()
+    w.names.clear()
+    w.rescaled = Run { first: 0, count: 0 }
+}
+
+pub fn World.count(w: World) -> u64 { w.live }
+
+/// One more than the highest slot in use. With [`World.entity_at`], visits every entity.
+pub fn World.slots(w: World) -> u64 { w.used }
+
+pub fn World.entity_at(w: World, slot: u64) -> Option<Entity> {
+    if slot >= w.used || w.gen[slot] == 0 { return .None }
+    .Some(Entity { slot: slot.to_u32(), gen: w.gen[slot] })
+}
+
+/// The slot of a live entity. A stale handle is a bug in the experience, so it traps.
+@inline
+fn slot(w: World, e: Entity) -> u64 {
+    assert w.alive(e)
+    e.slot.to_u64()
+}
+
+/// True if a slot has a parent. Costs one comparison in a world without any.
+@inline(always)
+fn child(w: World, i: u64) -> bool { w.links.len() != 0 && (w.state[i] & CHILD) != 0 }
+
+// `pos`, `rot` and `scale` are relative to the parent. Without one, that is the world.
+
+pub fn World.pos(w: World, e: Entity) -> math.Vec3 {
+    let i = slot(w, e)
+    if child(w, i) { w.links[link(w, i)].pos } else { w.pos[i] }
+}
+
+pub fn World.rot(w: World, e: Entity) -> math.Quat {
+    let i = slot(w, e)
+    if child(w, i) { w.links[link(w, i)].rot } else { w.rot[i] }
+}
+
+pub fn World.scale(w: World, e: Entity) -> math.Vec3 {
+    let i = slot(w, e)
+    if child(w, i) { w.links[link(w, i)].scale } else { w.scale[i] }
+}
+
+pub fn World.set_pos(mut w: World, e: Entity, v: math.Vec3) {
+    let i = slot(w, e)
+    if child(w, i) { let k = link(w, i); w.links[k].pos = v } else { w.pos[i] = v }
+}
+
+pub fn World.set_rot(mut w: World, e: Entity, v: math.Quat) {
+    let i = slot(w, e)
+    if child(w, i) { let k = link(w, i); w.links[k].rot = v } else { w.rot[i] = v }
+}
+
+pub fn World.set_scale(mut w: World, e: Entity, v: math.Vec3) {
+    let i = slot(w, e)
+    if child(w, i) { let k = link(w, i); w.links[k].scale = v; return }
+    w.scale[i] = v
+    if w.reach[i] != UNSEEN { w.reach[i] = stretch(w.groups[w.group[i].to_u64()].radius, v) }
+}
+
+/// Tint from [`rgba`]; it multiplies the material colour.
+pub fn World.set_color(mut w: World, e: Entity, v: u32) { let i = slot(w, e); w.color[i] = v }
+pub fn World.color(w: World, e: Entity) -> u32 { w.color[slot(w, e)] }
+pub fn World.set_param(mut w: World, e: Entity, v: f32) { let i = slot(w, e); w.param[i] = v }
+pub fn World.param(w: World, e: Entity) -> f32 { w.param[slot(w, e)] }
+
+/// Hides or shows an entity. Its children hide with it.
+pub fn World.set_shown(mut w: World, e: Entity, v: bool) {
+    let i = slot(w, e)
+    flag(mut w, i, SHOWN, v)
+    refresh(mut w, i)
+}
+
+/// What [`World.set_shown`] last said, whatever the parent does.
+pub fn World.shown(w: World, e: Entity) -> bool { (w.state[slot(w, e)] & SHOWN) != 0 }
+
+/// Lets [`World.pick`] pass through an entity, such as the pointer's own beam.
+pub fn World.set_pickable(mut w: World, e: Entity, v: bool) {
+    let i = slot(w, e)
+    flag(mut w, i, UNPICKABLE, !v)
+}
+
+fn flag(mut w: World, i: u64, bit: u8, on: bool) {
+    w.state[i] = if on { w.state[i] | bit } else { w.state[i] & (255 ^ bit) }
+}
+
+pub fn World.mesh_of(w: World, e: Entity) -> MeshId {
+    MeshId { raw: w.groups[w.group[slot(w, e)].to_u64()].mesh }
+}
+
+pub fn World.material_of(w: World, e: Entity) -> MaterialId {
+    MaterialId { raw: w.groups[w.group[slot(w, e)].to_u64()].material }
+}
+
+pub fn World.set_mesh(mut w: World, e: Entity, mesh: MeshId) {
+    let i = slot(w, e)
+    let material = w.material_of(e)
+    w.group[i] = group_of(mut w, mesh, material)
+    refresh(mut w, i)
+}
+
+pub fn World.set_material(mut w: World, e: Entity, material: MaterialId) {
+    let i = slot(w, e)
+    let mesh = w.mesh_of(e)
+    w.group[i] = group_of(mut w, mesh, material)
+}
+
+/// Changes both at once. One after the other would make a pair in between that is never drawn, and a
+/// pool that turns from one thing into another would gather many of those.
+pub fn World.set_look(mut w: World, e: Entity, mesh: MeshId, material: MaterialId) {
+    let i = slot(w, e)
+    w.group[i] = group_of(mut w, mesh, material)
+    refresh(mut w, i)
+}
+
+// ── Reads the host makes when a revision moves ─────────────────────────────────────────────────
+
+/// Vertex count, index count and revision of a mesh, and how large a streamed one may get.
+pub fn World.mesh_info(w: World, id: u32, mut out: [u32]) {
+    let slot = w.meshes[id.to_u64()]
+    let vertices = slot.mesh.vertex_count().to_u32()
+    let indices = slot.mesh.indices.len().to_u32()
+    out[0] = if slot.stream { slot.vertices } else { vertices }
+    out[1] = if slot.stream { slot.indices } else { indices }
+    out[2] = slot.rev
+    if out.len <= bxr.abi.MESH_INDEX_ROOM { return }
+    out[bxr.abi.MESH_VERTEX_ROOM] = if slot.stream { vertices } else { 0 }
+    out[bxr.abi.MESH_INDEX_ROOM] = if slot.stream { indices } else { 0 }
+}
+
+pub fn World.copy_mesh(w: World, id: u32, mut verts: [f32], mut indices: [u32]) {
+    let slot = w.meshes[id.to_u64()]
+    // A streamed mesh keeps more than it has in use, and the host asks for what is in use.
+    let v = std.num.min(verts.len, slot.mesh.verts.len())
+    let i = std.num.min(indices.len, slot.mesh.indices.len())
+    let _ = std.slice.copy_from(mut verts, slot.mesh.verts.view_of()[0..v])
+    let _ = std.slice.copy_from(mut indices, slot.mesh.indices.view_of()[0..i])
+}
+
+pub fn World.copy_materials(w: World, mut out: [f32]) {
+    let n = std.num.min(w.materials.len(), out.len / bxr.abi.MATERIAL_STRIDE)
+    for i in 0..n { w.materials[i].write(mut out, i * bxr.abi.MATERIAL_STRIDE) }
+}

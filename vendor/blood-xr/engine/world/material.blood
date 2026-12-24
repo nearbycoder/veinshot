@@ -1,0 +1,112 @@
+namespace bxr
+
+@derive(Copy, Eq)
+pub struct MaterialId { pub raw: u32 }
+
+/// How a surface looks. Colours are linear RGB.
+@derive(Copy)
+pub struct Material {
+    /// One of `bxr.abi.SHADE_*`.
+    pub shade: u32 = 1
+    /// Bitset of `bxr.abi.MATF_*`.
+    pub flags: u32 = 0
+    pub texture: u32 = 0
+    pub roughness: f32 = 0.8
+    pub metallic: f32 = 0.0
+    pub color: math.Vec3 = math.Vec3.ONE
+    pub opacity: f32 = 1.0
+    pub emissive: math.Vec3 = math.Vec3.ZERO
+    pub params: math.Vec4 = math.Vec4.ZERO
+    /// Blended surfaces draw back to front within a layer, and a higher layer (up to 15) draws
+    /// after every lower one. Give a button on a translucent panel a higher layer than the panel.
+    /// Text already draws after the other surfaces of its layer. Opaque materials ignore this.
+    pub layer: u32 = 0
+}
+
+/// Packs linear RGBA into the instance tint, red in the low byte.
+pub fn rgba(r: f32, g: f32, b: f32, a: f32) -> u32 {
+    byte(r) | (byte(g) << 8) | (byte(b) << 16) | (byte(a) << 24)
+}
+
+priv fn byte(v: f32) -> u32 { (std.f32.clamp(v, 0.0, 1.0) * 255.0 + 0.5).to_u32() }
+
+pub fn Material.write(m: Material, mut out: [f32], at: u64) {
+    out[at + bxr.abi.MAT_SHADE] = m.shade.to_f32()
+    out[at + bxr.abi.MAT_FLAGS] = m.flags.to_f32()
+    out[at + bxr.abi.MAT_TEXTURE] = m.texture.to_f32()
+    out[at + bxr.abi.MAT_ROUGHNESS] = m.roughness
+    put3(mut out, at + bxr.abi.MAT_COLOR, m.color)
+    out[at + bxr.abi.MAT_COLOR + 3] = m.opacity
+    put3(mut out, at + bxr.abi.MAT_EMISSIVE, m.emissive)
+    out[at + bxr.abi.MAT_METALLIC] = m.metallic
+    out[at + bxr.abi.MAT_PARAMS] = m.params.x
+    out[at + bxr.abi.MAT_PARAMS + 1] = m.params.y
+    out[at + bxr.abi.MAT_PARAMS + 2] = m.params.z
+    out[at + bxr.abi.MAT_PARAMS + 3] = m.params.w
+}
+
+priv fn put3(mut out: [f32], at: u64, v: math.Vec3) {
+    out[at] = v.x
+    out[at + 1] = v.y
+    out[at + 2] = v.z
+}
+
+/// A lamp baked into vertices and the picture in the first room.
+@derive(Copy)
+pub struct Fixture {
+    pub at: math.Vec3
+    pub light: math.Vec3
+    pub radius: f32 = 0.45
+    pub reach: f32 = 6.086
+}
+
+/// A box whose walls polished surfaces mirror. See `bxr.abi.SHADE_STONE`.
+@derive(Copy)
+pub struct Room {
+    pub center: math.Vec3 = math.Vec3.ZERO
+    pub half: math.Vec3 = math.Vec3.ZERO
+}
+
+/// A small light that moves, seen by the shades from `bxr.abi.SHADE_STONE` on.
+@derive(Copy)
+pub struct Lamp {
+    pub pos: math.Vec3 = math.Vec3.ZERO
+    /// Metres; 0 is off.
+    pub reach: f32 = 0.0
+    pub color: math.Vec3 = math.Vec3.ZERO
+}
+
+/// Sun, sky, fog, one lamp and the rooms that surfaces mirror.
+@derive(Copy)
+pub struct Env {
+    pub sun_dir: math.Vec3 = math.Vec3 { x: -0.4, y: -0.8, z: -0.45 }
+    pub sun_color: math.Vec3 = math.Vec3 { x: 2.4, y: 2.2, z: 2.0 }
+    pub exposure: f32 = 1.0
+    pub fog_start: f32 = 0.0
+    pub fog_end: f32 = 0.0
+    pub sky_top: math.Vec3 = math.Vec3 { x: 0.10, y: 0.16, z: 0.30 }
+    pub sky_horizon: math.Vec3 = math.Vec3 { x: 0.45, y: 0.50, z: 0.60 }
+    pub sky_ground: math.Vec3 = math.Vec3 { x: 0.10, y: 0.09, z: 0.09 }
+    pub lamp: Lamp = Lamp {}
+    /// The first is room 1 to a material.
+    pub rooms: [Room; 8] = [Room {}; 8]
+}
+
+pub fn Env.write(e: Env, mut out: [f32]) {
+    put3(mut out, bxr.abi.ENV_SUN_DIR, e.sun_dir.normalize_or_zero())
+    out[bxr.abi.ENV_EXPOSURE] = e.exposure
+    put3(mut out, bxr.abi.ENV_SUN_COLOR, e.sun_color)
+    out[bxr.abi.ENV_FOG_START] = e.fog_start
+    put3(mut out, bxr.abi.ENV_SKY_TOP, e.sky_top)
+    out[bxr.abi.ENV_FOG_END] = e.fog_end
+    put3(mut out, bxr.abi.ENV_SKY_HORIZON, e.sky_horizon)
+    put3(mut out, bxr.abi.ENV_SKY_GROUND, e.sky_ground)
+    put3(mut out, bxr.abi.ENV_LAMP, e.lamp.pos)
+    out[bxr.abi.ENV_LAMP_REACH] = e.lamp.reach
+    put3(mut out, bxr.abi.ENV_LAMP_COLOR, e.lamp.color)
+    for i in 0..bxr.abi.MAX_ROOMS {
+        let at = bxr.abi.ENV_ROOMS + i * bxr.abi.ROOM_STRIDE
+        put3(mut out, at, e.rooms[i].center)
+        put3(mut out, at + 4, e.rooms[i].half)
+    }
+}

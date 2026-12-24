@@ -1,0 +1,111 @@
+namespace bxr.geo
+
+fn at(x: f32, y: f32) -> math.Vec2 { math.Vec2.new(x, y) }
+
+/// Every outline point is used, every triangle winds forwards, and together they cover the outline.
+fn covers(outline: [math.Vec2]) needs { std.test.Asserts } {
+    let faces = triangulate(outline)
+    assert faces.len() == (outline.len - 2) * 3
+    let sum: f32 = 0.0
+    for t in 0..faces.len() / 3 {
+        let part = area([outline[faces[t * 3].to_u64()], outline[faces[t * 3 + 1].to_u64()], outline[faces[t * 3 + 2].to_u64()]])
+        assert part > 0.0
+        sum += part
+    }
+    assert (sum - area(outline).abs()).abs() < 0.001 * sum
+}
+
+/// A spiky star: as concave as an outline gets, with corners at random distances.
+fn star(seed: u32, points: u64) -> Vec<math.Vec2> {
+    let out: Vec<math.Vec2> = []
+    for i in 0..points {
+        let (s, c) = std.f32.sin_cos(i.to_f32() / points.to_f32() * std.f32.TAU)
+        out.push(at(c, s).scale(0.1 + unit(hash2(seed, i.to_i32(), 0))))
+    }
+    out
+}
+
+test "ear clipping covers concave outlines, either way round" {
+    let l = [at(0.0, 0.0), at(2.0, 0.0), at(2.0, 1.0), at(1.0, 1.0), at(1.0, 3.0), at(0.0, 3.0)]
+    covers(l)
+    covers([at(0.0, 3.0), at(1.0, 3.0), at(1.0, 1.0), at(2.0, 1.0), at(2.0, 0.0), at(0.0, 0.0)])
+    // Points along straight sides must be used, or neighbours would show a crack there.
+    covers([at(0.0, 0.0), at(1.0, 0.0), at(2.0, 0.0), at(2.0, 1.0), at(2.0, 2.0), at(1.0, 2.0), at(0.0, 2.0), at(0.0, 1.0)])
+    for seed in 0..40u64 { covers(star(seed.to_u32(), 5 + seed)) }
+}
+
+test "extrusions are solid" {
+    for seed in 0..20u64 {
+        let outline = star(seed.to_u32(), 12)
+        solid(extrude(outline, 0.5), area(outline) * 0.5, 0.001)
+    }
+    // Clockwise, and with its first point repeated at the end.
+    let m = extrude([at(0.0, 0.0), at(0.0, 1.0), at(1.0, 1.0), at(1.0, 0.0), at(0.0, 0.0)], 2.0)
+    solid(m, 2.0, 0.0001)
+    assert m.triangle_count() == 12
+    assert m.vertex_count() == 24
+}
+
+test "gentle bends share their vertices and sharp ones don't" {
+    let circle: Vec<math.Vec2> = []
+    for i in 0..16u64 {
+        let (s, c) = std.f32.sin_cos(i.to_f32() / 16.0 * std.f32.TAU)
+        circle.push(at(c, s))
+    }
+    // Two lids of 16, and two rows of 17 that meet at the texture seam.
+    assert extrude(circle, 1.0).vertex_count() == 66
+}
+
+test "an outline that crosses itself still ends" {
+    assert triangulate([at(0.0, 0.0), at(1.0, 1.0), at(1.0, 0.0), at(0.0, 1.0)]).len() == 6
+    assert extrude([at(0.0, 0.0), at(1.0, 0.0)], 1.0).triangle_count() == 0
+}
+
+test "a turned profile is solid when it starts and ends on the axis" {
+    // A cylinder, drawn by hand.
+    solid(lathe([at(0.0, 0.0), at(1.0, 0.0), at(1.0, 2.0), at(0.0, 2.0)]), polygon(24.0) * 2.0, 0.0001)
+    // A cup: up the outside, over the rim and down the inside.
+    let cup = lathe([at(0.0, 0.0), at(1.0, 0.0), at(1.0, 2.0), at(0.8, 2.0), at(0.8, 0.2), at(0.0, 0.2)], 32)
+    solid(cup, polygon(32.0) * (2.0 - 0.64 * 1.8), 0.0001)
+    // A loop that never touches the axis: a square ring.
+    let band = lathe([at(1.0, 0.0), at(2.0, 0.0), at(2.0, 1.0), at(1.0, 1.0), at(1.0, 0.0)])
+    solid(band, polygon(24.0) * 3.0, 0.0001)
+    assert band.triangle_count() == 24 * 2 * 4
+}
+
+test "a turned half circle is a smooth ball" {
+    let half: Vec<math.Vec2> = []
+    for i in 0..=16u64 {
+        let (s, c) = std.f32.sin_cos((i.to_f32() / 16.0 - 0.5) * std.f32.PI)
+        half.push(at(c, s))
+    }
+    let m = lathe(half, 32)
+    solid(m, 4.18879, 0.03)
+    for i in 0..m.vertex_count() { assert m.normal(i).dot(m.position(i)) > 0.99 }
+}
+
+test "tubes keep their thickness round bends" {
+    // A right-angled bend is two cylinders cut at 45 degrees, which hold as much as straight ones.
+    let elbow = tube([math.Vec3.ZERO, math.Vec3.new(0.0, 2.0, 0.0), math.Vec3.new(3.0, 2.0, 0.0)], 0.1, 12)
+    solid(elbow, polygon(12.0) * 0.01 * 5.0, 0.001)
+    assert elbow.triangle_count() == 12 * 2 * 2 + 20
+    // Straight up, where a fixed sideways direction would vanish.
+    solid(tube([math.Vec3.ZERO, math.Vec3.Y, math.Vec3.new(0.0, 3.0, 0.0)], 0.5), polygon(8.0) * 0.25 * 3.0, 0.001)
+}
+
+test "a looped tube joins up, even when its path twists" {
+    let knot: Vec<math.Vec3> = []
+    for i in 0..=96u64 {
+        let a = (i % 96).to_f32() / 96.0 * std.f32.TAU
+        let r = 2.0 + std.f32.cos(3.0 * a)
+        knot.push(math.Vec3.new(r * std.f32.cos(2.0 * a), std.f32.sin(3.0 * a), r * std.f32.sin(2.0 * a)))
+    }
+    let length: f32 = 0.0
+    for i in 0..96u64 { length += knot[i].distance(knot[i + 1]) }
+    let m = tube(knot, 0.2, 10)
+    // Rings turn a little between steps, which dents the sides and costs under 1% here.
+    solid(m, polygon(10.0) * 0.04 * length, 0.01)
+    assert m.triangle_count() == 96 * 20
+    // Without spreading the twist, the last ring would face a different way from the first.
+    for j in 0..11u64 { assert m.normal(j).dot(m.normal(96 * 11 + j)) > 0.999 }
+}

@@ -1,0 +1,9 @@
+/// Procedural meshes and mesh queries.
+Package {
+    name: "bxr.geo"
+    deps: [
+        Dep { name: "math", source: .Blood }
+        Dep { name: "bxr.abi", source: .Path { path: "../abi" } }
+    ]
+    caps: []
+}

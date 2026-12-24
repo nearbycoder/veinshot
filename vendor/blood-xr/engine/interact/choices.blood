@@ -1,0 +1,14 @@
+/// Where what the person chose in the headset's menu meets the parts that move them.
+namespace bxr.interact
+
+/// Takes over the person's choices. It does nothing until they have chosen something, so an experience
+/// keeps its own way of moving until then.
+///
+/// [`Locomotion.step`] begins with this. An experience that moves nobody, with `Movement.Off`, stays so.
+pub fn Locomotion.choose(mut l: Locomotion, c: bxr.input.Choices) {
+    if !c.moved || l.settings.movement == .Off { return }
+    l.settings = Settings.from_numbers(
+        c.movement.to_f32(), c.turning.to_f32(), c.walk_speed,
+        if c.darken { 1.0 } else { 0.0 }, if c.run_by_hand { 1.0 } else { 0.0 },
+    )
+}

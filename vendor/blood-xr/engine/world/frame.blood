@@ -1,0 +1,420 @@
+/// Turns the world into the host's buffers, in three passes that never sort the entities:
+/// 1. test four slots at a time against the view, listing and counting what is seen by group;
+/// 2. order the groups, which gives each a range of the instance buffer;
+/// 3. write every seen entity into its group's range.
+/// Only blended surfaces are sorted one by one, because only they need it.
+namespace bxr
+
+/// A group's share of the current frame.
+@derive(Copy)
+struct Tally {
+    seen: u32 = 0
+    /// Summed distance to the far side of what was seen.
+    depth: f32 = 0.0
+    /// Where its next instance goes, and where its range ends. An `end` of 0 means its instances
+    /// are sorted by distance instead.
+    at: u32 = 0
+    end: u32 = 0
+}
+
+/// Buffers a frame reuses, so that it allocates nothing once warm.
+struct Scratch {
+    /// Slots in view. As long as the slot arrays.
+    seen: Vec<u32> = []
+    tally: Vec<Tally> = []
+    ranks: Vec<u64> = []
+    glass: Vec<u64> = []
+    spare: Vec<u64> = []
+}
+
+/// How far a frame has got through the host's buffers.
+@derive(Copy)
+priv struct Pen {
+    n: u64
+    draws: u64
+    max_inst: u64
+    max_draws: u64
+    max_triangles: u64
+    triangles: u64
+    drawn: u64
+}
+
+/// What can be seen this frame. On most headsets both eyes look the same way, and one frustum holds
+/// both. If the displays are turned outward or their heights differ, each eye needs its own, and an
+/// entity is drawn when either sees it.
+@derive(Copy)
+struct Sight { eye: [f32; 24], other: [f32; 24], apart: bool }
+
+fn sight(f: bxr.input.Frame) -> Sight {
+    let left = frustum(f.views[0])
+    if f.view_count < 2 { return Sight { eye: left, other: left, apart: false } }
+    let right = frustum(f.views[1])
+    let apart = false
+    for i in 2..6u64 {
+        if normal(left, i).dot(normal(right, i)) < SAME_WAY { apart = true }
+    }
+    if apart { return Sight { eye: left, other: right, apart } }
+    // Looking the same way, the left eye sees farthest left and the right eye farthest right.
+    let both = left
+    for k in 4..8u64 { both[k] = right[k] }
+    Sight { eye: both, other: both, apart: false }
+}
+
+/// Cosine of about a quarter of a degree, which headsets differ by after calibration.
+const SAME_WAY: f32 = 0.99999
+
+priv fn normal(p: [f32; 24], i: u64) -> math.Vec3 { math.Vec3.new(p[i * 4], p[i * 4 + 1], p[i * 4 + 2]) }
+
+/// Six inward planes (normal xyz, distance): left, right, bottom, top, near, far.
+pub fn frustum(v: bxr.input.View) -> [f32; 24] {
+    let out: [f32; 24] = [0.0; 24]
+    let clip = v.proj.mul(v.view).transpose()
+    let rows = [clip.x_axis, clip.y_axis, clip.z_axis]
+    for i in 0..3u64 {
+        plane(mut out, i * 2, clip.w_axis, rows[i], 1.0)
+        plane(mut out, i * 2 + 1, clip.w_axis, rows[i], -1.0)
+    }
+    out
+}
+
+/// The plane of [`frustum`] that faces forward, so its distance is how deep a point lies.
+const NEAR: u64 = 16
+
+priv fn plane(mut out: [f32; 24], i: u64, w: math.Vec4, row: math.Vec4, sign: f32) {
+    let n = math.Vec3.new(w.x + row.x * sign, w.y + row.y * sign, w.z + row.z * sign)
+    let inv = 1.0 / std.f32.max(n.length(), 0.000001)
+    out[i * 4] = n.x * inv
+    out[i * 4 + 1] = n.y * inv
+    out[i * 4 + 2] = n.z * inv
+    out[i * 4 + 3] = (w.w + row.w * sign) * inv
+}
+
+/// Writes everything the host needs to draw this frame. Call after the experience updates.
+/// What doesn't fit in the host's buffers is left out: the farthest opaque groups of the last
+/// materials first. [`World.dropped`] counts it.
+pub fn World.finish(
+    mut w: World, f: bxr.input.Frame,
+    mut out: [u32], mut inst: [f32], mut draws: [u32], mut events: [u32], mut env: [f32],
+) {
+    if w.pointed == 0.0 && f.mode == bxr.abi.MODE_FLAT { w.pointed = under_cursor(w, f) }
+    settle(mut w)
+    let view = sight(f)
+    let planes = view.eye
+    for t in mut w.scratch.tally { t = Tally {} }
+    let seen = cull(view, w.pos, w.reach, w.group, w.used, mut w.scratch.seen, mut w.scratch.tally)
+    let pen = Pen {
+        n: 0, draws: 0, triangles: 0, drawn: 0
+        max_inst: inst.len / bxr.abi.INSTANCE_STRIDE
+        max_draws: if w.limit_view { std.num.min(draws.len / bxr.abi.DRAW_STRIDE,120) } else { draws.len / bxr.abi.DRAW_STRIDE }
+        max_triangles: if w.limit_view { 200000 } else { 0 }
+    }
+    let glass = rank(mut w, mut pen, mut draws)
+    if glass != 0 { sort_glass(mut w, planes, seen) }
+    scatter(w.scratch.seen, seen, w.group, w.pos, w.color, w.rot, w.scale, w.param, mut w.scratch.tally, mut inst)
+    if w.scratch.glass.len() != 0 { draw_glass(mut w, mut pen, mut inst, mut draws) }
+    w.dropped = seen - pen.drawn
+
+    w.env.write(mut env)
+    out[bxr.abi.OUT_DRAWS] = pen.draws.to_u32()
+    out[bxr.abi.OUT_INSTANCES] = pen.n.to_u32()
+    out[bxr.abi.OUT_EVENTS] = send_events(mut w, mut events).to_u32()
+    out[bxr.abi.OUT_MESH_REV] = w.mesh_rev
+    out[bxr.abi.OUT_STREAM_REV] = w.stream_rev
+    out[bxr.abi.OUT_MESH_COUNT] = w.meshes.len().to_u32()
+    out[bxr.abi.OUT_MATERIAL_REV] = w.material_rev
+    out[bxr.abi.OUT_MATERIAL_COUNT] = w.materials.len().to_u32()
+    out[bxr.abi.OUT_ENTITIES] = w.count().to_u32()
+    out[bxr.abi.OUT_POINTED] = w.pointed.to_bits()
+    out[bxr.abi.OUT_WALKS] = if w.walking { 1 } else { 0 }
+    out[bxr.abi.OUT_CULLED] = (w.drawable - seen).to_u32()
+    out[bxr.abi.OUT_TRIANGLES] = std.num.min(pen.triangles, std.u32.MAX_U64).to_u32()
+}
+
+/// How far the right hand is from whatever the cursor is over, or 0. On a flat page the hand is
+/// beside the eye, so its ray meets the cursor at one distance only. A ray set for the far wall
+/// passes a thing near the player by, and no feature could ever point at that thing to say so.
+priv fn under_cursor(w: World, f: bxr.input.Frame) -> f32 {
+    let lens = f.views[0].proj
+    if lens.x_axis.x == 0.0 || lens.y_axis.y == 0.0 || f.hands[1].kind == bxr.abi.HAND_NONE { return 0.0 }
+    let at = f.desktop.cursor
+    let dir = f.head.rot.mul_vec3(math.Vec3.new(at.x / lens.x_axis.x, at.y / lens.y_axis.y, -1.0)).normalize_or_zero()
+    let .Some(hit) = w.pick(f.head.pos, dir, 100.0) else { return 0.0 }
+    f.head.pos.add(dir.scale(hit.distance)).distance(f.hands[1].aim.pos)
+}
+
+/// Entities in view last frame that the host's buffers had no room for.
+pub fn World.dropped(w: World) -> u64 { w.dropped }
+
+// ── Culling ────────────────────────────────────────────────────────────────────────────────────
+
+/// Signed distance of four points from a plane.
+@inline(always)
+priv fn depth4(p: [f32; 24], k: u64, x: simd<f32, 4>, y: simd<f32, 4>, z: simd<f32, 4>) -> simd<f32, 4> {
+    x.mul(std.simd.f32x4.splat(p[k]))
+        .add(y.mul(std.simd.f32x4.splat(p[k + 1])))
+        .add(z.mul(std.simd.f32x4.splat(p[k + 2])))
+        .add(std.simd.f32x4.splat(p[k + 3]))
+}
+
+/// How far inside the nearest edge of a frustum four points are; negative is outside.
+@inline(always)
+priv fn inside4(p: [f32; 24], x: simd<f32, 4>, y: simd<f32, 4>, z: simd<f32, 4>) -> simd<f32, 4> {
+    depth4(p, NEAR, x, y, z)
+        .min(depth4(p, 0, x, y, z))
+        .min(depth4(p, 4, x, y, z))
+        .min(depth4(p, 8, x, y, z))
+        .min(depth4(p, 12, x, y, z))
+        .min(depth4(p, 20, x, y, z))
+}
+
+/// Lists the slots whose sphere touches the view and tallies them by group.
+priv fn cull(
+    view: Sight, pos: [math.Vec3], reach: [f32], group: [u32], used: u64,
+    mut seen: [u32], mut tally: [Tally],
+) -> u64 {
+    // Two copies of the loop, so that one eye's worth of work doesn't pay for asking about two.
+    if view.apart {
+        cull_as(view.eye, view.other, true, pos, reach, group, used, mut seen, mut tally)
+    } else {
+        cull_as(view.eye, view.other, false, pos, reach, group, used, mut seen, mut tally)
+    }
+}
+
+@inline(always) @overflow(wrap)
+priv fn cull_as(
+    planes: [f32; 24], other: [f32; 24], apart: bool,
+    pos: [math.Vec3], reach: [f32], group: [u32], used: u64,
+    mut seen: [u32], mut tally: [Tally],
+) -> u64 {
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < used {
+        let a = pos[i]
+        let b = pos[i + 1]
+        let c = pos[i + 2]
+        let d = pos[i + 3]
+        let x = std.simd.f32x4.from_array([a.x, b.x, c.x, d.x])
+        let y = std.simd.f32x4.from_array([a.y, b.y, c.y, d.y])
+        let z = std.simd.f32x4.from_array([a.z, b.z, c.z, d.z])
+        let r = std.simd.f32x4.load_slice(reach, i)
+        let worst = inside4(planes, x, y, z)
+        if apart { worst = worst.max(inside4(other, x, y, z)) }
+        let bits = (worst.add(r) >= std.simd.f32x4.splat(0.0)).bitmask()
+        let at = i.to_u32()
+        seen[n] = at
+        n += (bits & 1).to_u64()
+        seen[n] = at + 1
+        n += (bits >> 1 & 1).to_u64()
+        seen[n] = at + 2
+        n += (bits >> 2 & 1).to_u64()
+        seen[n] = at + 3
+        n += (bits >> 3).to_u64()
+        i += 4
+    }
+    for k in 0..n {
+        let i = seen[k].to_u64()
+        let g = group[i].to_u64()
+        let p = pos[i]
+        let t = tally[g]
+        let far = p.x * planes[NEAR] + p.y * planes[NEAR + 1] + p.z * planes[NEAR + 2] + planes[NEAR + 3] + reach[i]
+        tally[g] = Tally { seen: t.seen + 1, depth: t.depth + far }
+    }
+    n
+}
+
+// ── Draw order ─────────────────────────────────────────────────────────────────────────────────
+
+/// A distance as an integer of `bits` bits that sorts the same way.
+@inline(always)
+priv fn near_first(d: f32, bits: u32) -> u64 { (larger(d, 0.0).to_bits() >> (31 - bits)).to_u64() }
+
+/// Orders the groups in view and gives each a range of instances. Opaque ones draw first: by
+/// shading model and flags, then by material, then by mesh, nearest first at each step. Additive
+/// groups join the blended surfaces as one draw each, as light adds up the same in any order.
+/// Returns how many blended entities must be sorted.
+priv fn rank(mut w: World, mut pen: Pen, mut draws: [u32]) -> u64 {
+    w.scratch.ranks.clear()
+    w.scratch.glass.clear()
+    let sums: [f32; 128] = [0.0; 128]
+    let counts: [u32; 128] = [0; 128]
+    let sorted: u64 = 0
+    for g in 0..w.groups.len() {
+        let t = w.scratch.tally[g]
+        if t.seen == 0 { continue }
+        let m = w.groups[g].material.to_u64()
+        sums[m] = sums[m] + t.depth
+        counts[m] = counts[m] + t.seen
+        if see_through(w.materials[m]) == bxr.abi.MATF_BLEND { sorted += t.seen.to_u64() }
+    }
+    for g in 0..w.groups.len() {
+        let t = w.scratch.tally[g]
+        if t.seen == 0 { continue }
+        let m = w.groups[g].material.to_u64()
+        let kind = see_through(w.materials[m])
+        if kind == bxr.abi.MATF_BLEND { continue }
+        let last: u64 = if kind == 0 { 0 } else { 1 }
+        let pipeline = ((w.materials[m].shade & 7) << 4 | (w.materials[m].flags & 15)).to_u64()
+        let rank = last << 63 | pipeline << 56 | near_first(sums[m] / counts[m].to_f32(), 16) << 40
+            | m << 33 | near_first(t.depth / t.seen.to_f32(), 13) << 20 | g & 0xf_ffff
+        w.scratch.ranks.push(rank)
+    }
+    sort(mut w.scratch.ranks, mut w.scratch.spare, 0)
+    for r in 0..w.scratch.ranks.len() {
+        let g = w.scratch.ranks[r] & 0xf_ffff
+        let additive = w.scratch.ranks[r] >> 63 != 0
+        let t = w.scratch.tally[g]
+        let count = std.num.min(t.seen.to_u64(), pen.max_inst - pen.n)
+        // Without room, the range is empty but its end isn't 0.
+        if count == 0 || (!additive && pen.draws == pen.max_draws) {
+            w.scratch.tally[g] = Tally { at: 1, end: 1 }
+            continue
+        }
+        w.scratch.tally[g] = Tally { seen: count.to_u32(), at: pen.n.to_u32(), end: (pen.n + count).to_u32() }
+        if additive {
+            let mean = t.depth / t.seen.to_f32()
+            let key = glass_key(w.materials[w.groups[g].material.to_u64()], mean)
+            w.scratch.glass.push(key << 32 | GROUP | g)
+        } else {
+            draw(w.groups[g], pen.n, count, mut pen, mut draws)
+        }
+        pen.n += count
+    }
+    sorted
+}
+
+/// 0 for opaque, `MATF_ADDITIVE` or `MATF_BLEND`.
+@inline(always)
+priv fn see_through(m: Material) -> u32 {
+    if (m.flags & bxr.abi.MATF_ADDITIVE) != 0 { bxr.abi.MATF_ADDITIVE } else { m.flags & bxr.abi.MATF_BLEND }
+}
+
+priv fn draw(g: Group, first: u64, wanted: u64, mut pen: Pen, mut draws: [u32]) {
+    // A final guard for extreme repetition and a turn that brings many objects into view.
+    // Only whole instances fit. The frame reports anything left out through w.dropped.
+    let count=if pen.max_triangles>0 && g.triangles>0 {
+        std.num.min(wanted,(pen.max_triangles-pen.triangles)/g.triangles.to_u64())
+    } else { wanted }
+    if count==0 { return }
+    let d = pen.draws * bxr.abi.DRAW_STRIDE
+    draws[d + bxr.abi.DRAW_MESH] = g.mesh
+    draws[d + bxr.abi.DRAW_MATERIAL] = g.material
+    draws[d + bxr.abi.DRAW_FIRST] = first.to_u32()
+    draws[d + bxr.abi.DRAW_COUNT] = count.to_u32()
+    pen.draws += 1
+    pen.drawn += count
+    pen.triangles += count * g.triangles.to_u64()
+}
+
+// ── Instances ──────────────────────────────────────────────────────────────────────────────────
+
+/// Writes each seen entity at its group's cursor.
+@overflow(wrap)
+priv fn scatter(
+    seen: [u32], count: u64, group: [u32],
+    pos: [math.Vec3], color: [u32], rot: [math.Quat], scale: [math.Vec3], param: [f32],
+    mut tally: [Tally], mut inst: [f32],
+) {
+    for k in 0..count {
+        let i = seen[k].to_u64()
+        let g = group[i].to_u64()
+        let at = tally[g].at
+        if at >= tally[g].end { continue }
+        tally[g].at = at + 1
+        write(mut inst, at.to_u64(), pos[i], color[i], rot[i], scale[i], param[i])
+    }
+}
+
+@inline(always) @overflow(wrap)
+priv fn write(
+    mut inst: [f32], n: u64, p: math.Vec3, color: u32, q: math.Quat, s: math.Vec3, param: f32,
+) {
+    let at = n * bxr.abi.INSTANCE_STRIDE
+    std.simd.f32x4.from_array([p.x, p.y, p.z, std.f32.from_bits(color)]).store_slice(mut inst, at)
+    std.simd.f32x4.from_array([q.x, q.y, q.z, q.w]).store_slice(mut inst, at + 4)
+    std.simd.f32x4.from_array([s.x, s.y, s.z, param]).store_slice(mut inst, at + 8)
+}
+
+// ── Blended surfaces ───────────────────────────────────────────────────────────────────────────
+
+/// Marks an entry of `Scratch.glass` that stands for a whole additive group, not a slot.
+const GROUP: u64 = 0x8000_0000
+
+/// Sorts by layer, then text after surfaces, then farthest first.
+priv fn glass_key(m: Material, depth: f32) -> u64 {
+    let text: u64 = if m.shade == bxr.abi.SHADE_TEXT { 1 } else { 0 }
+    std.num.min(m.layer, 15).to_u64() << 28 | text << 27 | (0x7ff_ffff - near_first(depth, 27))
+}
+
+/// Lists the blended entities in view, farthest first within a layer.
+priv fn sort_glass(mut w: World, planes: [f32; 24], seen: u64) {
+    // Room for everything at once, so that turning toward more glass doesn't allocate.
+    let most = w.pos.len() + w.groups.len()
+    if w.scratch.glass.cap() < most { w.scratch.glass.reserve(most) }
+    if w.scratch.spare.cap() < most { w.scratch.spare.reserve(most) }
+    let ahead = math.Vec3.new(planes[NEAR], planes[NEAR + 1], planes[NEAR + 2])
+    for k in 0..seen {
+        let slot = w.scratch.seen[k]
+        let g = w.group[slot.to_u64()].to_u64()
+        if w.scratch.tally[g].end != 0 { continue }
+        let depth = ahead.dot(w.pos[slot.to_u64()]) + planes[NEAR + 3]
+        let key = glass_key(w.materials[w.groups[g].material.to_u64()], depth)
+        w.scratch.glass.push(key << 32 | slot.to_u64())
+    }
+}
+
+priv fn glass_group(w: World, entry: u64) -> u64 {
+    let id = entry & 0x7fff_ffff
+    if (entry & GROUP) != 0 { id } else { w.group[id].to_u64() }
+}
+
+/// Writes the blended entities and their draws. Neighbours of one group share a draw, and a change
+/// of group starts another.
+priv fn draw_glass(mut w: World, mut pen: Pen, mut inst: [f32], mut draws: [u32]) {
+    sort(mut w.scratch.glass, mut w.scratch.spare, 32)
+    if changes(w) > pen.max_draws - pen.draws {
+        // Too many draws. Keep each group together and its own entities roughly in order.
+        for e in 0..w.scratch.glass.len() {
+            let entry = w.scratch.glass[e]
+            let g = glass_group(w, entry) & 0xffff
+            let key = entry >> 32
+            let coarse = key >> 27 << 27 | g << 11 | key >> 16 & 0x7ff
+            w.scratch.glass[e] = coarse << 32 | entry & 0xffff_ffff
+        }
+        sort(mut w.scratch.glass, mut w.scratch.spare, 32)
+    }
+    let len = w.scratch.glass.len()
+    let e: u64 = 0
+    while e < len && pen.draws < pen.max_draws {
+        let entry = w.scratch.glass[e]
+        let g = glass_group(w, entry)
+        if (entry & GROUP) != 0 {
+            let t = w.scratch.tally[g]
+            draw(w.groups[g], (t.end - t.seen).to_u64(), t.seen.to_u64(), mut pen, mut draws)
+            e += 1
+            continue
+        }
+        let first = pen.n
+        while e < len && pen.n < pen.max_inst {
+            let next = w.scratch.glass[e]
+            if (next & GROUP) != 0 || glass_group(w, next) != g { break }
+            let i = next & 0x7fff_ffff
+            write(mut inst, pen.n, w.pos[i], w.color[i], w.rot[i], w.scale[i], w.param[i])
+            pen.n += 1
+            e += 1
+        }
+        if pen.n == first { e += 1; continue }
+        draw(w.groups[g], first, pen.n - first, mut pen, mut draws)
+    }
+}
+
+/// How many draws the sorted list needs.
+priv fn changes(w: World) -> u64 {
+    let n: u64 = 0
+    let last: u64 = std.u64.MAX
+    for entry in w.scratch.glass {
+        let g = glass_group(w, entry)
+        if g != last { n += 1 }
+        last = g
+    }
+    n
+}

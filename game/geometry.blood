@@ -1,0 +1,262 @@
+/// Shared low-poly geometry. Unit solids are one metre across, and are
+/// coloured per instance to keep a whole arcade of ironwork in a few draws.
+namespace veinshot
+
+const ROOT: bxr.Entity = bxr.Entity { slot: 0,gen: 0 }
+const UNIT: math.Vec3 = math.Vec3.ONE
+const ORIGIN: math.Vec3 = math.Vec3.ZERO
+const STILL: math.Quat = math.Quat.IDENTITY
+const AXIS: u64 = 0
+const BOX: u64 = 1
+const BEVEL: u64 = 2
+const ROD: u64 = 3
+const ORB: u64 = 4
+const RIM: u64 = 5
+const SPIKE: u64 = 6
+const DISK: u64 = 7
+const BAND: u64 = 8
+const SHEET: u64 = 9
+const DROP: u64 = 10
+const HEX: u64 = 11
+const SHARD: u64 = 12
+const WING: u64 = 13
+const MASK: u64 = 14
+const ARCH: u64 = 15
+const GEAR: u64 = 16
+const SKY: u64 = 17
+const GRIP: u64 = 18
+const BLADE: u64 = 19
+const HORN: u64 = 20
+const HALO: u64 = 21
+const FLAG: u64 = 22
+const BEAM: u64 = 23
+const LENS: u64 = 24
+const VISOR: u64 = 25
+
+const METAL: u64 = 0
+const GILT: u64 = 1
+const ROCK: u64 = 2
+const BRIGHT: u64 = 3
+const LIGHT: u64 = 4
+const MIST: u64 = 5
+const PANE: u64 = 6
+const FIRMAMENT: u64 = 7
+const ROSE: u64 = 8
+const RIVER: u64 = 9
+const CLOTH: u64 = 10
+const VOID: u64 = 11
+const COLUMN: u64 = 12
+const VAPOR: u64 = 13
+const LEATHER: u64 = 14
+const PORCELAIN: u64 = 15
+const CRYSTAL: u64 = 16
+const WICK: u64 = 17
+const MERCURY: u64 = 18
+const PANORAMA: u64 = 19
+const REFLECTION: u64 = 22
+
+// Linear tints. Tracer and bell colours must remain distinguishable by shape.
+const BLACK: u32 = 0x0a090d
+const IRON: u32 = 0x23222b
+const STEEL: u32 = 0x787885
+const NICKEL: u32 = 0xd1c6b5
+const BRASS: u32 = 0xa15a24
+const GOLD: u32 = 0xffae4b
+const BONE: u32 = 0xe3bf93
+const WINE: u32 = 0x680109
+const RED: u32 = 0xff0104
+const EMBER: u32 = 0xff2404
+const AMBER: u32 = 0xff7505
+const BLUE: u32 = 0x0485ff
+const AQUA: u32 = 0x0affc5
+const WHITE: u32 = 0xffffff
+
+fn xy(x: f32, y: f32) -> math.Vec2 { math.Vec2.new(x,y) }
+fn rx(angle: f32) -> math.Quat { math.Quat.from_rotation_x(angle) }
+fn ry(angle: f32) -> math.Quat { math.Quat.from_rotation_y(angle) }
+fn rz(angle: f32) -> math.Quat { math.Quat.from_rotation_z(angle) }
+fn face() -> math.Quat { rx(1.5707963) }
+fn size(s: f32) -> math.Vec3 { math.Vec3.splat(s) }
+fn ink(rgb: u32, alpha: u32 = 255) -> u32 {
+    (rgb >> 16) | (rgb & 0xff00) | ((rgb & 255) << 16) | (alpha << 24)
+}
+
+fn params(x: f32,y: f32 = 0.0,z: f32 = 0.0,t: f32 = 0.0) -> math.Vec4 { math.Vec4.new(x,y,z,t) }
+
+priv fn sky_mesh() -> bxr.geo.Mesh {
+    let m = bxr.geo.Mesh.new()
+    // Three continuous panoramas round the horizon. No translation parallax at play scale.
+    for i in 0..=96u64 {
+        let a = (i.to_f32()/96.0 - 0.5) * 6.2831853
+        let u = 0.5 + a * 0.47746483
+        let x = a.sin()
+        let z = -a.cos()
+        let normal = v(-x,0.0,-z)
+        let _ = m.vertex(v(x,-0.47,z),normal,u,1.0)
+        let _ = m.vertex(v(x,0.91,z),normal,u,0.0)
+        if i > 0 {
+            let k = i.to_u32()*2
+            m.triangle(k-2,k,k+1)
+            m.triangle(k-2,k+1,k-1)
+        }
+    }
+    m
+}
+
+// A curved faceplate fitted to a cell of the six-mask atlas. The seven
+// sections follow the cheekbones. The raised central ridge forms the nose.
+priv fn visor_mesh(id: u64) -> bxr.geo.Mesh {
+    let m = bxr.geo.Mesh.new()
+    let widths = [0.012f32,0.162,0.237,0.286,0.312,0.312,0.281,0.207,0.128,0.028]
+    let ridge = [0.09f32,0.115,0.144,0.178,0.221,0.145,0.165,0.146,0.116,0.075]
+    for i in 0..widths.len() {
+        let fy = i.to_f32()/(widths.len()-1).to_f32()
+        for j in 0..=12u64 {
+            let t = j.to_f32()/6.0 - 1.0
+            let x = t * widths[i]
+            let z = ridge[i] * (1.0-t*t*0.77)
+            let y = fy*0.924 - 0.46
+            let u = ((id%3).to_f32() + 0.5 + x) / 3.0
+            let v0 = ((id/3).to_f32() + 0.496 - y) / 2.0
+            let _ = m.vertex(v(x,y,z),v(t,fy-0.5,1.0).normalize_or_zero(),u,v0)
+            if i > 0 && j > 0 {
+                let k = (i*13+j).to_u32()
+                m.triangle(k-14,k-13,k)
+                m.triangle(k-14,k,k-1)
+            }
+        }
+    }
+    m
+}
+
+priv fn arch_mesh() -> bxr.geo.Mesh {
+    let line: Vec<math.Vec2> = []
+    for pass in 0..2u64 {
+        let inner = pass != 0
+        for j in 0..=20u64 {
+            let t = (if inner { 20 - j } else { j }).to_f32()/10.0 - 1.0
+            let h = 1.0 - t.abs()
+            let x = if inner { 0.429f32 } else { 0.5f32 }
+            let y = if inner { 0.88f32 } else { 1.0f32 }
+            line.push(xy(x*t,y * h.sqrt() * (0.92+0.08*h)))
+        }
+    }
+    bxr.geo.extrude(line,1.0)
+}
+
+priv fn gear_mesh() -> bxr.geo.Mesh {
+    let line: Vec<math.Vec2> = []
+    for i in 0..64u64 {
+        let a = i.to_f32() * 6.283185 / 64.0
+        let r: f32 = if i % 4 < 2 { 0.5 } else { 0.412 }
+        line.push(xy(r*a.cos(),r*a.sin()))
+    }
+    bxr.geo.extrude(line,1.0,0.23)
+}
+
+struct Art {
+    mesh: Vec<bxr.MeshId> = []
+    mat: Vec<bxr.MaterialId> = []
+    ui: bxr.ui.Kit
+}
+
+fn Art.new(mut w: bxr.World) -> Art {
+    let m: Vec<bxr.MeshId> = []
+    m.push(w.mesh(bxr.geo.Mesh.new()))
+    m.push(w.mesh(bxr.geo.cuboid(UNIT)))
+    m.push(w.mesh(bxr.geo.rounded_box(UNIT,0.105,1)))
+    m.push(w.mesh(bxr.geo.cylinder(0.5,1.0,16)))
+    m.push(w.mesh(bxr.geo.sphere(0.5,16,10)))
+    m.push(w.mesh(bxr.geo.torus(0.465,0.035,24,6)))
+    m.push(w.mesh(bxr.geo.cone(0.5,1.0,8)))
+    m.push(w.mesh(bxr.geo.disc(0.5,32)))
+    m.push(w.mesh(bxr.geo.ring(0.456,0.5,40)))
+    m.push(w.mesh(bxr.geo.quad(1.0,1.0)))
+    m.push(w.mesh(bxr.geo.extrude([xy(0.0,0.6),xy(0.38,0.01),xy(0.43,-0.17),xy(0.36,-0.35),
+        xy(0.2,-0.49),xy(0.0,-0.54),xy(-0.2,-0.49),xy(-0.36,-0.35),xy(-0.43,-0.17),xy(-0.38,0.01)],1.0)))
+    m.push(w.mesh(bxr.geo.cylinder(0.5,1.0,8)))
+    m.push(w.mesh(bxr.geo.icosphere(0.5,0)))
+    m.push(w.mesh(bxr.geo.extrude([xy(0.0,0.06),xy(0.19,0.36),xy(0.57,0.48),xy(1.0,0.65),
+        xy(0.86,0.42),xy(0.74,-0.04),xy(0.6,0.04),xy(0.4,-0.23),xy(0.31,-0.14),xy(0.13,-0.42)],1.0)))
+    m.push(w.mesh(bxr.geo.extrude([xy(-0.48,0.21),xy(-0.36,0.42),xy(0.0,0.53),xy(0.36,0.42),
+        xy(0.48,0.21),xy(0.41,-0.13),xy(0.27,-0.24),xy(0.21,-0.45),xy(0.0,-0.54),
+        xy(-0.21,-0.45),xy(-0.27,-0.24),xy(-0.41,-0.13)],1.0)))
+    m.push(w.mesh(arch_mesh()))
+    m.push(w.mesh(gear_mesh()))
+    m.push(w.mesh(sky_mesh()))
+    m.push(w.mesh(bxr.geo.extrude([xy(-0.5,0.36),xy(-0.17,0.51),xy(0.2,0.36),xy(0.11,0.06),
+        xy(0.22,-0.27),xy(0.51,-0.43),xy(0.37,-0.54),xy(-0.19,-0.51),xy(-0.24,-0.18),xy(-0.31,0.14)],1.0)))
+    m.push(w.mesh(bxr.geo.extrude([xy(0.0,0.56),xy(0.44,-0.28),xy(0.32,-0.5),xy(0.0,-0.29),
+        xy(-0.32,-0.5),xy(-0.44,-0.28)],1.0)))
+    m.push(w.mesh(bxr.geo.extrude([xy(-0.35,-0.4),xy(-0.12,0.08),xy(0.35,0.46),xy(0.1,-0.04),
+        xy(0.06,-0.5)],1.0)))
+    m.push(w.mesh(bxr.geo.torus(0.484,0.016,48,5)))
+    m.push(w.mesh(bxr.geo.extrude([xy(-0.5,0.5),xy(0.5,0.5),xy(0.5,-0.39),xy(0.33,-0.31),
+        xy(0.35,-0.49),xy(0.09,-0.39),xy(0.0,-0.54),xy(-0.39,-0.34),xy(-0.5,-0.47)],1.0)))
+    m.push(w.mesh(bxr.geo.cylinder(0.5,1.0,6)))
+    m.push(w.mesh(bxr.geo.sphere(0.5,28,16)))
+    for d in 0..6u64 { m.push(w.mesh(visor_mesh(d))) }
+    assert m.len() == VISOR + 6
+    let s: Vec<bxr.MaterialId> = []
+    s.push(w.material(bxr.Material { roughness: 0.29, metallic: 0.66, texture: 6, color: size(3.9), params: params(1.0) }))
+    s.push(w.material(bxr.Material { roughness: 0.35, metallic: 0.55, color: size(2.6), texture: 4, params: params(2.0) }))
+    s.push(w.material(bxr.Material { roughness: 0.7, color: size(2.5), texture: 3, params: params(3.0) }))
+    s.push(w.material(bxr.Material { shade: bxr.abi.SHADE_UNLIT,color: size(1.85) }))
+    s.push(w.material(bxr.Material { shade: bxr.abi.SHADE_UNLIT,color: size(6.1) }))
+    s.push(w.material(bxr.Material { shade: bxr.abi.SHADE_GLOW,flags: 10,color: size(1.93),emissive: UNIT,opacity: 0.29,params: params(0.0,1.0,6.0) }))
+    s.push(w.material(bxr.Material { roughness: 0.14, metallic: 0.33, flags: 1,opacity: 0.28,params: params(1.0) }))
+    s.push(w.material(bxr.Material { shade: bxr.abi.SHADE_UNLIT, texture: 2,params: params(1.0,1.0) }))
+    s.push(w.material(bxr.Material { shade: bxr.abi.SHADE_UNLIT, texture: 5,color: size(2.3) }))
+    s.push(w.material(bxr.Material { shade: bxr.abi.SHADE_LIT, roughness: 0.24, metallic: 0.43, params: params(4.0), texture: 2 }))
+    s.push(w.material(bxr.Material { roughness: 0.86, texture: 6, color: size(3.3), params: params(1.0) }))
+    s.push(w.material(bxr.Material { shade: bxr.abi.SHADE_UNLIT, color: size(0.18) }))
+    s.push(w.material(bxr.Material { shade: bxr.abi.SHADE_GLOW, flags: 10, opacity: 0.11, emissive: UNIT, params: params(0.0,1.0,2.1) }))
+    s.push(w.material(bxr.Material { shade: bxr.abi.SHADE_UNLIT, flags: 10, opacity: 0.54, color: size(2.2) }))
+    s.push(w.material(bxr.Material { roughness: 0.61, metallic: 0.12, texture: 6, color: size(3.5), params: params(1.0) }))
+    s.push(w.material(bxr.Material { shade: bxr.abi.SHADE_UNLIT, texture: 7, params: params(1.0) }))
+    s.push(w.material(bxr.Material { roughness: 0.18, metallic: 0.24, params: params(5.0) }))
+    s.push(w.material(bxr.Material { roughness: 0.26, metallic: 0.08, params: params(6.0) }))
+    s.push(w.material(bxr.Material { roughness: 0.13, metallic: 0.69, params: params(7.0), texture: 2 }))
+    for i in 8..11u32 {
+        s.push(w.material(bxr.Material { shade: bxr.abi.SHADE_UNLIT, texture: i, params: params(1.0,1.0) }))
+    }
+    for i in 8..11u32 {
+        s.push(w.material(bxr.Material { roughness: 0.24, metallic: 0.43, params: params(4.0), texture: i }))
+    }
+    assert s.len() == REFLECTION + 3
+    Art { mesh: m, mat: s, ui: bxr.ui.Kit.new(mut w,bxr.ui.Theme.blood()) }
+}
+
+fn Art.put(a: Art, mut w: bxr.World, parent: bxr.Entity, shape: u64, surface: u64, color: u32,
+           pos: math.Vec3, scale: math.Vec3 = UNIT, rot: math.Quat = STILL) -> bxr.Entity {
+    let e = w.spawn(a.mesh[shape],a.mat[surface],pos)
+    if parent.gen != 0 { w.set_parent(e,.Some(parent)) }
+    w.set_color(e,ink(color))
+    w.set_scale(e,scale)
+    w.set_rot(e,rot)
+    e
+}
+
+fn Art.part(a: Art, mut w: bxr.World, parent: bxr.Entity, shape: u64, surface: u64, color: u32,
+            pos: math.Vec3, scale: math.Vec3 = UNIT, rot: math.Quat = STILL) {
+    let _ = a.put(mut w,parent,shape,surface,color,pos,scale,rot)
+}
+
+fn Art.node(a: Art, mut w: bxr.World, parent: bxr.Entity = ROOT, pos: math.Vec3 = ORIGIN) -> bxr.Entity {
+    a.put(mut w,parent,AXIS,VOID,BLACK,pos)
+}
+
+fn line(mut w: bxr.World, e: bxr.Entity, start: math.Vec3, end: math.Vec3, width: f32) {
+    let d = end.sub(start)
+    let len = d.length()
+    if len < 0.00001 { w.set_shown(e,false); return }
+    w.set_shown(e,true)
+    w.set_pos(e,start.lerp(end,0.5))
+    w.set_scale(e,v(width,len,width))
+    w.set_rot(e,math.Quat.from_rotation_arc(math.Vec3.Y,d.scale(1.0/len)))
+}
+
+fn Art.bar(a: Art, mut w: bxr.World, parent: bxr.Entity, start: math.Vec3, end: math.Vec3, width: f32, color: u32, surface: u64 = METAL) {
+    let e = a.put(mut w,parent,BOX,surface,color,ORIGIN)
+    line(mut w,e,start,end,width)
+}

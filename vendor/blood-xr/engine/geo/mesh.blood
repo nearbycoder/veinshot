@@ -1,0 +1,128 @@
+/// A triangle mesh in the host's vertex layout: position, normal, uv as 8 floats per vertex.
+/// Triangles wind counter-clockwise seen from outside.
+namespace bxr.geo
+
+pub struct Mesh {
+    pub verts: Vec<f32>
+    pub indices: Vec<u32>
+}
+
+pub fn Mesh.new() -> Mesh { Mesh { verts: [], indices: [] } }
+
+pub fn Mesh.vertex_count(m: Mesh) -> u64 { m.verts.len() / bxr.abi.VERTEX_STRIDE }
+
+pub fn Mesh.triangle_count(m: Mesh) -> u64 { m.indices.len() / 3 }
+
+pub fn Mesh.position(m: Mesh, i: u64) -> math.Vec3 {
+    let at = i * bxr.abi.VERTEX_STRIDE
+    math.Vec3.new(m.verts[at], m.verts[at + 1], m.verts[at + 2])
+}
+
+pub fn Mesh.normal(m: Mesh, i: u64) -> math.Vec3 {
+    let at = i * bxr.abi.VERTEX_STRIDE + 3
+    math.Vec3.new(m.verts[at], m.verts[at + 1], m.verts[at + 2])
+}
+
+pub fn Mesh.uv(m: Mesh, i: u64) -> math.Vec2 {
+    let at = i * bxr.abi.VERTEX_STRIDE + 6
+    math.Vec2.new(m.verts[at], m.verts[at + 1])
+}
+
+pub fn Mesh.set_position(mut m: Mesh, i: u64, p: math.Vec3) {
+    let at = i * bxr.abi.VERTEX_STRIDE
+    m.verts[at] = p.x
+    m.verts[at + 1] = p.y
+    m.verts[at + 2] = p.z
+}
+
+pub fn Mesh.set_normal(mut m: Mesh, i: u64, n: math.Vec3) {
+    let at = i * bxr.abi.VERTEX_STRIDE + 3
+    m.verts[at] = n.x
+    m.verts[at + 1] = n.y
+    m.verts[at + 2] = n.z
+}
+
+pub fn Mesh.set_uv(mut m: Mesh, i: u64, uv: math.Vec2) {
+    let at = i * bxr.abi.VERTEX_STRIDE + 6
+    m.verts[at] = uv.x
+    m.verts[at + 1] = uv.y
+}
+
+/// Appends a vertex and returns its index.
+pub fn Mesh.vertex(mut m: Mesh, p: math.Vec3, n: math.Vec3, u: f32, v: f32) -> u32 {
+    let at = m.vertex_count().to_u32()
+    m.verts.push(p.x)
+    m.verts.push(p.y)
+    m.verts.push(p.z)
+    m.verts.push(n.x)
+    m.verts.push(n.y)
+    m.verts.push(n.z)
+    m.verts.push(u)
+    m.verts.push(v)
+    at
+}
+
+pub fn Mesh.triangle(mut m: Mesh, a: u32, b: u32, c: u32) {
+    m.indices.push(a)
+    m.indices.push(b)
+    m.indices.push(c)
+}
+
+/// Radius of the sphere around the mesh's own origin that holds every vertex.
+pub fn Mesh.radius(m: Mesh) -> f32 {
+    let best: f32 = 0.0
+    for i in 0..m.vertex_count() {
+        let at = i * bxr.abi.VERTEX_STRIDE
+        best = std.f32.max(best, math.Vec3.new(m.verts[at], m.verts[at + 1], m.verts[at + 2]).length_sq())
+    }
+    std.f32.sqrt(best)
+}
+
+/// The box around every vertex, or `math.Aabb.EMPTY` for an empty mesh.
+pub fn Mesh.bounds(m: Mesh) -> math.Aabb {
+    let b = math.Aabb.EMPTY
+    for i in 0..m.vertex_count() { b = b.expand(m.position(i)) }
+    b
+}
+
+/// Volume of a closed mesh in cubic metres, by the divergence theorem. Negative if it is inside out,
+/// and meaningless if it is open.
+pub fn Mesh.volume(m: Mesh) -> f32 {
+    let six: f64 = 0.0
+    for t in 0..m.triangle_count() {
+        let a = m.position(m.indices[t * 3].to_u64())
+        let b = m.position(m.indices[t * 3 + 1].to_u64())
+        let c = m.position(m.indices[t * 3 + 2].to_u64())
+        six += a.dot(b.cross(c)).to_f64()
+    }
+    (six / 6.0).to_f32()
+}
+
+/// One face of a box: `n` points out, `u` and `v` span it, with `u` cross `v` equal to `n`.
+priv fn face(mut m: Mesh, n: math.Vec3, u: math.Vec3, v: math.Vec3, half: math.Vec3) {
+    let c = n.mul(half)
+    let du = u.mul(half)
+    let dv = v.mul(half)
+    let a = m.vertex(c.sub(du).sub(dv), n, 0.0, 0.0)
+    let b = m.vertex(c.add(du).sub(dv), n, 1.0, 0.0)
+    let d = m.vertex(c.add(du).add(dv), n, 1.0, 1.0)
+    let e = m.vertex(c.sub(du).add(dv), n, 0.0, 1.0)
+    m.triangle(a, b, d)
+    m.triangle(a, d, e)
+}
+
+/// A box centred on the origin, `size` metres along each axis. 12 triangles.
+pub fn cuboid(size: math.Vec3) -> Mesh {
+    let m = Mesh.new()
+    let h = size.scale(0.5)
+    let x = math.Vec3.X
+    let y = math.Vec3.Y
+    let z = math.Vec3.Z
+    face(mut m, x, z.neg(), y, h)
+    face(mut m, x.neg(), z, y, h)
+    face(mut m, y, x, z.neg(), h)
+    face(mut m, y.neg(), x, z, h)
+    face(mut m, z, x, y, h)
+    face(mut m, z.neg(), x.neg(), y, h)
+    m
+}

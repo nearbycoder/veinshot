@@ -1,0 +1,332 @@
+/// The world as bytes, for undo and for carrying state across a code reload.
+///
+/// Little-endian 32-bit words, and names as a byte length followed by UTF-8. In order: magic,
+/// version, handle stamp, mesh names, materials with names, environment, batches, then every slot.
+namespace bxr
+
+const MAGIC: u32 = 0x5257_5842
+const SNAPSHOT_VERSION: u32 = 1
+
+/// A slot read back, checked but not yet applied.
+priv struct Row {
+    slot: u32
+    gen: u32
+    group: Group
+    color: u32
+    param: f32
+    state: u8
+    at: Place
+    parent: u32
+    name: str
+}
+
+priv struct Reader { bytes: Vec<u8>, at: u64, ok: bool }
+
+// ── Writing ────────────────────────────────────────────────────────────────────────────────────
+
+/// Every entity with its handle, transform, mesh, material, colour, param, visibility, parent and
+/// name, and the materials, batches and environment. Meshes are recorded by name and number only.
+pub fn World.snapshot(w: World) -> Vec<u8> {
+    let b: Vec<u8> = []
+    b.push_u32_le(MAGIC)
+    b.push_u32_le(SNAPSHOT_VERSION)
+    b.push_u32_le(w.stamp)
+    b.push_u32_le(w.meshes.len().to_u32())
+    for i in 0..w.meshes.len() { put_text(mut b, w.mesh_name(MeshId { raw: i.to_u32() })) }
+    b.push_u32_le(w.materials.len().to_u32())
+    for i in 0..w.materials.len() {
+        put_text(mut b, w.material_name(MaterialId { raw: i.to_u32() }))
+        put_material(mut b, w.materials[i])
+    }
+    put_env(mut b, w.env)
+    b.push_u32_le(w.batches.len().to_u32())
+    for s in w.batches {
+        b.push_u32_le(s.gen)
+        b.push_u32_le(s.first)
+        b.push_u32_le(s.count)
+        b.push_u32_le(s.shown)
+    }
+    b.push_u32_le(w.used.to_u32())
+    for i in 0..w.used { put_slot(mut b, w, i) }
+    b
+}
+
+priv fn put_slot(mut b: Vec<u8>, w: World, i: u64) {
+    b.push_u32_le(w.gen[i])
+    if w.gen[i] == 0 { return }
+    let g = w.groups[w.group[i].to_u64()]
+    b.push_u32_le(g.mesh)
+    b.push_u32_le(g.material)
+    b.push_u32_le(w.color[i])
+    put_f32(mut b, w.param[i])
+    b.push_u32_le((w.state[i] & (SHOWN | UNPICKABLE)).to_u32())
+    let e = Entity { slot: i.to_u32(), gen: w.gen[i] }
+    put_vec3(mut b, w.pos(e))
+    let q = w.rot(e)
+    put_f32(mut b, q.x)
+    put_f32(mut b, q.y)
+    put_f32(mut b, q.z)
+    put_f32(mut b, q.w)
+    put_vec3(mut b, w.scale(e))
+    b.push_u32_le(if child(w, i) { w.links[link(w, i)].parent } else { NONE })
+    put_text(mut b, w.name(e))
+}
+
+priv fn put_f32(mut b: Vec<u8>, v: f32) { b.push_u32_le(v.to_bits()) }
+
+priv fn put_vec3(mut b: Vec<u8>, v: math.Vec3) {
+    put_f32(mut b, v.x)
+    put_f32(mut b, v.y)
+    put_f32(mut b, v.z)
+}
+
+priv fn put_text(mut b: Vec<u8>, s: str) {
+    b.push_u32_le(s.len().to_u32())
+    b.push_str(s)
+}
+
+priv fn put_material(mut b: Vec<u8>, m: Material) {
+    b.push_u32_le(m.shade)
+    b.push_u32_le(m.flags)
+    b.push_u32_le(m.texture)
+    b.push_u32_le(m.layer)
+    put_f32(mut b, m.roughness)
+    put_f32(mut b, m.metallic)
+    put_f32(mut b, m.opacity)
+    put_vec3(mut b, m.color)
+    put_vec3(mut b, m.emissive)
+    put_f32(mut b, m.params.x)
+    put_f32(mut b, m.params.y)
+    put_f32(mut b, m.params.z)
+    put_f32(mut b, m.params.w)
+}
+
+priv fn put_env(mut b: Vec<u8>, e: Env) {
+    put_vec3(mut b, e.sun_dir)
+    put_vec3(mut b, e.sun_color)
+    put_f32(mut b, e.exposure)
+    put_f32(mut b, e.fog_start)
+    put_f32(mut b, e.fog_end)
+    put_vec3(mut b, e.sky_top)
+    put_vec3(mut b, e.sky_horizon)
+    put_vec3(mut b, e.sky_ground)
+}
+
+// ── Reading ────────────────────────────────────────────────────────────────────────────────────
+// After the bytes run out, every read gives zero and `ok` stays false.
+
+@overflow(wrap)
+priv fn word(mut r: Reader) -> u32 {
+    if r.at + 4 > r.bytes.len() {
+        r.ok = false
+        return 0
+    }
+    let at = r.at
+    r.at += 4
+    r.bytes[at].to_u32() | r.bytes[at + 1].to_u32() << 8 | r.bytes[at + 2].to_u32() << 16 | r.bytes[at + 3].to_u32() << 24
+}
+
+/// A count of things that take at least `each` bytes, so a wild number can't reserve wild memory.
+priv fn size(mut r: Reader, each: u64) -> u64 {
+    let n = word(mut r).to_u64()
+    if n * each > r.bytes.len() - r.at {
+        r.ok = false
+        return 0
+    }
+    n
+}
+
+priv fn real(mut r: Reader) -> f32 { std.f32.from_bits(word(mut r)) }
+
+priv fn vec3(mut r: Reader) -> math.Vec3 {
+    let x = real(mut r)
+    let y = real(mut r)
+    let z = real(mut r)
+    math.Vec3.new(x, y, z)
+}
+
+priv fn vec4(mut r: Reader) -> math.Vec4 {
+    let v = vec3(mut r)
+    v.extend(real(mut r))
+}
+
+priv fn name_at(mut r: Reader) -> str {
+    let n = size(mut r, 1)
+    let from = r.at
+    r.at += n
+    std.text.from_utf8_slice(r.bytes.view_range(from, from + n)) catch {
+        std.Malformed { .. } => { r.ok = false; "" }
+    }
+}
+
+priv fn material(mut r: Reader) -> Material {
+    let shade = word(mut r)
+    let flags = word(mut r)
+    let texture = word(mut r)
+    let layer = word(mut r)
+    let roughness = real(mut r)
+    let metallic = real(mut r)
+    let opacity = real(mut r)
+    let color = vec3(mut r)
+    let emissive = vec3(mut r)
+    let params = vec4(mut r)
+    Material { shade, flags, texture, layer, roughness, metallic, opacity, color, emissive, params }
+}
+
+priv fn env_at(mut r: Reader) -> Env {
+    let sun_dir = vec3(mut r)
+    let sun_color = vec3(mut r)
+    let exposure = real(mut r)
+    let fog_start = real(mut r)
+    let fog_end = real(mut r)
+    let sky_top = vec3(mut r)
+    let sky_horizon = vec3(mut r)
+    let sky_ground = vec3(mut r)
+    Env { sun_dir, sun_color, exposure, fog_start, fog_end, sky_top, sky_horizon, sky_ground }
+}
+
+/// Puts the world back as [`World.snapshot`] found it, handles included. Returns false, and changes
+/// nothing, if the bytes are damaged, from another version or need a mesh this world lacks.
+///
+/// Meshes and materials are matched by name, then by number. Materials made since the snapshot
+/// stay, as do handles to them. Handles to entities spawned since then go stale for good.
+pub fn World.apply_snapshot(mut w: World, bytes: [u8]) -> bool {
+    let r = Reader { bytes: bytes.to_vec(), at: 0, ok: true }
+    if word(mut r) != MAGIC || word(mut r) != SNAPSHOT_VERSION { return false }
+    let stamp = word(mut r)
+
+    let mesh_ids: Vec<u32> = []
+    for i in 0..size(mut r, 4) {
+        let known = w.find_mesh(name_at(mut r))
+        mesh_ids.push(if known is .Some(id) { id.raw } else { i.to_u32() })
+    }
+    let material_ids: Vec<u32> = []
+    let material_names: Vec<str> = []
+    let materials: Vec<Material> = []
+    let total = w.materials.len()
+    for i in 0..size(mut r, 4) {
+        let name = name_at(mut r)
+        let known = w.find_material(name)
+        let id = if known is .Some(m) { m.raw.to_u64() } else if i < w.materials.len() { i } else { total }
+        if id == total { total += 1 }
+        material_ids.push(id.to_u32())
+        material_names.push(name)
+        materials.push(material(mut r))
+    }
+    if total > bxr.abi.MAX_MATERIALS { return false }
+    let env = env_at(mut r)
+
+    let batches: Vec<BatchSlot> = []
+    for _ in 0..size(mut r, 16) {
+        let gen = word(mut r)
+        let first = word(mut r)
+        let count = word(mut r)
+        let shown = word(mut r)
+        batches.push(BatchSlot { gen, first, count, shown })
+    }
+    let used = size(mut r, 4)
+    let rows: Vec<Row> = []
+    for i in 0..used {
+        let gen = word(mut r)
+        if gen == 0 { continue }
+        let mesh = word(mut r).to_u64()
+        let material = word(mut r).to_u64()
+        if !r.ok || mesh >= mesh_ids.len() || material >= material_ids.len() { return false }
+        if mesh_ids[mesh].to_u64() >= w.meshes.len() { return false }
+        let group = Group { mesh: mesh_ids[mesh], material: material_ids[material], radius: 0.0, triangles: 0 }
+        let color = word(mut r)
+        let param = real(mut r)
+        let state = (word(mut r) & (SHOWN | UNPICKABLE).to_u32()).to_u8()
+        let pos = vec3(mut r)
+        let q = vec4(mut r)
+        let scale = vec3(mut r)
+        let at = Place { pos, rot: math.Quat.from_xyzw(q.x, q.y, q.z, q.w), scale }
+        let parent = word(mut r)
+        let name = name_at(mut r)
+        rows.push(Row { slot: i.to_u32(), gen, group, color, param, state, at, parent, name })
+    }
+    if !r.ok || r.at != r.bytes.len() { return false }
+    let batched: Vec<bool> = Vec.filled(used, false)
+    if !batches_fit(batches, mut batched) || !is_forest(rows, used) { return false }
+
+    // Everything is checked. From here on nothing can fail.
+    for i in 0..materials.len() {
+        let id = MaterialId { raw: material_ids[i] }
+        if id.raw.to_u64() < w.materials.len() { w.update_material(id, materials[i]) } else { let _ = w.material(materials[i]) }
+        if material_names[i].len() != 0 { w.name_material(id, material_names[i]) }
+    }
+    w.env = env
+    w.clear()
+    let _ = grow(mut w, used)
+    for i in 0..used { if batched[i] { w.state[i] = BATCHED } }
+    for s in batches { w.batches.push(s) }
+    for row in rows {
+        let i = row.slot.to_u64()
+        let group = group_of(mut w, MeshId { raw: row.group.mesh }, MaterialId { raw: row.group.material })
+        occupy(mut w, i, group, row.at.pos, row.state | w.state[i])
+        w.gen[i] = row.gen
+        w.color[i] = row.color
+        w.param[i] = row.param
+        w.rot[i] = row.at.rot
+        w.scale[i] = row.at.scale
+        refresh(mut w, i)
+    }
+    for row in rows {
+        let e = Entity { slot: row.slot, gen: row.gen }
+        if row.parent != NONE { w.set_parent(e, w.entity_at(row.parent.to_u64())) }
+        if row.name.len() != 0 { w.set_name(e, row.name) }
+    }
+    free_gaps(mut w)
+    // Stamps only move forward, so no handle from a discarded future comes back to life.
+    w.stamp = std.num.max(w.stamp, stamp)
+    true
+}
+
+/// Lists the empty slots that no batch holds.
+priv fn free_gaps(mut w: World) {
+    let from: u64 = 0
+    let used = w.used
+    for i in 0..used + 1 {
+        let gap = i < used && w.gen[i] == 0 && w.state[i] == 0
+        if gap { continue }
+        if i > from { w.runs.push(Run { first: from.to_u32(), count: (i - from).to_u32() }) }
+        from = i + 1
+    }
+}
+
+/// Marks the slots batches hold. False if one reaches outside the world or two overlap.
+priv fn batches_fit(batches: Vec<BatchSlot>, mut batched: Vec<bool>) -> bool {
+    for s in batches {
+        if s.gen == 0 { continue }
+        let end = s.first.to_u64() + s.count.to_u64()
+        if end > batched.len() || s.shown > s.count { return false }
+        for i in s.first.to_u64()..end {
+            if batched[i] { return false }
+            batched[i] = true
+        }
+    }
+    true
+}
+
+/// True if every parent exists and nobody is their own ancestor.
+priv fn is_forest(rows: Vec<Row>, used: u64) -> bool {
+    let up: Vec<u32> = Vec.filled(used, NONE)
+    let exists: Vec<bool> = Vec.filled(used, false)
+    for row in rows {
+        up[row.slot.to_u64()] = row.parent
+        exists[row.slot.to_u64()] = true
+    }
+    // The climb that first reached a slot. Meeting your own climb again is a loop.
+    let climb: Vec<u32> = Vec.filled(used, NONE)
+    for row in rows {
+        let at = row.slot
+        while at != NONE {
+            let i = at.to_u64()
+            if i >= used || !exists[i] || climb[i] == row.slot { return false }
+            if climb[i] != NONE { break }
+            climb[i] = row.slot
+            at = up[i]
+        }
+    }
+    true
+}

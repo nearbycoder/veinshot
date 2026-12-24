@@ -1,0 +1,893 @@
+/// Whole people with whole hands, from joints to where they end up.
+namespace bxr.interact
+
+/// A hand made of bones. Palm down and fingers along -Z before `rot`.
+@derive(Copy)
+struct Palm {
+    at: math.Vec3 = math.Vec3.ZERO
+    rot: math.Quat = math.Quat.IDENTITY
+    index: f32 = 0.25
+    rest: f32 = 0.3
+    /// 0 along the hand, 1 held out.
+    thumb: f32 = 0.1
+    seen: bool = true
+}
+
+/// Thumb up: the palm faces inward. `roll` turns the wrist clockwise, as its owner sees it.
+fn upright(h: u64, yaw: f32, pitch: f32, roll: f32) -> math.Quat {
+    math.Quat.from_rotation_y(yaw).mul(math.Quat.from_rotation_x(pitch)).mul(math.Quat.from_rotation_z(-bxr.input.side(h) * std.f32.HALF_PI - roll))
+}
+
+struct Mover {
+    w: bxr.World
+    t: bxr.input.Tracker
+    l: Locomotion
+    /// The head and hands, in the room.
+    head: bxr.input.Pose
+    hands: [Palm; 2]
+    controllers: bool
+    stick: [math.Vec2; 2]
+    keys: math.Vec2
+    mode: u32
+    blend: f32
+    hz: f32
+    size: f32
+    noise: f32
+    dice: Dice
+    input: Vec<f32>
+    /// What has happened since it was last cleared.
+    jumps: u32
+    landed: Option<math.Vec3>
+    turned: f32
+    far: f32
+    out: Vec<u32>
+    inst: Vec<f32>
+    draws: Vec<u32>
+    events: Vec<u32>
+    env: Vec<f32>
+}
+
+fn mover(hz: f32 = 90.0) -> Mover {
+    let w = bxr.World.new()
+    let look = Look.new(mut w)
+    let l = Locomotion.new(mut w, look)
+    l.teleport.ground.push(Ground { center: math.Vec3.ZERO, half: math.Vec2.splat(12.0) })
+    let m = Mover {
+        w, l, t: bxr.input.Tracker.new(), head: at(0.0, 1.62, 0.0), hands: [Palm {}; 2], controllers: false
+        stick: [math.Vec2.ZERO; 2], keys: math.Vec2.ZERO, mode: bxr.abi.MODE_VR, blend: 0.0, hz, size: 1.0, noise: 0.001
+        dice: dice(3), input: Vec.filled(bxr.abi.IN_WORDS, 0.0), jumps: 0, landed: .None, turned: 0.0, far: 0.0
+        out: Vec.filled(bxr.abi.OUT_WORDS, 0), inst: Vec.filled(bxr.abi.INSTANCE_STRIDE * 256, 0.0)
+        draws: Vec.filled(bxr.abi.DRAW_STRIDE * 32, 0), events: Vec.filled(bxr.abi.EVENT_STRIDE * 64, 0)
+        env: Vec.filled(bxr.abi.ENV_WORDS, 0.0)
+    }
+    m.hands[0].at = math.Vec3.new(-0.2, 1.05, -0.25)
+    m.hands[1].at = math.Vec3.new(0.2, 1.05, -0.25)
+    m
+}
+
+fn write_pose(mut b: Vec<f32>, at: u64, p: math.Vec3, q: math.Quat) {
+    b[at] = p.x
+    b[at + 1] = p.y
+    b[at + 2] = p.z
+    b[at + 3] = q.x
+    b[at + 4] = q.y
+    b[at + 5] = q.z
+    b[at + 6] = q.w
+}
+
+fn Mover.joint(mut m: Mover, h: u64, j: u64, p: Palm, local: math.Vec3) {
+    let place = p.at.add(p.rot.mul_vec3(math.Vec3.new(local.x * bxr.input.side(h), local.y, local.z).scale(m.size)))
+    let to = bxr.abi.IN_HANDS + h * bxr.abi.HAND_STRIDE + bxr.abi.HAND_JOINTS + j * bxr.abi.JOINT_STRIDE
+    write_pose(mut m.input, to, place.add(m.dice.vec(m.noise)), p.rot)
+    m.input[to + 7] = 0.008
+}
+
+fn Mover.put_palm(mut m: Mover, h: u64, p: Palm) {
+    let at = bxr.abi.IN_HANDS + h * bxr.abi.HAND_STRIDE
+    m.input[at + bxr.abi.HAND_KIND] = 2.0
+    m.input[at + bxr.abi.HAND_TRACKED] = if p.seen { 7.0 } else { 0.0 }
+    if !p.seen { return }
+    write_pose(mut m.input, at + bxr.abi.HAND_GRIP, p.at.add(p.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -0.06))), p.rot)
+    write_pose(mut m.input, at + bxr.abi.HAND_AIM, p.at, p.rot)
+    m.joint(h, 0, p, math.Vec3.ZERO)
+    let across: [f32; 4] = [-0.03, 0.0, 0.02, 0.04]
+    let bends: [f32; 3] = [1.4, 1.7, 0.8]
+    let lengths: [f32; 3] = [0.045, 0.027, 0.022]
+    for i in 0..4u64 {
+        let curl = if i == 0 { p.index } else { p.rest }
+        let q = math.Vec3.new(across[i], 0.0, -0.095)
+        m.joint(h, 5 + i * 5, p, math.Vec3.new(across[i], 0.0, -0.03))
+        m.joint(h, 6 + i * 5, p, q)
+        let angle: f32 = 0.0
+        for k in 0..3u64 {
+            angle += bends[k] * curl
+            q = q.add(math.Vec3.new(0.0, -std.f32.sin(angle), -std.f32.cos(angle)).scale(lengths[k]))
+            m.joint(h, 7 + i * 5 + k, p, q)
+        }
+    }
+    let base = math.Vec3.new(-0.02, -0.01, -0.02)
+    let shut = math.Vec3.new(-0.022, -0.03, -0.085)
+    let open = math.Vec3.new(-0.115, 0.0, -0.05)
+    let end = shut.lerp(open, p.thumb)
+    for k in 0..4u64 { m.joint(h, 1 + k, p, base.lerp(end, k.to_f32() / 3.0)) }
+}
+
+fn Mover.frame(mut m: Mover) {
+    let dt = 1.0 / m.hz
+    m.input[bxr.abi.IN_TIME] += dt
+    m.input[bxr.abi.IN_DT] = dt
+    m.input[bxr.abi.IN_MODE] = m.mode.to_f32()
+    m.input[bxr.abi.IN_VIEW_COUNT] = 1.0
+    write_pose(mut m.input, bxr.abi.IN_HEAD, m.head.pos, m.head.rot)
+    for i in 0..4u64 { m.input[bxr.abi.IN_VIEWS + i * 5] = 1.0 }
+    m.input[bxr.abi.IN_DESKTOP + bxr.abi.DESK_MOVE_X] = m.keys.x
+    m.input[bxr.abi.IN_DESKTOP + bxr.abi.DESK_MOVE_Z] = m.keys.y
+    for h in 0..2u64 {
+        let p = m.hands[h]
+        let at = bxr.abi.IN_HANDS + h * bxr.abi.HAND_STRIDE
+        if m.mode == bxr.abi.MODE_FLAT { continue }
+        if !m.controllers { m.put_palm(h, p); continue }
+        m.input[at + bxr.abi.HAND_KIND] = 1.0
+        m.input[at + bxr.abi.HAND_TRACKED] = 3.0
+        write_pose(mut m.input, at + bxr.abi.HAND_GRIP, p.at, p.rot)
+        write_pose(mut m.input, at + bxr.abi.HAND_AIM, p.at, p.rot)
+        m.input[at + bxr.abi.HAND_STICK_X] = m.stick[h].x
+        m.input[at + bxr.abi.HAND_STICK_Y] = -m.stick[h].y
+    }
+    let f = bxr.input.Frame.decode(m.input)
+    m.w.rig.apply(mut f)
+    m.w.begin()
+    m.t.update(f)
+    let out = m.l.step(mut m.w, m.t, f)
+    if out.jumped { m.jumps += 1 }
+    if out.landed.is_some() { m.landed = out.landed }
+    m.turned += out.turned
+    m.w.finish(f, mut m.out, mut m.inst, mut m.draws, mut m.events, mut m.env)
+}
+
+fn Mover.wait(mut m: Mover, seconds: f32) { for _ in 0..(seconds * m.hz + 0.5).to_u64() { m.frame() } }
+
+/// Moves one hand to another shape or place, as smoothly as people do.
+fn Mover.ease(mut m: Mover, h: u64, to: Palm, seconds: f32) {
+    let from = m.hands[h]
+    let n = (seconds * m.hz + 0.5).to_u64()
+    for i in 1..=n {
+        let k = std.f32.smoothstep(0.0, 1.0, i.to_f32() / n.to_f32())
+        m.hands[h] = Palm {
+            at: from.at.lerp(to.at, k), rot: from.rot.slerp(to.rot, k), index: from.index + (to.index - from.index) * k
+            rest: from.rest + (to.rest - from.rest) * k, thumb: from.thumb + (to.thumb - from.thumb) * k, seen: to.seen
+        }
+        m.frame()
+    }
+}
+
+/// Where the head stands in the world.
+fn Mover.place(m: Mover) -> math.Vec3 { m.w.rig.point_to_world(m.head.pos) }
+fn Mover.facing(m: Mover) -> f32 { bxr.input.heading(m.w.rig.to_world(m.head)) }
+fn Mover.clear(mut m: Mover) { m.jumps = 0; m.landed = .None; m.turned = 0.0 }
+
+/// Jogs with the arms for some seconds, wherever the head looks.
+fn Mover.jog(mut m: Mover, seconds: f32, beat: f32 = 1.4, reach: f32 = 0.16) {
+    let l = m.hands[0].at
+    let r = m.hands[1].at
+    for i in 0..(seconds * m.hz + 0.5).to_u64() {
+        let s = std.f32.sin(i.to_f32() / m.hz * beat * std.f32.TAU) * reach
+        m.hands[0].at = l.add(math.Vec3.new(0.0, s * 0.4, -s))
+        m.hands[1].at = r.add(math.Vec3.new(0.0, -s * 0.4, s))
+        m.frame()
+    }
+    m.hands[0].at = l
+    m.hands[1].at = r
+}
+
+const ELL: [f32; 3] = [0.05, 0.9, 1.0]
+fn ell(h: u64, pitch: f32, roll: f32) -> Palm {
+    Palm {
+        at: math.Vec3.new(bxr.input.side(h) * 0.18, 1.25, -0.35), rot: upright(h, 0.0, pitch, roll)
+        index: ELL[0], rest: ELL[1], thumb: ELL[2]
+    }
+}
+
+test "an L shows the arc, and dropping the thumb lands where it led" (seed: u64) {
+    let hz = RATES[seed % 3]
+    let h = seed / 2 % 2
+    let m = mover(hz)
+    m.dice = dice(seed)
+    m.noise = 0.0015
+    m.size = if seed % 3 == 0 { 0.68 } else { 1.0 }
+    m.wait(0.3)
+    m.ease(h, ell(h, 0.1, 0.0), 0.3)
+    m.wait(0.5)
+    let .Some(spot) = m.l.teleport.aiming() else { assert false; return }
+    assert spot.valid && m.jumps == 0
+    assert m.l.busy[h] && !m.l.busy[1 - h]
+    assert spot.point.z < -2.0
+    let shut = ell(h, 0.02, 0.0)
+    shut.thumb = 0.0
+    m.ease(h, shut, 0.15)
+    m.wait(0.15)
+    let .Some(at) = m.landed else { assert false; return }
+    assert m.jumps == 1
+    // Closing the hand dipped it, which must not count.
+    assert at.distance(spot.point) < 0.35
+    assert m.place().distance(math.Vec3.new(at.x, 1.62, at.z)) < 0.01
+    assert m.l.teleport.aiming() is .None
+    // The same hand doesn't start another by staying as it is.
+    m.wait(1.0)
+    assert m.jumps == 1 && m.turned == 0.0
+}
+
+test "folding the finger lands too" {
+    let m = mover()
+    m.ease(1, ell(1, 0.1, 0.0), 0.3)
+    m.wait(0.4)
+    let shut = ell(1, 0.1, 0.0)
+    shut.index = 0.95
+    m.ease(1, shut, 0.15)
+    m.wait(0.15)
+    assert m.landed.is_some()
+    // The thumb is still up, and falls to the side as the arm comes down. That is not a turn.
+    m.wait(0.4)
+    shut.rot = upright(1, 0.0, -0.6, 0.9)
+    shut.at.y = 0.9
+    m.ease(1, shut, 0.4)
+    m.wait(0.4)
+    assert m.turned == 0.0
+}
+
+test "turning the wrist sets which way you will face" {
+    for (roll, want) in [(0.0f32, 0.0f32), (0.9, -1.28), (-0.9, 1.28)] {
+        let m = mover()
+        m.ease(1, ell(1, 0.1, 0.0), 0.3)
+        m.wait(0.4)
+        m.ease(1, ell(1, 0.1, roll), 0.4)
+        m.wait(0.4)
+        assert (m.l.teleport.facing() - want).abs() < 0.12
+        let shut = ell(1, 0.1, roll)
+        shut.thumb = 0.0
+        m.ease(1, shut, 0.12)
+        m.wait(0.15)
+        assert m.landed.is_some()
+        assert (m.facing() - want).abs() < 0.14
+    }
+}
+
+test "opening the hand, relaxing it, turning it away or losing it calls the arc off" (seed: u64) {
+    for how in 0..5u64 {
+        let m = mover(RATES[(seed + how) % 3])
+        m.dice = dice(seed * 5 + how)
+        m.noise = 0.0015
+        m.ease(1, ell(1, 0.1, 0.0), 0.3)
+        m.wait(0.5)
+        assert m.l.teleport.aiming().is_some()
+        let to = ell(1, 0.1, 0.0)
+        let took = m.dice.range(0.12, 0.45)
+        if how == 0 { to.rest = 0.05 }
+        if how == 1 { to.rest = 0.3; to.index = 0.25; to.thumb = 0.1; to.at.y = 0.95 }
+        if how == 2 { to.rot = upright(1, 0.0, 1.3, 0.0) }
+        if how == 3 { to.rot = upright(1, 2.4, 0.0, 0.0) }
+        if how == 4 { to.seen = false }
+        m.ease(1, to, took)
+        m.wait(0.5)
+        assert m.l.teleport.aiming() is .None
+        assert m.jumps == 0
+    }
+}
+
+test "a glance away from the cameras doesn't lose the arc" {
+    let m = mover()
+    m.ease(1, ell(1, 0.1, 0.0), 0.3)
+    m.wait(0.4)
+    m.hands[1].seen = false
+    m.wait(0.2)
+    assert m.l.teleport.aiming().is_some()
+    m.hands[1].seen = true
+    m.wait(0.2)
+    assert m.l.teleport.aiming().is_some() && m.jumps == 0
+}
+
+test "pointing, pinching, grabbing and open hands never show an arc" {
+    // Index, the rest, thumb.
+    let shapes: [[f32; 3]; 7] = [
+        [0.05f32, 0.95, 0.35], [0.55, 0.3, 0.05], [0.95, 0.95, 0.0], [0.05, 0.05, 1.0], [0.25, 0.3, 0.1], [0.05, 0.95, 0.0], [0.5, 0.5, 0.6]
+    ]
+    for shape in shapes {
+        let m = mover()
+        let p = ell(1, 0.0, 0.0)
+        p.index = shape[0]
+        p.rest = shape[1]
+        p.thumb = shape[2]
+        m.ease(1, p, 0.3)
+        for _ in 0..90u64 {
+            m.frame()
+            assert m.l.teleport.aiming() is .None
+        }
+    }
+}
+
+test "a busy hand shows no arc" {
+    let m = mover()
+    m.l.mute[1] = true
+    m.ease(1, ell(1, 0.1, 0.0), 0.3)
+    m.wait(0.6)
+    assert m.l.teleport.aiming() is .None && !m.l.busy[1]
+}
+
+fn thumb_up(h: u64, lean: f32) -> Palm {
+    let p = ell(h, 0.0, lean)
+    p.at = math.Vec3.new(bxr.input.side(h) * 0.2, 0.95, -0.35)
+    p.index = 0.95
+    p
+}
+
+test "leaning a raised thumb turns that way, a step at a time" (seed: u64) {
+    let hz = RATES[seed % 3]
+    let h = seed / 2 % 2
+    let way: f32 = if seed % 2 == 0 { 1.0 } else { -1.0 }
+    let m = mover(hz)
+    m.l.settings.turning = .Snap30
+    m.dice = dice(seed)
+    m.noise = 0.0015
+    m.ease(h, thumb_up(h, 0.0), 0.3)
+    m.wait(0.3)
+    assert m.turned == 0.0 && m.l.busy[h]
+    m.ease(h, thumb_up(h, way * 0.9), 0.25)
+    m.wait(0.15)
+    assert (m.turned + way * std.f32.PI / 6.0).abs() < 0.001
+    assert m.jumps == 1
+    assert m.place().distance(math.Vec3.new(0.0, 1.62, 0.0)) < 0.001
+    // Held over, it goes on turning.
+    m.wait(1.2)
+    assert m.turned.abs() > 1.4 && m.turned.abs() < 1.7
+    m.ease(h, thumb_up(h, 0.0), 0.2)
+    let so_far = m.turned
+    m.wait(1.0)
+    assert m.turned == so_far
+}
+
+test "a thumb held over turns smoothly, further over faster, and stops when it is upright" (seed: u64) {
+    let hz = RATES[seed % 3]
+    let h = seed / 2 % 2
+    let way: f32 = if seed % 2 == 0 { 1.0 } else { -1.0 }
+    let far: [f32; 2] = [0.0; 2]
+    for k in 0..2u64 {
+        let m = mover(hz)
+        m.dice = dice(seed)
+        m.ease(h, thumb_up(h, 0.0), 0.3)
+        m.wait(0.3)
+        m.ease(h, thumb_up(h, way * (if k == 0 { 0.75 } else { 1.1 })), 0.25)
+        m.wait(0.8)
+        far[k] = -m.turned * way
+        assert m.jumps == 0
+        m.ease(h, thumb_up(h, 0.0), 0.2)
+        m.wait(0.3)
+        let so_far = m.turned
+        m.wait(0.5)
+        assert m.turned == so_far && m.l.vignette == 0.0
+    }
+    assert far[0] > 0.3 && far[1] > far[0] * 1.2
+}
+
+test "the right stick turns smoothly the same at any frame rate, without darkening anything" (seed: u64) {
+    let m = mover(RATES[seed % 3])
+    m.controllers = true
+    m.wait(0.2)
+    m.stick[1] = math.Vec2.new(1.0, 0.0)
+    // It gathers speed instead of jolting.
+    m.frame()
+    assert m.turned < 0.0 && m.turned > -0.6 * m.l.turn.speed / m.hz
+    let first = m.turned
+    m.wait(1.0)
+    assert (m.turned - first + 1.87).abs() < 0.03 && m.jumps == 0 && m.l.vignette == 0.0
+    // A thumb that wanders up and down turns on.
+    let was = m.turned
+    m.stick[1] = math.Vec2.new(0.8, 0.45)
+    m.wait(0.5)
+    assert m.turned < was - 0.5 && m.l.teleport.aiming() is .None
+    // Let go, it stops almost at once and stays put.
+    m.stick[1] = math.Vec2.ZERO
+    was = m.turned
+    m.wait(0.4)
+    assert (m.turned - was).abs() < 0.1
+    was = m.turned
+    m.wait(0.5)
+    assert m.turned == was && m.place().distance(math.Vec3.new(0.0, 1.62, 0.0)) < 0.001
+    // Half a push is much less than half the speed.
+    m.stick[1] = math.Vec2.new(-0.5, 0.0)
+    m.wait(1.0)
+    let slow = m.turned - was
+    assert slow > 0.3 && slow < 0.7
+}
+
+test "a thumb that was never upright turns nobody" {
+    let m = mover()
+    m.ease(1, thumb_up(1, 1.2), 0.3)
+    m.wait(1.0)
+    assert m.turned == 0.0
+}
+
+test "running is stopped by a wall, slides along it and stays on the ground" {
+    let m = mover()
+    m.l.teleport.walls.push(math.Aabb.new(math.Vec3.new(-3.0, 0.0, -2.2), math.Vec3.new(3.0, 2.5, -2.0)))
+    m.jog(3.0)
+    let p = m.place()
+    assert (p.z + 2.0 - GIRTH).abs() < 0.02 && p.x.abs() < 0.3
+    assert p.y == 1.62
+    // Turned a little, they go along it instead, and on past its end to the edge of the ground.
+    m.w.rig.turn_about(p, -1.0)
+    m.wait(0.1)
+    m.jog(9.0)
+    p = m.place()
+    assert p.x > 5.0 && p.x < 12.01 && p.z > -12.01
+}
+
+test "running moves the way the body faces, with the edges of the view drawn in" {
+    let m = mover()
+    m.wait(0.3)
+    let before = m.out[bxr.abi.OUT_DRAWS]
+    // Looking 50 degrees to the left all the while.
+    m.head.rot = math.Quat.from_rotation_y(0.87)
+    m.jog(2.0)
+    assert m.out[bxr.abi.OUT_DRAWS] > before && m.l.vignette > 0.6
+    let p = m.place()
+    assert p.z < -2.5 && p.x.abs() < 0.8
+    assert m.l.running() && m.l.busy == [true, true]
+    m.wait(1.5)
+    assert m.place().distance(p) < 0.75
+    assert m.l.vignette < 0.02 && m.out[bxr.abi.OUT_DRAWS] <= before + 1
+}
+
+test "with controllers the left stick walks, and the right one turns and teleports" {
+    let m = mover()
+    m.l.settings.turning = .Snap30
+    m.controllers = true
+    m.wait(0.2)
+    // Looking left and down at the floor: they walk left, on the level.
+    m.head.rot = math.Quat.from_euler(.Yxz, std.f32.HALF_PI, -0.6, 0.0)
+    m.stick[0] = math.Vec2.new(0.0, 1.0)
+    m.wait(2.0)
+    let p = m.place()
+    assert p.x < -3.3 && p.x > -3.7 && p.z.abs() < 0.01 && p.y == 1.62
+    assert m.jumps == 0 && m.turned == 0.0
+    assert m.l.vignette > 0.5 && m.l.vignette < 0.7
+    // Turning on the way doesn't stop them.
+    m.stick[1] = math.Vec2.new(1.0, 0.1)
+    m.wait(0.5)
+    assert (m.turned + std.f32.PI / 6.0).abs() < 0.001 && m.jumps == 1
+    assert m.place().distance(p) > 0.7
+    m.stick = [math.Vec2.ZERO; 2]
+    m.wait(1.4)
+    assert m.l.vignette < 0.02
+    // Forward on the right stick aims, and letting go lands.
+    let from = m.place()
+    m.clear()
+    m.stick[1] = math.Vec2.new(0.0, 1.0)
+    m.wait(0.3)
+    assert m.l.teleport.aiming().is_some() && m.place() == from
+    m.stick[1] = math.Vec2.ZERO
+    m.wait(0.1)
+    assert m.landed.is_some() && m.place().distance(from) > 2.0
+    // The left one doesn't aim, and the right one doesn't walk.
+    m.wait(0.3)
+    assert m.l.teleport.aiming() is .None
+}
+
+test "a wall stops the stick at any speed, and what is behind it stays out of reach" (seed: u64) {
+    let m = mover(RATES[seed % 3])
+    m.controllers = true
+    m.l.settings.walk_speed = 6.0
+    // A closed room, four metres across.
+    for (at, half) in [
+        (math.Vec3.new(0.0, 1.5, -2.05), math.Vec3.new(2.1, 1.5, 0.05)), (math.Vec3.new(0.0, 1.5, 2.05), math.Vec3.new(2.1, 1.5, 0.05))
+        (math.Vec3.new(-2.05, 1.5, 0.0), math.Vec3.new(0.05, 1.5, 2.1)), (math.Vec3.new(2.05, 1.5, 0.0), math.Vec3.new(0.05, 1.5, 2.1))
+    ] { m.l.teleport.walls.push(math.Aabb.new(at.sub(half), at.add(half))) }
+    let d = dice(seed + 40)
+    for _ in 0..30u64 {
+        m.head.rot = math.Quat.from_rotation_y(d.range(-3.1, 3.1))
+        m.stick[0] = math.Vec2.new(d.range(-1.0, 1.0), d.range(-1.0, 1.0))
+        m.stick[1] = math.Vec2.new(d.range(-1.0, 1.0), 0.0)
+        m.wait(0.5)
+        let p = m.place()
+        assert p.x.abs() < 2.0 - GIRTH + 0.01 && p.z.abs() < 2.0 - GIRTH + 0.01
+    }
+}
+
+test "feet follow a low step, and stop at a ledge and a pond" {
+    let m = mover()
+    m.controllers = true
+    m.l.teleport.ground.clear()
+    m.l.teleport.ground.push(Ground { center: math.Vec3.ZERO, half: math.Vec2.new(3.0, 3.0) })
+    m.l.teleport.ground.push(Ground { center: math.Vec3.new(0.0, 0.2, -4.0), half: math.Vec2.new(3.0, 1.0) })
+    m.l.teleport.ground.push(Ground { center: math.Vec3.new(0.0, -1.5, -8.0), half: math.Vec2.new(3.0, 3.0) })
+    m.l.teleport.ground.push(Ground { center: math.Vec3.new(0.0, 0.05, 2.0), half: math.Vec2.new(3.0, 0.5), open: false })
+    m.stick[0] = math.Vec2.new(0.0, 1.0)
+    let last: f32 = 0.0
+    let steepest: f32 = 0.0
+    for _ in 0..360u64 {
+        m.frame()
+        steepest = std.f32.max(steepest, (m.w.rig.pos.y - last).abs() * m.hz)
+        last = m.w.rig.pos.y
+    }
+    assert (m.place().z + 5.0).abs() < 0.03
+    assert (m.w.rig.pos.y - 0.2).abs() < 0.001
+    // Lifted no faster than they walk.
+    assert steepest <= 1.85
+    m.stick[0] = math.Vec2.new(0.0, -1.0)
+    m.wait(6.0)
+    assert (m.place().z - 1.5).abs() < 0.03
+    assert m.w.rig.pos.y.abs() < 0.001
+}
+
+fn bend(z: f32) -> math.Vec3 { math.Vec3.new(1.2 * std.f32.sin(0.2 * z), 0.45 * std.f32.sin(0.15 * z), -z) }
+
+test "a winding lane is walked from end to end by pushing forward, and never left" {
+    let m = mover()
+    m.controllers = true
+    m.l.teleport.ground.clear()
+    m.l.teleport.ground.push(Ground { center: math.Vec3.ZERO, half: math.Vec2.splat(0.8) })
+    for i in 0..=40u64 { m.l.lane.push(Lane { at: bend(i.to_f32()), half: 0.9 }) }
+    m.stick[0] = math.Vec2.new(0.0, 1.0)
+    for i in 0..2700u64 {
+        m.frame()
+        let p = m.place()
+        let mid = bend(-p.z)
+        assert (p.x - mid.x).abs() < 1.0
+        assert (m.w.rig.pos.y - mid.y).abs() < 0.12
+        if i % 90 == 0 { m.stick[0].x = if i % 180 == 0 { 0.6 } else { -0.6 } }
+    }
+    assert (m.place().z + 40.0).abs() < 0.01
+    // And back.
+    m.stick[0] = math.Vec2.new(0.0, -1.0)
+    m.wait(24.0)
+    assert m.place().z > 0.0 - 0.01
+    // Someone who leans out over the side isn't pushed back until they walk.
+    m.head.pos.x += 2.0
+    m.stick[0] = math.Vec2.ZERO
+    m.wait(0.3)
+    let out = m.place()
+    m.wait(0.5)
+    assert m.place() == out
+}
+
+test "a hand that holds something can still walk with its stick" {
+    let m = mover()
+    m.controllers = true
+    m.l.mute = [true; 2]
+    m.stick = [math.Vec2.new(0.0, 1.0), math.Vec2.new(1.0, 0.0)]
+    m.wait(1.0)
+    let gone = math.Vec2.new(m.place().x, m.place().z).length()
+    assert gone > 1.0 && m.turned < -0.5
+}
+
+test "a wide lane still ends where it ends" {
+    let m = mover()
+    m.controllers = true
+    m.l.teleport.ground.clear()
+    for i in 0..=12u64 { m.l.lane.push(Lane { at: math.Vec3.new(0.0, 0.0, -i.to_f32() * 0.5), half: 3.0 }) }
+    for push in [math.Vec2.new(0.0, 1.0), math.Vec2.new(1.0, 1.0), math.Vec2.new(-1.0, 0.4), math.Vec2.new(0.3, -1.0), math.Vec2.new(1.0, -0.5)] {
+        m.stick[0] = push
+        for _ in 0..500u64 {
+            m.frame()
+            let p = m.place()
+            assert p.z > -6.01 && p.z < 0.01 && p.x.abs() < 3.01
+        }
+    }
+}
+
+test "a person's choices take hold at once" {
+    let m = mover()
+    m.controllers = true
+    m.l.settings = Settings.from_numbers(1.0, 1.0, 1.0, 0.0, 1.0)
+    m.wait(0.1)
+    m.stick = [math.Vec2.new(0.0, 1.0); 2]
+    m.wait(1.0)
+    // Walk only, at 1 m/s, with nothing darkened.
+    assert m.place().z < -0.85 && m.place().z > -1.05 && m.l.teleport.aiming() is .None
+    assert m.w.shown(m.l.shade.tube) == false
+    m.stick = [math.Vec2.ZERO, math.Vec2.new(1.0, 0.0)]
+    m.wait(0.2)
+    assert (m.turned + TURN_45).abs() < 0.001
+    // Teleport only: either stick aims, and nobody walks.
+    m.stick = [math.Vec2.ZERO; 2]
+    m.wait(0.3)
+    m.l.settings = Settings.from_numbers(2.0, 2.0, 0.0, 1.0, 1.0)
+    let from = m.place()
+    m.stick[0] = math.Vec2.new(0.0, 1.0)
+    m.wait(0.3)
+    assert m.place() == from && m.l.teleport.aiming().is_some()
+    // Off, in the middle of aiming.
+    m.l.settings.movement = .Off
+    m.wait(0.3)
+    assert m.place() == from && m.l.teleport.aiming() is .None
+    // Turning smoothly still works.
+    m.clear()
+    m.stick = [math.Vec2.ZERO, math.Vec2.new(1.0, 0.0)]
+    m.wait(1.0)
+    assert (m.turned + 1.86).abs() < 0.05 && m.jumps == 0 && !m.w.shown(m.l.shade.tube)
+    assert Settings.from_numbers(0.0, 2.0, 0.0, 1.0, 1.0) == Settings {}
+    assert Settings.from_numbers(-4.0, 9.0, std.f32.NAN, 1.0, 1.0) == Settings {}
+}
+
+/// Says what the person chose in the headset's menu, as the host tells every world.
+fn Mover.choices(mut m: Mover, movement: f32, turning: f32) {
+    m.input[bxr.abi.IN_CHOICES + bxr.abi.CHOICE_MOVEMENT] = movement
+    m.input[bxr.abi.IN_CHOICES + bxr.abi.CHOICE_TURNING] = turning
+    m.input[bxr.abi.IN_CHOICES + bxr.abi.CHOICE_WALK_SPEED] = 1.8
+    m.input[bxr.abi.IN_CHOICES + bxr.abi.CHOICE_MOVED] = 1.0
+}
+
+test "what is chosen in the headset's menu is how a world moves from the next frame" {
+    let m = mover()
+    m.controllers = true
+    // Nothing chosen yet, so the world's own way of turning stays.
+    m.l.settings.turning = .Snap45
+    m.stick[1] = math.Vec2.new(1.0, 0.0)
+    m.wait(0.5)
+    assert (m.turned + TURN_45).abs() < 0.001 && m.jumps == 1
+    m.stick[1] = math.Vec2.ZERO
+    m.wait(0.3)
+    // In steps of 30 degrees: one for each push, however long it is held.
+    m.clear()
+    m.choices(0.0, 0.0)
+    m.stick[1] = math.Vec2.new(1.0, 0.0)
+    m.wait(0.5)
+    assert (m.turned + std.f32.PI / 6.0).abs() < 0.001 && m.jumps == 1
+    m.stick[1] = math.Vec2.ZERO
+    m.wait(0.3)
+    // Smoothly: it goes on for as long as the stick is held, and never jumps.
+    m.clear()
+    m.choices(0.0, 2.0)
+    m.stick[1] = math.Vec2.new(1.0, 0.0)
+    m.wait(0.5)
+    let half = m.turned
+    m.wait(0.5)
+    assert half < -0.6 && m.turned < half - 0.6 && m.jumps == 0
+    m.stick[1] = math.Vec2.ZERO
+    m.wait(0.3)
+    // Only teleporting: the left stick walks nobody.
+    m.choices(2.0, 2.0)
+    let from = m.place()
+    m.stick[0] = math.Vec2.new(0.0, 1.0)
+    m.wait(0.3)
+    assert m.place() == from && m.l.teleport.aiming().is_some()
+}
+
+test "a world that moves nobody goes on moving nobody, whatever is chosen" {
+    let m = mover()
+    m.controllers = true
+    m.l.settings.movement = .Off
+    m.choices(0.0, 2.0)
+    let from = m.place()
+    m.stick[0] = math.Vec2.new(0.0, 1.0)
+    m.wait(1.0)
+    assert m.place() == from && m.l.settings.movement == .Off
+}
+
+test "running by hand stops when it is switched off or only teleporting is allowed" {
+    for s in [Settings { run_by_hand: false }, Settings { movement: .Teleport }, Settings { movement: .Off }] {
+        let m = mover()
+        m.l.settings = s
+        m.jog(2.0)
+        assert m.place().z == 0.0
+        m.ease(1, ell(1, 0.1, 0.0), 0.3)
+        m.wait(0.5)
+        assert m.l.teleport.aiming().is_some() == (s.movement != .Off)
+    }
+}
+
+test "controllers run only when asked to" {
+    let m = mover()
+    m.controllers = true
+    m.jog(2.0)
+    assert m.place().z == 0.0
+    m.l.run.with_controllers = true
+    m.wait(0.3)
+    m.jog(2.0)
+    assert m.place().z < -2.5
+}
+
+test "keys walk a page round walls" {
+    let m = mover()
+    m.mode = bxr.abi.MODE_FLAT
+    m.l.teleport.walls.push(math.Aabb.new(math.Vec3.new(-1.0, 0.0, -2.2), math.Vec3.new(1.0, 2.5, -2.0)))
+    m.keys = math.Vec2.new(0.0, -1.0)
+    m.wait(3.0)
+    assert (m.place().z + 2.0 - GIRTH).abs() < 0.02
+    assert m.out[bxr.abi.OUT_WALKS] == 1
+    m.keys = math.Vec2.new(1.0, 0.0)
+    m.wait(1.5)
+    m.keys = math.Vec2.new(0.0, -1.0)
+    m.wait(1.5)
+    assert m.place().z < -3.0
+    // The host can move the head too, as two fingers on a screen do. It doesn't get through.
+    m.keys = math.Vec2.ZERO
+    m.wait(0.3)
+    let back = m.place().z
+    m.head.pos.x -= 4.0
+    m.frame()
+    assert m.place().z == back
+}
+
+test "going somewhere is dark on the way and bright on arrival" {
+    let m = mover()
+    m.wait(0.2)
+    m.l.go(math.Vec3.new(3.0, 1.0, -4.0), 1.2)
+    m.wait(0.1)
+    assert m.jumps == 0 && m.l.going()
+    assert m.l.shade.dark() > 0.4
+    m.wait(0.2)
+    assert m.jumps == 1
+    assert m.place().distance(math.Vec3.new(3.0, 2.62, -4.0)) < 0.001
+    assert (m.facing() - 1.2).abs() < 0.001
+    m.wait(0.4)
+    assert !m.l.going() && m.l.shade.dark() == 0.0
+}
+
+test "the ghosts wait, teach, and don't come back once it is done" {
+    let m = mover()
+    m.wait(4.0)
+    assert m.l.hint.teaching() is .None
+    m.wait(4.0)
+    assert m.l.hint.teaching() == .Some(.Run)
+    m.jog(2.5)
+    m.wait(1.0)
+    assert m.l.hint.teaching() is .None
+    assert m.w.saved(MEMORY) == .Some("1")
+    // Next they show the L, which nobody has made yet.
+    m.wait(20.0)
+    let seen = false
+    for _ in 0..60u64 {
+        m.wait(1.0)
+        assert m.l.hint.teaching() != .Some(.Run)
+        if m.l.hint.teaching() == .Some(.Teleport) { seen = true }
+    }
+    assert seen
+    // Somebody who comes back with this kept isn't shown how to run again.
+    let again = mover()
+    again.w.save(MEMORY, "7")
+    again.wait(30.0)
+    assert again.l.hint.teaching() is .None
+}
+
+test "no hands, no ghosts, and AR moves nobody" {
+    let m = mover()
+    m.controllers = true
+    m.wait(12.0)
+    assert m.l.hint.teaching() is .None
+    let ar = mover()
+    ar.mode = bxr.abi.MODE_AR
+    ar.jog(3.0)
+    ar.wait(12.0)
+    assert ar.w.rig == bxr.input.Rig {}
+    assert ar.l.hint.teaching() is .None && ar.out[bxr.abi.OUT_DRAWS] == 0
+}
+
+test "a person can switch each way off, and it is kept" {
+    let m = mover()
+    m.l.allow(mut m.w, .Run, false)
+    assert !m.l.allowed(m.w, .Run) && m.l.allowed(m.w, .Teleport)
+    m.jog(2.0)
+    assert m.place().z == 0.0
+    assert m.w.saved(MEMORY) == .Some("8")
+    m.l.allow(mut m.w, .Run, true)
+    m.wait(0.3)
+    m.jog(2.0)
+    assert m.place().z < -2.0
+    m.l.allow(mut m.w, .Teleport, false)
+    m.ease(1, ell(1, 0.1, 0.0), 0.3)
+    m.wait(0.5)
+    assert m.l.teleport.aiming() is .None
+}
+
+test "frames that move the player allocate nothing" {
+    let m = mover()
+    let before: u64 = 0
+    for round in 0..2u64 {
+        if round == 1 { before = std.perf.heap_allocs() }
+        m.wait(9.0)
+        m.jog(2.0)
+        m.wait(0.3)
+        let home = m.hands[1]
+        m.ease(1, ell(1, 0.1, 0.0), 0.3)
+        m.wait(0.4)
+        let shut = ell(1, 0.1, 0.0)
+        shut.thumb = 0.0
+        m.ease(1, shut, 0.15)
+        m.wait(0.3)
+        m.ease(1, home, 0.2)
+        m.wait(0.3)
+        m.ease(1, thumb_up(1, 0.0), 0.3)
+        m.wait(0.3)
+        m.ease(1, thumb_up(1, 0.9), 0.3)
+        m.wait(0.3)
+        m.ease(1, home, 0.3)
+        m.l.go(math.Vec3.ZERO, 0.0)
+        m.wait(1.0)
+    }
+    assert m.jumps >= 4 && m.turned.abs() > 0.1
+    assert std.perf.heap_allocs() == before
+}
+
+/// Everyday shapes: open, at rest, pointing, pinching, a fist, and holding something.
+const EVERYDAY: [[f32; 3]; 6] = [
+    [0.05f32, 0.05, 1.0], [0.25, 0.3, 0.1], [0.05, 0.9, 0.35], [0.55, 0.3, 0.05], [0.95, 0.95, 0.0], [0.6, 0.6, 0.45]
+]
+
+/// People whose hands, trackers and idea of an L all differ.
+fn someone(who: u64) -> Mover {
+    let m = mover(RATES[who % 3])
+    m.dice = dice(who * 31 + 5)
+    m.size = m.dice.range(0.7, 1.12)
+    m.noise = m.dice.range(0.0008, 0.003)
+    m
+}
+
+// The numbers in docs/GUIDE.md come from this with 60 people. `--show-output` prints them.
+test "tally of signs" {
+    let made: u64 = 0
+    let shown: u64 = 0
+    let landed: u64 = 0
+    let turned: u64 = 0
+    let slowest: f32 = 0.0
+    for who in 0..PEOPLE {
+        let m = someone(who)
+        let h = who % 2
+        m.wait(0.3)
+        let p = ell(h, m.dice.range(-0.2, 0.25), m.dice.range(-0.5, 0.5))
+        p.index = m.dice.range(0.0, 0.18)
+        p.rest = m.dice.range(0.72, 1.0)
+        // Any less and it is closer in than beside an ordinary pointing finger.
+        p.thumb = m.dice.range(0.85, 1.0)
+        m.ease(h, p, m.dice.range(0.15, 0.5))
+        made += 1
+        let waited: f32 = 0.0
+        while m.l.teleport.aiming() is .None && waited < 1.5 { m.frame(); waited += 1.0 / m.hz }
+        if m.l.teleport.aiming().is_some() { shown += 1 }
+        if waited > slowest { slowest = waited }
+        m.wait(0.6)
+        p.thumb = m.dice.range(0.0, 0.25)
+        if who % 3 == 0 { p.index = 0.95 }
+        m.ease(h, p, m.dice.range(0.08, 0.3))
+        m.wait(0.3)
+        if m.landed.is_some() { landed += 1 }
+        m.clear()
+        m.ease(h, Palm { at: math.Vec3.new(bxr.input.side(h) * 0.2, 1.0, -0.3) }, 0.3)
+        m.ease(h, thumb_up(h, m.dice.range(-0.15, 0.15)), 0.3)
+        m.wait(0.3)
+        let way: f32 = if who % 4 < 2 { 1.0 } else { -1.0 }
+        m.ease(h, thumb_up(h, way * m.dice.range(0.75, 1.1)), 0.25)
+        m.wait(0.2)
+        if m.turned * way < 0.0 { turned += 1 }
+    }
+    dbg("of ${made}: ${shown} arcs, slowest ${slowest} s after the shape; ${landed} landings; ${turned} turns")
+    let arcs: u64 = 0
+    let jumps: u64 = 0
+    let seconds: f32 = 0.0
+    for who in 0..PEOPLE {
+        let m = someone(who + 1000)
+        let aiming = false
+        for _ in 0..12u64 {
+            for h in 0..2u64 {
+                let shape = EVERYDAY[(m.dice.range(0.0, 5.999)).to_u64()]
+                let p = Palm {
+                    at: math.Vec3.new(bxr.input.side(h) * m.dice.range(0.05, 0.4), m.dice.range(0.8, 1.6), -m.dice.range(0.2, 0.55))
+                    rot: upright(h, m.dice.range(-0.6, 0.6), m.dice.range(-0.8, 0.8), m.dice.range(-1.6, 1.6))
+                    index: shape[0], rest: shape[1], thumb: shape[2]
+                }
+                let took = m.dice.range(0.15, 0.6)
+                m.ease(h, p, took)
+                seconds += took
+                let now = m.l.teleport.aiming().is_some()
+                if now && !aiming { arcs += 1 }
+                aiming = now
+            }
+            let rests = m.dice.range(0.0, 0.8)
+            m.wait(rests)
+            seconds += rests
+        }
+        jumps += m.jumps.to_u64()
+    }
+    dbg("everyday hands, ${seconds} s: ${arcs} arcs, ${jumps} leaps")
+    assert shown * 20 >= made * 19 && landed * 20 >= made * 19 && turned * 20 >= made * 19
+    assert arcs * 20 <= PEOPLE && jumps == 0
+}

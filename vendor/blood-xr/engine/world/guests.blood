@@ -1,0 +1,37 @@
+/// What was put into a running world, and what can be bumped into of it. The world's own code doesn't know
+/// these things, so an experience with physics reads them here. See `bxr.solid`.
+namespace bxr
+
+@derive(Copy, Eq)
+pub enum Firm {
+    /// Everything goes through it.
+    No
+    /// It stands fast.
+    Fixed
+    /// It falls, and can be pushed, carried and thrown.
+    Loose
+}
+
+@derive(Copy)
+pub struct Guest {
+    pub e: Entity
+    pub firm: Firm
+    /// Moves when it gets another shape.
+    pub rev: u32
+    /// Stays where it was put until something touches it, even in the air.
+    pub rests: bool
+}
+
+/// How firm somebody wants it, or nothing if that is left to its size.
+pub fn World.firm(w: World, e: Entity) -> Option<Firm> {
+    for f in w.firms { if f.0 == e { return .Some(f.1) } }
+    .None
+}
+
+pub fn World.set_firm(mut w: World, e: Entity, to: Option<Firm>) {
+    let i: u64 = 0
+    while i < w.firms.len() {
+        if w.firms[i].0 == e || !w.alive(w.firms[i].0) { let last = w.firms.len() - 1; w.firms[i] = w.firms[last]; w.firms.truncate(last) } else { i += 1 }
+    }
+    if to is .Some(f) { w.firms.push((e, f)) }
+}

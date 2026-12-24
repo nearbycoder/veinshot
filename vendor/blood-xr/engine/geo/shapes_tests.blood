@@ -1,0 +1,150 @@
+namespace bxr.geo
+
+/// What every mesh here promises: finite numbers, unit normals on the outside of each triangle,
+/// textures that aren't mirrored, and no wasted vertices or empty triangles.
+fn sound(m: Mesh) needs { std.test.Asserts } {
+    assert m.triangle_count() > 0
+    let used: Vec<bool> = Vec.filled(m.vertex_count(), false)
+    for i in 0..m.vertex_count() {
+        assert m.position(i).is_finite() && m.uv(i).is_finite()
+        assert (m.normal(i).length() - 1.0).abs() < 0.001
+    }
+    for t in 0..m.triangle_count() {
+        let a = m.indices[t * 3].to_u64()
+        let b = m.indices[t * 3 + 1].to_u64()
+        let c = m.indices[t * 3 + 2].to_u64()
+        let n = m.position(b).sub(m.position(a)).cross(m.position(c).sub(m.position(a))).normalize_or_zero()
+        for v in [a, b, c] {
+            used[v] = true
+            assert n.dot(m.normal(v)) > 0.3
+        }
+        let u = m.uv(b).sub(m.uv(a))
+        let v = m.uv(c).sub(m.uv(a))
+        assert u.x * v.y - u.y * v.x > -0.00001
+    }
+    for u in used { assert u }
+}
+
+/// A sound mesh with no holes that holds `volume`, within `part` of it.
+fn solid(m: Mesh, volume: f32, part: f32) needs { std.test.Asserts } {
+    sound(m)
+    assert m.is_watertight()
+    assert (m.volume() - volume).abs() <= volume * part
+}
+
+/// Area of a regular polygon in a unit circle.
+fn polygon(sides: f32) -> f32 { sides * 0.5 * std.f32.sin(std.f32.TAU / sides) }
+
+test "solids are watertight and hold their volume" {
+    let ball = std.f32.PI * 4.0 / 3.0
+    solid(cuboid(math.Vec3.new(2.0, 3.0, 4.0)), 24.0, 0.0001)
+    solid(cylinder(0.5, 3.0), polygon(24.0) * 0.75, 0.0001)
+    solid(cylinder(0.5, 3.0, 7), polygon(7.0) * 0.75, 0.0001)
+    solid(cone(2.0, 3.0), polygon(24.0) * 4.0, 0.0001)
+    solid(sphere(2.0, 96, 48), ball * 8.0, 0.005)
+    solid(icosphere(2.0, 4), ball * 8.0, 0.005)
+    solid(capsule(0.5, 3.0, 96), ball / 8.0 + std.f32.PI * 0.5, 0.005)
+    solid(torus(2.0, 0.5, 96, 48), std.f32.PI * std.f32.PI, 0.005)
+    // Three slabs, twelve quarter pipes and eight ball corners.
+    let r: f32 = 0.2
+    let edges = (0.6 + 1.6 + 2.6) * std.f32.PI * r * r
+    let slabs = 0.6 * 1.6 * 2.6 + 2.0 * r * (0.6 * 1.6 + 1.6 * 2.6 + 2.6 * 0.6)
+    solid(rounded_box(math.Vec3.new(1.0, 2.0, 3.0), r, 8), slabs + edges + ball * r * r * r, 0.001)
+}
+
+test "the lean defaults are closed too, and cost what they say" {
+    solid(sphere(1.0), 4.18, 0.05)
+    solid(icosphere(1.0), 4.18, 0.05)
+    solid(capsule(0.5, 2.0), 1.31, 0.05)
+    solid(torus(1.0, 0.25), 1.23, 0.06)
+    solid(rounded_box(math.Vec3.ONE, 0.1), 0.975, 0.01)
+    assert sphere(1.0).triangle_count() == 528
+    assert icosphere(1.0).triangle_count() == 320
+    assert capsule(0.5, 2.0).triangle_count() == 256
+    assert torus(1.0, 0.25).triangle_count() == 768
+    assert rounded_box(math.Vec3.ONE, 0.1).triangle_count() == 108
+    assert rounded_box(math.Vec3.ONE, 0.1, 2).triangle_count() == 300
+    assert cylinder(0.5, 1.0).triangle_count() == 92
+    assert cone(0.5, 1.0).triangle_count() == 46
+    assert disc(1.0).triangle_count() == 30
+    assert ring(0.5, 1.0).triangle_count() == 64
+}
+
+test "extreme arguments still close" {
+    // A box that is all corner becomes a ball, and one with two equal sides a pill.
+    solid(rounded_box(math.Vec3.ONE, 5.0, 8), 0.5236, 0.01)
+    solid(rounded_box(math.Vec3.new(1.0, 3.0, 1.0), 0.5, 8), 0.5236 + std.f32.PI * 0.5, 0.01)
+    solid(rounded_box(math.Vec3.new(1.0, 2.0, 3.0), 0.0), 6.0, 0.0001)
+    solid(capsule(0.5, 0.1), 0.5236, 0.1)
+    solid(sphere(1.0, 3, 2), 0.866, 0.01)
+    solid(cylinder(1.0, 1.0, 3), 1.299, 0.01)
+    solid(icosphere(1.0, 0), 2.536, 0.01)
+}
+
+test "flat shapes face the way they say" {
+    let q = quad(2.0, 4.0)
+    sound(q)
+    assert q.normal(0) == math.Vec3.Z
+    assert q.bounds() == math.Aabb.new(math.Vec3.new(-1.0, -2.0, 0.0), math.Vec3.new(1.0, 2.0, 0.0))
+    for m in [plane(2.0, 4.0, 3), disc(1.0), disc(1.0, 5), ring(0.5, 1.0), ring(0.0, 1.0)] {
+        sound(m)
+        assert m.normal(0) == math.Vec3.Y
+        assert m.bounds().max.y == 0.0 && m.bounds().min.y == 0.0
+    }
+    assert plane(2.0, 4.0, 3).bounds() == math.Aabb.new(math.Vec3.new(-1.0, 0.0, -2.0), math.Vec3.new(1.0, 0.0, 2.0))
+}
+
+/// True if a mesh is centred, and reaches `x`, `y` and `z` from the origin.
+fn reaches(m: Mesh, x: f32, y: f32, z: f32) -> bool {
+    let b = m.bounds()
+    let far = math.Vec3.new(x, y, z)
+    b.max.distance(far) < 0.001 && b.min.add(far).length() < 0.001
+}
+
+test "round shapes fill their stated size, centred" {
+    assert reaches(cylinder(1.0, 4.0), 1.0, 2.0, 1.0)
+    assert reaches(cone(1.0, 4.0), 1.0, 2.0, 1.0)
+    assert reaches(sphere(2.0), 2.0, 2.0, 2.0)
+    assert reaches(capsule(0.5, 4.0), 0.5, 2.0, 0.5)
+    assert reaches(torus(2.0, 0.5), 2.5, 0.5, 2.5)
+    assert reaches(rounded_box(math.Vec3.new(1.0, 2.0, 3.0), 0.2), 0.5, 1.0, 1.5)
+}
+
+test "smooth shapes have the normals of the real surface" {
+    let ball = icosphere(3.0)
+    for i in 0..ball.vertex_count() { assert ball.normal(i).scale(3.0).distance(ball.position(i)) < 0.0001 }
+    let box = rounded_box(math.Vec3.new(1.0, 2.0, 3.0), 0.2, 3)
+    let core = math.Vec3.new(0.3, 0.8, 1.3)
+    for i in 0..box.vertex_count() {
+        let p = box.position(i)
+        let inner = p.clamp(core.neg(), core)
+        assert box.normal(i).scale(0.2).distance(p.sub(inner)) < 0.0001
+    }
+}
+
+/// What the renderer makes of a soft mesh.
+fn softened(m: Mesh, size: math.Vec3, r: f32) -> Mesh {
+    let out = m.clone()
+    for i in 0..m.vertex_count() {
+        out.set_position(i, m.position(i).mul(size.sub(math.Vec3.splat(2.0 * r))).add(m.normal(i).scale(r)))
+    }
+    out
+}
+
+test "soft boxes and rods round to any radius from one mesh" {
+    let b = soft_box()
+    let rod = soft_rod()
+    assert b.triangle_count() == 108 && rod.triangle_count() == 240
+    let size = math.Vec3.new(0.4, 1.0, 2.0)
+    let got = softened(b, size, 0.1)
+    let hull = got.bounds()
+    assert hull.max.distance(size.scale(0.5)) < 0.0001
+    // Closed, and as large as the box less its rounded edges.
+    assert got.is_watertight()
+    let whole = rounded_box(size, 0.1, 1)
+    assert (got.volume() - whole.volume()).abs() < 0.001
+    // A rod rounded all the way is a capsule.
+    let pill = softened(rod, math.Vec3.new(0.2, 1.0, 0.2), 0.1)
+    assert (pill.volume() - (std.f32.PI * 0.01 * 0.8 + 4.0 / 3.0 * std.f32.PI * 0.001)).abs() < 0.002
+    assert (softened(rod, math.Vec3.new(1.0, 0.5, 1.0), 0.0).volume() - std.f32.PI * 0.125).abs() < 0.01
+}

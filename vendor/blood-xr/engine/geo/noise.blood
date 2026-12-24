@@ -1,0 +1,198 @@
+/// Seeded noise. The same seed and position give the same number on every device.
+///
+/// Noise varies over about one unit, so multiply positions by a frequency: `p.scale(4.0)` for
+/// features 25 cm across.
+namespace bxr.geo
+
+/// Murmur3's finalizer: every input bit reaches every output bit.
+@overflow(wrap)
+priv fn mix(x: u32) -> u32 {
+    let h = x
+    h = (h ^ (h >> 16)) * 0x85eb_ca6b
+    h = (h ^ (h >> 13)) * 0xc2b2_ae35
+    h ^ (h >> 16)
+}
+
+/// 32 random bits for a grid cell.
+@overflow(wrap)
+pub fn hash2(seed: u32, x: i32, y: i32) -> u32 {
+    mix(mix(seed + x.to_u32() * 0x9e37_79b1) + y.to_u32() * 0x85eb_ca77)
+}
+
+/// 32 random bits for a grid cell.
+@overflow(wrap)
+pub fn hash3(seed: u32, x: i32, y: i32, z: i32) -> u32 {
+    mix(hash2(seed, x, y) + z.to_u32() * 0xc2b2_ae3d)
+}
+
+/// Turns hash bits into a number from 0 up to, but not including, 1.
+pub fn unit(hash: u32) -> f32 { (hash >> 8).to_f32() / 16777216.0 }
+
+/// Eases 0..1 with a flat first and second derivative at both ends, so cells join without creases.
+priv fn ease(t: f32) -> f32 { t * t * t * (t * (t * 6.0 - 15.0) + 10.0) }
+
+/// Smoothly blended random values, from -1 to 1. Cheap and blobby.
+pub fn value2(seed: u32, x: f32, y: f32) -> f32 {
+    let fx = std.f32.floor(x)
+    let fy = std.f32.floor(y)
+    let ix = fx.to_i32_sat()
+    let iy = fy.to_i32_sat()
+    let u = ease(x - fx)
+    let near = std.f32.lerp(unit(hash2(seed, ix, iy)), unit(hash2(seed, up(ix), iy)), u)
+    let far = std.f32.lerp(unit(hash2(seed, ix, up(iy))), unit(hash2(seed, up(ix), up(iy))), u)
+    std.f32.lerp(near, far, ease(y - fy)) * 2.0 - 1.0
+}
+
+/// Smoothly blended random values, from -1 to 1. Cheap and blobby.
+pub fn value3(seed: u32, p: math.Vec3) -> f32 {
+    let f = p.floor()
+    let ix = f.x.to_i32_sat()
+    let iy = f.y.to_i32_sat()
+    let u = ease(p.x - f.x)
+    let v = ease(p.y - f.y)
+    let iz = f.z.to_i32_sat()
+    std.f32.lerp(slab(seed, ix, iy, iz, u, v), slab(seed, ix, iy, up(iz), u, v), ease(p.z - f.z)) * 2.0 - 1.0
+}
+
+priv fn slab(seed: u32, x: i32, y: i32, z: i32, u: f32, v: f32) -> f32 {
+    let near = std.f32.lerp(unit(hash3(seed, x, y, z)), unit(hash3(seed, up(x), y, z)), u)
+    let far = std.f32.lerp(unit(hash3(seed, x, up(y), z)), unit(hash3(seed, up(x), up(y), z)), u)
+    std.f32.lerp(near, far, v)
+}
+
+@overflow(wrap)
+priv fn up(i: i32) -> i32 { i + 1 }
+
+@overflow(wrap)
+priv fn plus(a: i32, b: i32) -> i32 { a + b }
+
+// Skewing by F lines a square grid up with the triangles; G undoes it.
+const F2: f32 = 0.36602540
+const G2: f32 = 0.21132487
+const F3: f32 = 0.33333334
+const G3: f32 = 0.16666667
+
+/// Simplex noise from -1 to 1, 0 on average. Round features with no grid showing through.
+pub fn simplex2(seed: u32, x: f32, y: f32) -> f32 {
+    let s = (x + y) * F2
+    let fx = std.f32.floor(x + s)
+    let fy = std.f32.floor(y + s)
+    let t = (fx + fy) * G2
+    let x0 = x - (fx - t)
+    let y0 = y - (fy - t)
+    let ix = fx.to_i32_sat()
+    let iy = fy.to_i32_sat()
+    let right = x0 > y0
+    let mx: f32 = if right { 1.0 } else { 0.0 }
+    let sum = corner2(hash2(seed, ix, iy), x0, y0)
+    sum += corner2(hash2(seed, plus(ix, mx.to_i32()), plus(iy, 1 - mx.to_i32())), x0 - mx + G2, y0 - 1.0 + mx + G2)
+    sum += corner2(hash2(seed, up(ix), up(iy)), x0 - 1.0 + 2.0 * G2, y0 - 1.0 + 2.0 * G2)
+    // The largest sum possible with unit gradients is 1 / 99.2.
+    sum * 99.2
+}
+
+/// One corner's push: a random unit gradient that fades to nothing before the next cell.
+priv fn corner2(hash: u32, x: f32, y: f32) -> f32 {
+    let t = 0.5 - x * x - y * y
+    if t <= 0.0 { return 0.0 }
+    let diagonal: f32 = 0.70710677
+    let g = match hash >> 29 {
+        0 => x,
+        1 => -x,
+        2 => y,
+        3 => -y,
+        4 => (x + y) * diagonal,
+        5 => (x - y) * diagonal,
+        6 => (y - x) * diagonal,
+        _ => (-x - y) * diagonal,
+    }
+    t * t * t * t * g
+}
+
+/// Simplex noise from -1 to 1, 0 on average. Round features with no grid showing through.
+pub fn simplex3(seed: u32, p: math.Vec3) -> f32 {
+    let f = p.add(math.Vec3.splat((p.x + p.y + p.z) * F3)).floor()
+    let d = p.sub(f.sub(math.Vec3.splat((f.x + f.y + f.z) * G3)))
+    let x = f.x.to_i32_sat()
+    let y = f.y.to_i32_sat()
+    let z = f.z.to_i32_sat()
+    // Walk from one corner of the cube to the opposite one, along the largest axis first.
+    let a = if d.x >= d.y {
+        if d.x >= d.z { math.Vec3.X } else { math.Vec3.Z }
+    } else {
+        if d.y >= d.z { math.Vec3.Y } else { math.Vec3.Z }
+    }
+    let last = if d.x < d.y {
+        if d.x < d.z { math.Vec3.X } else { math.Vec3.Z }
+    } else {
+        if d.y < d.z { math.Vec3.Y } else { math.Vec3.Z }
+    }
+    let b = math.Vec3.ONE.sub(last)
+    let sum = corner3(hash3(seed, x, y, z), d)
+    sum += corner3(hash3(seed, plus(x, a.x.to_i32()), plus(y, a.y.to_i32()), plus(z, a.z.to_i32())), d.sub(a).add(math.Vec3.splat(G3)))
+    sum += corner3(hash3(seed, plus(x, b.x.to_i32()), plus(y, b.y.to_i32()), plus(z, b.z.to_i32())), d.sub(b).add(math.Vec3.splat(2.0 * G3)))
+    sum += corner3(hash3(seed, up(x), up(y), up(z)), d.sub(math.Vec3.ONE).add(math.Vec3.splat(3.0 * G3)))
+    // The largest sum possible with unit gradients is 1 / 107.6.
+    sum * 107.6
+}
+
+priv fn corner3(hash: u32, d: math.Vec3) -> f32 {
+    let t = 0.5 - d.length_sq()
+    if t <= 0.0 { return 0.0 }
+    // Twelve gradients, from the middle of a cube to the middle of each edge.
+    let edge = ((hash >> 16) * 12) >> 16
+    let axis = edge >> 2
+    let u = if axis == 0 { d.y } else { d.x }
+    let v = if axis == 2 { d.y } else { d.z }
+    let g = (if (edge & 1) == 0 { u } else { -u }) + (if (edge & 2) == 0 { v } else { -v })
+    t * t * t * t * g * 0.70710677
+}
+
+/// Layers of simplex noise, each twice as fine and half as strong. From -1 to 1.
+pub fn fbm2(seed: u32, x: f32, y: f32, octaves: u32 = 4) -> f32 {
+    let sum: f32 = 0.0
+    let total: f32 = 0.0
+    let gain: f32 = 1.0
+    let scale: f32 = 1.0
+    for i in 0..octaves.to_u64() {
+        sum += simplex2(octave(seed, i), x * scale, y * scale) * gain
+        total += gain
+        gain *= 0.5
+        scale *= 2.0
+    }
+    if total > 0.0 { sum / total } else { 0.0 }
+}
+
+/// Layers of simplex noise, each twice as fine and half as strong. From -1 to 1.
+pub fn fbm3(seed: u32, p: math.Vec3, octaves: u32 = 4) -> f32 {
+    let sum: f32 = 0.0
+    let total: f32 = 0.0
+    let gain: f32 = 1.0
+    let scale: f32 = 1.0
+    for i in 0..octaves.to_u64() {
+        sum += simplex3(octave(seed, i), p.scale(scale)) * gain
+        total += gain
+        gain *= 0.5
+        scale *= 2.0
+    }
+    if total > 0.0 { sum / total } else { 0.0 }
+}
+
+/// Layered noise folded into sharp crests, for mountains and cracks. From 0 to 1.
+pub fn ridged2(seed: u32, x: f32, y: f32, octaves: u32 = 4) -> f32 {
+    let sum: f32 = 0.0
+    let total: f32 = 0.0
+    let gain: f32 = 1.0
+    let scale: f32 = 1.0
+    for i in 0..octaves.to_u64() {
+        let crest = 1.0 - simplex2(octave(seed, i), x * scale, y * scale).abs()
+        sum += crest * crest * gain
+        total += gain
+        gain *= 0.5
+        scale *= 2.0
+    }
+    if total > 0.0 { sum / total } else { 0.0 }
+}
+
+@overflow(wrap)
+priv fn octave(seed: u32, i: u64) -> u32 { seed + i.to_u32() * 0x9e37_79b9 }

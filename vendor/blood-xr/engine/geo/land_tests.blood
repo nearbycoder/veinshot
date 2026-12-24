@@ -1,0 +1,46 @@
+namespace bxr.geo
+
+test "terrain follows its function and lights it correctly" {
+    // A smooth bowl: height x^2 / 4 + z^2 / 8, so the slope is known everywhere.
+    let m = terrain(8.0, 32, { x, z => x * x * 0.25 + z * z * 0.125 })
+    sound(m)
+    assert m.triangle_count() == 2048
+    for i in 0..m.vertex_count() {
+        let p = m.position(i)
+        assert (p.y - (p.x * p.x * 0.25 + p.z * p.z * 0.125)).abs() < 0.0001
+        let n = math.Vec3.new(-0.5 * p.x, 1.0, -0.25 * p.z).normalize_or_zero()
+        assert m.normal(i).dot(n) > 0.9999
+    }
+}
+
+test "neighbouring terrain tiles meet with equal heights and normals" {
+    let a = terrain(10.0, 8, { x, z => fbm2(3, x * 0.2, z * 0.2) })
+    let b = terrain(10.0, 8, { x, z => fbm2(3, (x + 10.0) * 0.2, z * 0.2) })
+    for i in 0..9u64 {
+        let right = i * 9 + 8
+        let left = i * 9
+        assert (a.position(right).y - b.position(left).y).abs() < 0.0001
+        assert a.normal(right).distance(b.normal(left)) < 0.001
+    }
+}
+
+test "rocks are closed, sized and different" {
+    let last: f32 = 0.0
+    for seed in 0..20u64 {
+        let m = rock(seed.to_u32(), 0.5)
+        assert m.triangle_count() == 320
+        assert m.is_watertight()
+        assert (m.radius() - 0.5).abs() < 0.0001
+        // Nothing folds over: seen from the middle, every triangle still faces away.
+        for t in 0..320u64 {
+            let a = m.position(m.indices[t * 3].to_u64())
+            let b = m.position(m.indices[t * 3 + 1].to_u64())
+            let c = m.position(m.indices[t * 3 + 2].to_u64())
+            assert a.dot(b.cross(c)) > 0.0
+        }
+        assert m.volume() > 0.1 * 0.5236 && m.volume() < 0.5236
+        assert m.volume() != last
+        last = m.volume()
+        assert m.flat_shaded().is_watertight()
+    }
+}

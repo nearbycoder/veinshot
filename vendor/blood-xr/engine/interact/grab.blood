@@ -1,0 +1,453 @@
+/// Picking things up: near the hand, from across the room, or with both hands at once.
+///
+/// A held object keeps a pose relative to the hand that holds it, so it never jumps on contact.
+/// While two hands hold it, what moves is the line between them: its middle carries the object,
+/// its length scales it, and its direction and the hands' roll turn it.
+namespace bxr.interact
+
+const NONE: u32 = 0xffff_ffff
+
+/// How long a hand may go unseen before it drops what it holds.
+const GRACE: f32 = 0.4
+/// A ray may miss a distant object by this slope and still pick it, about 2 degrees.
+const AIM_HELP: f32 = 0.035
+/// Faster than any throw, so it is a tracking jump.
+const TOO_FAST: f32 = 30.0
+const SAMPLES: u64 = 6
+
+/// Something that can be picked up.
+@derive(Copy)
+pub struct Grabbable {
+    pub entity: bxr.Entity
+    pub shape: Shape
+    /// False leaves the entity alone and only reports [`Grabber.target`], for an object that a
+    /// physics body moves.
+    pub moves: bool = true
+    /// Lets the other hand join in. When false, the other hand takes it instead.
+    pub two_handed: bool = true
+    /// Can be grabbed along the ray from a distance.
+    pub far: bool = true
+    /// Limits on two-handed scaling, relative to its size when added. Set both to 1 to forbid it.
+    pub min_scale: f32 = 0.25
+    pub max_scale: f32 = 4.0
+}
+
+/// Where a held object should be.
+@derive(Copy)
+pub struct Target {
+    pub pose: bxr.input.Pose
+    pub scale: math.Vec3
+    /// Hands holding it, 1 or 2.
+    pub hands: u32
+}
+
+/// An object that was let go, and how fast it was moving.
+@derive(Copy)
+pub struct Thrown {
+    pub entity: bxr.Entity
+    pub linear_vel: math.Vec3
+    /// Axis times radians per second.
+    pub angular_vel: math.Vec3
+}
+
+/// What changed this frame, by hand.
+@derive(Copy)
+pub struct Grabs {
+    pub grabbed: [Option<bxr.Entity>; 2]
+    /// Set by the last hand to let go.
+    pub released: [Option<Thrown>; 2]
+}
+
+@derive(Copy)
+struct Item {
+    what: Grabbable
+    pose: bxr.input.Pose
+    scale: math.Vec3
+    /// Size when added, and how much two hands have changed it since.
+    base: math.Vec3
+    grown: f32
+}
+
+@derive(Copy)
+struct Hold {
+    item: u32 = NONE
+    /// Follows the aim ray instead of the grip.
+    by_aim: bool = false
+    /// The object relative to the hand: its position slides `from` to `to` while it is pulled in.
+    rot: math.Quat = math.Quat.IDENTITY
+    from: math.Vec3 = math.Vec3.ZERO
+    to: math.Vec3 = math.Vec3.ZERO
+    age: f32 = 0.0
+    pull: f32 = 0.0
+    unseen: f32 = 0.0
+    /// The hand this frame and last: its frame, and the point that two hands stretch between.
+    frame: bxr.input.Pose = bxr.input.Pose.IDENTITY
+    was: bxr.input.Pose = bxr.input.Pose.IDENTITY
+    point: math.Vec3 = math.Vec3.ZERO
+    point_was: math.Vec3 = math.Vec3.ZERO
+    linear: [math.Vec3; 6] = [math.Vec3.ZERO; 6]
+    angular: [math.Vec3; 6] = [math.Vec3.ZERO; 6]
+    samples: u64 = 0
+}
+
+pub struct Grabber {
+    /// How near the hand must be to an object's surface to take hold of it.
+    pub near: f32 = 0.08
+    /// How far the ray reaches. 0 turns grabbing at a distance off.
+    pub far: f32 = 8.0
+    /// Brings distant objects to the hand. When false they stay out on the ray, which suits a
+    /// mouse, and the stick reels them in and out.
+    pub pull: bool = true
+    /// A muted hand keeps what it holds but takes nothing new. Mute a hand that is pointing at a
+    /// panel, for example.
+    pub mute: [bool; 2] = [false; 2]
+    pub cues: Cues = Cues {}
+    pub look: Look
+    priv items: Vec<Item> = []
+    priv holds: [Hold; 2] = [Hold {}; 2]
+    priv hover: [u32; 2] = [NONE; 2]
+    /// Where the hovering ray lands, when the hover is from a distance.
+    priv hover_at: [f32; 2] = [0.0; 2]
+    /// The object's origin seen from between the hands, unscaled, when the second hand joined.
+    priv pair_local: math.Vec3 = math.Vec3.ZERO
+    priv pair_span: f32 = 0.0
+    priv pair_grown: f32 = 1.0
+    priv jump: u32 = 0
+    priv beams: Vec<Beam> = []
+}
+
+pub fn Grabber.new(mut w: bxr.World, look: Look) -> Grabber {
+    let beams: Vec<Beam> = []
+    beams.push(Beam.new(mut w, look))
+    beams.push(Beam.new(mut w, look))
+    Grabber { look, beams }
+}
+
+pub fn Grabber.add(mut g: Grabber, w: bxr.World, what: Grabbable) {
+    let scale = w.scale(what.entity)
+    g.items.push(Item { what, pose: entity_pose(w, what.entity), scale, base: scale, grown: 1.0 })
+}
+
+/// Stops an object from being grabbed, letting go of it if need be. Despawned objects are dropped
+/// without being asked.
+pub fn Grabber.remove(mut g: Grabber, e: bxr.Entity) {
+    let i = g.find(e)
+    if i == NONE { return }
+    let last = g.items.len().to_u32() - 1
+    g.items[i.to_u64()] = g.items[last.to_u64()]
+    g.items.truncate(last.to_u64())
+    for h in 0..2u64 {
+        if g.holds[h].item == i { g.holds[h] = Hold {} } else if g.holds[h].item == last { g.holds[h].item = i }
+        if g.hover[h] == i { g.hover[h] = NONE } else if g.hover[h] == last { g.hover[h] = i }
+    }
+}
+
+/// Call when the player turns or teleports, so the leap isn't mistaken for a throw.
+pub fn Grabber.jumped(mut g: Grabber) { g.jump = 2 }
+
+pub fn Grabber.held(g: Grabber, hand: u32) -> Option<bxr.Entity> { g.entity(g.holds[hand.to_u64()].item) }
+
+/// What the hand would take if it grabbed now. Use it to highlight.
+pub fn Grabber.hovered(g: Grabber, hand: u32) -> Option<bxr.Entity> { g.entity(g.hover[hand.to_u64()]) }
+
+/// Where a held object should be, or `.None` when nobody holds it.
+pub fn Grabber.target(g: Grabber, e: bxr.Entity) -> Option<Target> {
+    let i = g.find(e)
+    let hands = g.holders(i)
+    if i == NONE || hands == 0 { return .None }
+    let it = g.items[i.to_u64()]
+    .Some(Target { pose: it.pose, scale: it.scale, hands })
+}
+
+priv fn Grabber.entity(g: Grabber, i: u32) -> Option<bxr.Entity> {
+    if i == NONE { .None } else { .Some(g.items[i.to_u64()].what.entity) }
+}
+
+priv fn Grabber.find(g: Grabber, e: bxr.Entity) -> u32 {
+    for i in 0..g.items.len() {
+        if g.items[i].what.entity == e { return i.to_u32() }
+    }
+    NONE
+}
+
+priv fn Grabber.holders(g: Grabber, i: u32) -> u32 {
+    let n: u32 = 0
+    for h in 0..2u64 { if g.holds[h].item == i { n += 1 } }
+    n
+}
+
+priv fn entity_pose(w: bxr.World, e: bxr.Entity) -> bxr.input.Pose {
+    bxr.input.Pose { pos: w.pos(e), rot: w.rot(e) }
+}
+
+/// Moves everything that is held. Call once per frame, with `eye` at the player's head.
+pub fn Grabber.update(mut g: Grabber, mut w: bxr.World, actors: [Actor; 2], eye: math.Vec3, dt: f32) -> Grabs {
+    let out = Grabs { grabbed: [.None; 2], released: [.None; 2] }
+    let n = g.items.len()
+    while n > 0 {
+        n -= 1
+        let e = g.items[n].what.entity
+        if !w.alive(e) { g.remove(e) }
+    }
+    for h in 0..2u64 { g.follow(h, actors[h], dt) }
+    for h in 0..2u64 {
+        if g.holds[h].item != NONE && lets_go(actors[h], g.holds[h]) {
+            out.released[h] = g.release(mut w, h)
+        }
+    }
+    for h in 0..2u64 {
+        g.seek(mut w, h, actors[h])
+        let i = g.hover[h]
+        if i != NONE && actors[h].grab.down {
+            out.grabbed[h] = .Some(g.items[i.to_u64()].what.entity)
+            g.take(mut w, h, actors[h], i)
+        }
+    }
+    g.carry(mut w, actors, dt)
+    if g.hover[1] != NONE && g.hover_at[1] > 0.0 { w.point_at(g.hover_at[1]) }
+    for h in 0..2u64 { g.draw_beam(mut w, h, actors[h], eye) }
+    if g.jump > 0 { g.jump -= 1 }
+    out
+}
+
+/// A hand out of sight still lets go when whoever tracks it gives up on it.
+priv fn lets_go(a: Actor, h: Hold) -> bool {
+    if a.active || a.grab.up { !a.grab.held } else { h.unseen > GRACE }
+}
+
+/// Brings a hold up to date with its hand. A hand that can't be seen stays where it was.
+priv fn Grabber.follow(mut g: Grabber, h: u64, a: Actor, dt: f32) {
+    let hold = g.holds[h]
+    if hold.item == NONE { return }
+    hold.was = hold.frame
+    hold.point_was = hold.point
+    if a.active {
+        hold.unseen = 0.0
+        hold.frame = if hold.by_aim { a.aim } else { a.grip }
+        hold.point = if hold.by_aim { a.aim.point(math.Vec3.new(0.0, 0.0, hold.to.z)) } else { a.pinch }
+    } else {
+        hold.unseen += dt
+    }
+    hold.age += dt
+    if hold.by_aim && a.stick.y.abs() > 0.2 {
+        // Reels faster the farther away it is, and never closer than arm's length.
+        let z = std.f32.min(hold.to.z * (1.0 + a.stick.y * dt * 1.5), -0.35)
+        hold.to = math.Vec3.new(hold.to.x, hold.to.y, z)
+        hold.from = hold.to
+    }
+    g.holds[h] = hold
+}
+
+// ── Choosing ───────────────────────────────────────────────────────────────────────────────────
+
+/// Finds what the hand would take, preferring what it can touch over what it points at.
+priv fn Grabber.seek(mut g: Grabber, mut w: bxr.World, h: u64, a: Actor) {
+    let before = g.hover[h]
+    g.hover[h] = NONE
+    if g.holds[h].item != NONE || g.mute[h] || !a.active { return }
+    let best = std.f32.INFINITY
+    for i in 0..g.items.len() {
+        let it = g.items[i].what
+        let at = entity_pose(w, it.entity)
+        let scale = w.scale(it.entity)
+        let d = std.f32.min(it.shape.distance(at, scale, a.pinch), it.shape.distance(at, scale, a.grip.pos))
+        // Whatever is already lit stays lit a little longer, so two neighbours can't flicker.
+        let same = i.to_u32() == before
+        if d > g.near * (if same { 1.25 } else { 1.0 }) { continue }
+        let score = d + a.pinch.distance(at.pos) * 0.05 - (if same { 0.005 } else { 0.0 })
+        if score < best { best = score; g.hover[h] = i.to_u32(); g.hover_at[h] = 0.0 }
+    }
+    if g.hover[h] == NONE && g.far > 0.0 { g.seek_far(w, h, a) }
+    let i = g.hover[h]
+    if i != NONE && i != before && !a.grab.down {
+        let p = w.pos(g.items[i.to_u64()].what.entity)
+        g.cues.play(mut w, .Hover, a.hand, p)
+    }
+}
+
+priv fn Grabber.seek_far(mut g: Grabber, w: bxr.World, h: u64, a: Actor) {
+    let dir = a.aim.forward()
+    let best = std.f32.INFINITY
+    for i in 0..g.items.len() {
+        let it = g.items[i].what
+        let taken = g.holds[1 - h]
+        if !it.far || (taken.item == i.to_u32() && !taken.by_aim) { continue }
+        let at = entity_pose(w, it.entity)
+        let scale = w.scale(it.entity)
+        let score = std.f32.INFINITY
+        let t = it.shape.raycast(at, scale, a.aim.pos, dir) ?? -1.0
+        if t >= 0.0 {
+            score = t
+        } else {
+            t = at.pos.sub(a.aim.pos).dot(dir)
+            if t <= 0.0 { continue }
+            let miss = it.shape.distance(at, scale, a.aim.pos.add(dir.scale(t)))
+            if miss > t * AIM_HELP { continue }
+            // A direct hit always beats a near miss.
+            score = 1000.0 + miss / t
+        }
+        if t > g.far || score >= best { continue }
+        best = score
+        g.hover[h] = i.to_u32()
+        g.hover_at[h] = std.f32.max(t, 0.001)
+    }
+}
+
+// ── Taking and letting go ──────────────────────────────────────────────────────────────────────
+
+priv fn Grabber.take(mut g: Grabber, mut w: bxr.World, h: u64, a: Actor, i: u32) {
+    let k = i.to_u64()
+    let it = g.items[k]
+    let other = 1 - h
+    let shared = g.holds[other].item == i
+    if !shared {
+        // The entity may have been moved or resized since it was last held.
+        it.pose = entity_pose(w, it.what.entity)
+        let scale = w.scale(it.what.entity)
+        if scale != it.scale { it.base = scale; it.grown = 1.0 }
+        it.scale = scale
+        g.items[k] = it
+    }
+    let at_range = g.hover_at[h] > 0.0
+    let by_aim = at_range && !g.pull
+    let frame = if by_aim { a.aim } else { a.grip }
+    let offset = frame.relative(it.pose)
+    let hold = Hold { item: i, by_aim, rot: offset.rot, from: offset.pos, to: offset.pos, frame, was: frame }
+    if at_range && g.pull {
+        let ahead = std.f32.max(it.what.shape.thin(it.scale) - 0.03, 0.0)
+        hold.to = to_local(frame, a.pinch.add(a.aim.forward().scale(ahead)))
+        hold.pull = std.f32.min(0.12 + hold.from.distance(hold.to) * 0.05, 0.4)
+    }
+    hold.point = if by_aim { a.aim.point(math.Vec3.new(0.0, 0.0, offset.pos.z)) } else { a.pinch }
+    hold.point_was = hold.point
+    g.holds[h] = hold
+    g.hover[h] = NONE
+    if shared && it.what.two_handed { g.pair_up(k) } else if shared { g.holds[other] = Hold {} }
+    g.cues.play(mut w, .Grab, a.hand, it.pose.pos)
+}
+
+/// Remembers how the object sits between the hands as the second one joins.
+priv fn Grabber.pair_up(mut g: Grabber, k: u64) {
+    let it = g.items[k]
+    let a = g.holds[0].point
+    let b = g.holds[1].point
+    g.pair_span = std.f32.max(a.distance(b), 0.04)
+    g.pair_grown = it.grown
+    g.pair_local = it.pose.rot.conjugate().mul_vec3(it.pose.pos.sub(a.lerp(b, 0.5))).scale(1.0 / it.grown)
+}
+
+priv fn Grabber.release(mut g: Grabber, mut w: bxr.World, h: u64) -> Option<Thrown> {
+    let hold = g.holds[h]
+    let it = g.items[hold.item.to_u64()]
+    g.holds[h] = Hold {}
+    let rest = g.holds[1 - h]
+    if rest.item == hold.item {
+        // The other hand keeps it exactly where it is now.
+        let offset = rest.was.relative(it.pose)
+        rest.rot = offset.rot
+        rest.from = offset.pos
+        rest.to = offset.pos
+        rest.pull = 0.0
+        g.holds[1 - h] = rest
+        return .None
+    }
+    g.cues.play(mut w, .Release, h.to_u32(), it.pose.pos)
+    let linear = math.Vec3.ZERO
+    let angular = math.Vec3.ZERO
+    let n = std.num.min(hold.samples, SAMPLES)
+    // A hand lost from view was not throwing.
+    if n > 0 && hold.unseen == 0.0 {
+        for i in 0..n {
+            linear = linear.add(hold.linear[i])
+            angular = angular.add(hold.angular[i])
+        }
+        linear = linear.scale(1.0 / n.to_f32())
+        angular = angular.scale(1.0 / n.to_f32())
+    }
+    .Some(Thrown { entity: it.what.entity, linear_vel: linear, angular_vel: angular })
+}
+
+// ── Moving ─────────────────────────────────────────────────────────────────────────────────────
+
+priv fn Grabber.carry(mut g: Grabber, mut w: bxr.World, actors: [Actor; 2], dt: f32) {
+    for h in 0..2u64 {
+        let i = g.holds[h].item
+        if i == NONE { continue }
+        let both = g.holds[1 - h].item == i
+        if both && h == 1 { continue }
+        let k = i.to_u64()
+        let before = g.items[k].pose
+        if both { g.stretch(k) } else { g.items[k].pose = g.holds[h].pose() }
+        let it = g.items[k]
+        g.sample(h, before, it.pose, actors[h], !both, dt)
+        if both { g.sample(1, before, it.pose, actors[1], false, dt) }
+        if it.what.moves {
+            w.set_pos(it.what.entity, it.pose.pos)
+            w.set_rot(it.what.entity, it.pose.rot)
+            w.set_scale(it.what.entity, it.scale)
+        }
+    }
+}
+
+priv fn Hold.pose(h: Hold) -> bxr.input.Pose {
+    let k: f32 = if h.age >= h.pull { 1.0 } else { std.f32.smoothstep(0.0, h.pull, h.age) }
+    h.frame.compose(bxr.input.Pose { pos: h.from.lerp(h.to, k), rot: h.rot })
+}
+
+/// Moves an object with the line between two hands. The turn is taken one frame at a time: a
+/// single turn measured from the start would flip once the line had swung half way round.
+priv fn Grabber.stretch(mut g: Grabber, k: u64) {
+    let it = g.items[k]
+    let a = g.holds[0]
+    let b = g.holds[1]
+    let line = b.point.sub(a.point)
+    let axis = line.normalize_or_zero()
+    let arc = math.Quat.from_rotation_arc(b.point_was.sub(a.point_was), line)
+    let roll = (roll_about(a, arc, axis) + roll_about(b, arc, axis)) * 0.5
+    let turn = math.Quat.from_axis_angle(axis, roll).mul(arc)
+    it.pose.rot = turn.mul(it.pose.rot).normalize_or_identity()
+    it.grown = std.f32.clamp(g.pair_grown * line.length() / g.pair_span, it.what.min_scale, it.what.max_scale)
+    it.scale = it.base.scale(it.grown)
+    it.pose.pos = a.point.lerp(b.point, 0.5).add(it.pose.rot.mul_vec3(g.pair_local.scale(it.grown)))
+    g.items[k] = it
+}
+
+/// How far a hand rolled about the line between the hands, beyond following the line itself.
+priv fn roll_about(h: Hold, arc: math.Quat, axis: math.Vec3) -> f32 {
+    let q = h.frame.rot.mul(h.was.rot.conjugate()).mul(arc.conjugate())
+    let s = axis.dot(math.Vec3.new(q.x, q.y, q.z))
+    if q.w < 0.0 { 2.0 * std.f32.atan2(-s, -q.w) } else { 2.0 * std.f32.atan2(s, q.w) }
+}
+
+/// Records how fast the object moved. The headset's own velocity is steadier than differences
+/// between frames, so it is used when there is one and a single hand carries the object.
+priv fn Grabber.sample(
+    mut g: Grabber, h: u64, before: bxr.input.Pose, now: bxr.input.Pose, a: Actor, alone: bool, dt: f32,
+) {
+    let hold = g.holds[h]
+    if dt <= 0.0 || !a.active { return }
+    let linear = now.pos.sub(before.pos).scale(1.0 / dt)
+    let angular = rotation_between(before.rot, now.rot).scale(1.0 / dt)
+    let reported = alone && hold.age >= hold.pull && a.linear_vel != math.Vec3.ZERO
+    if reported {
+        angular = a.angular_vel
+        linear = a.linear_vel.add(angular.cross(now.pos.sub(a.grip.pos)))
+    } else if g.jump > 0 {
+        return
+    }
+    if linear.length_sq() > TOO_FAST * TOO_FAST { return }
+    let i = hold.samples % SAMPLES
+    hold.linear[i] = linear
+    hold.angular[i] = angular
+    hold.samples += 1
+    g.holds[h] = hold
+}
+
+priv fn Grabber.draw_beam(mut g: Grabber, mut w: bxr.World, h: u64, a: Actor, eye: math.Vec3) {
+    if g.beams.len() < 2 { return }
+    let t = g.hover_at[h]
+    if g.hover[h] == NONE || t == 0.0 { g.beams[h].hide(mut w); return }
+    let dir = a.aim.forward()
+    let to = a.aim.pos.add(dir.scale(t))
+    g.beams[h].show(mut w, eye, a.aim.pos.add(dir.scale(std.f32.min(0.04, t * 0.5))), to, dir.neg(), g.look.idle, false)
+}

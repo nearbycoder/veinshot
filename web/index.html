@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>Veinshot — A Blood XR puzzle shooter</title>
+  <meta name="theme-color" content="#09080a">
+  <meta name="description" content="Bank shots, break blood seals and hunt the six Keepers of Saint Vey. Play this free, open-source puzzle shooter in WebXR or on desktop and mobile.">
+  <meta property="og:title" content="Veinshot — A Blood XR puzzle shooter">
+  <meta property="og:description" content="36 chambers. Six Keepers. Play the full game in your browser.">
+  <meta property="og:type" content="website">
+  <meta property="og:image" content="https://nearbycoder.github.io/veinshot/assets/art/hunter.webp">
+  <meta property="og:url" content="https://nearbycoder.github.io/veinshot/">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="assets/icon.svg">
+  <link rel="apple-touch-icon" href="assets/icon-192.png">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="preload" href="assets/art/hunter.webp" as="image" media="(min-aspect-ratio: 21/20) and (min-width: 601px)" fetchpriority="high">
+  <link rel="preload" href="assets/art/sentinel.webp" as="image" media="(max-aspect-ratio: 21/20), (max-width: 600px)" fetchpriority="high">
+  <link rel="preload" href="assets/fonts/barlow-condensed.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/fonts/space-grotesk.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="base.css">
+  <link rel="stylesheet" href="site.css">
+  <script src="site.js" type="module"></script>
+</head>
+<body>
+  <a class="skip" href="#overview">Skip to game</a>
+  <header class="top" id="top">
+    <div class="wrap bar">
+      <a class="brand" href="#overview" aria-label="Veinshot home"><img src="assets/icon.svg" alt="">VEINSHOT</a>
+      <nav class="main-nav" id="navigation" aria-label="Main">
+        <a href="#overview" aria-current="location">Overview</a>
+        <a href="#arsenal">Arsenal</a>
+        <a href="#worlds">Worlds</a>
+        <a href="#modes">Modes</a>
+        <a href="#how-to-play">How to play</a>
+      </nav>
+      <div class="actions">
+        <a class="source" href="https://github.com/nearbycoder/veinshot" target="_blank" rel="noopener" aria-label="Veinshot source on GitHub">
+          <span data-icon="github"></span><span>GitHub</span><span data-icon="upRight"></span></a>
+        <a class="btn" href="play/?go=campaign"><span data-icon="play"></span>Play now</a>
+        <button id="menu-toggle" aria-controls="navigation" aria-label="Open navigation" aria-expanded="false" data-icon="menu"></button>
+      </div>
+    </div>
+  </header>
+  <main>
+    <section id="overview" class="hero" aria-labelledby="game-title">
+      <div class="artwork" aria-hidden="true">
+        <picture>
+          <source media="(max-aspect-ratio: 21/20), (max-width: 600px)" srcset="assets/art/sentinel.webp">
+          <img class="hunter" src="assets/art/hunter.webp" alt="" width="1881" height="836" fetchpriority="high">
+        </picture>
+        <div class="embers"></div>
+      </div>
+      <div class="wrap hero-inner">
+        <div class="pitch">
+          <p class="eyebrow">A Blood XR puzzle shooter</p>
+          <h1 id="game-title" class="wordmark"><img src="assets/wordmark.svg" width="1012" height="232" alt="Veinshot"></h1>
+          <p class="hook">Ricochet your shots through 36 gothic chambers and take down the six Keepers of Saint Vey.</p>
+          <div class="cta">
+            <a class="btn" href="play/?go=campaign"><span data-icon="play"></span>Play now</a>
+            <button class="outline" data-watch><span data-icon="watch"></span>Watch trailer</button>
+          </div>
+          <div class="perks"><span>Free to play</span><i></i><span>No installation</span><i></i><span>Open source</span></div>
+        </div>
+        <div class="hero-footer">
+          <div class="platforms" aria-label="Platforms">
+            <a href="#how-to-play" data-device="headset"><span data-icon="vr"></span>Meta Quest</a>
+            <a href="#how-to-play" data-device="headset"><span data-icon="android"></span>Android XR</a>
+            <a href="#how-to-play" data-device="keyboard"><span data-icon="monitor"></span>Desktop</a>
+            <a href="#how-to-play" data-device="touch"><span data-icon="phone"></span>Mobile</a>
+          </div>
+          <a class="explore" aria-label="Explore gameplay" href="#gameplay"><span data-icon="angle"></span></a>
+          <button class="sound micro" type="button" aria-pressed="false" id="atmosphere">
+            <span class="bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span><span>Sound off</span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <section id="gameplay" class="chapter wrap gameplay" aria-labelledby="gameplay-title">
+      <button class="film" data-watch aria-label="Watch the 37 second gameplay trailer">
+        <img src="assets/previews/room-5.webp" alt="The masked Collector, flanked by two orbiting blood seals in the Red Abbey" width="1280" height="720" loading="lazy">
+        <span class="play-glyph" data-icon="play"></span>
+        <span class="film-label micro"><span>Gameplay trailer</span><time datetime="PT37S">00:37</time></span>
+      </button>
+      <div class="brief">
+        <p class="eyebrow">The hunt</p>
+        <h2 class="display" id="gameplay-title">Make every<br>shot <em>count.</em></h2>
+        <p class="copy">The Keepers have bottled the city’s last drop of blood. You have a six-shooter and a very short list of people to thank.</p>
+        <ul class="highlights">
+          <li><span data-icon="bankshot"></span><p><strong>Find another angle.</strong> Bank a round off a mirror or drop a counterweight to crack a shield.</p></li>
+          <li><span data-icon="clock"></span><p><strong>Steal a second.</strong> Shoot incoming bolts or slow time to thread a shot between moving shutters.</p></li>
+          <li><span data-icon="drop"></span><p><strong>Spend the spoils.</strong> Hunt hidden chalices, upgrade your guns and choose a gift after each clear.</p></li>
+        </ul>
+      </div>
+    </section>
+
+    <section id="arsenal" class="chapter arsenal" aria-labelledby="arm-title">
+      <div class="wrap">
+        <div class="section-head">
+          <div>
+            <p class="eyebrow">Eight weapons</p>
+            <h2 class="display" id="arm-title">The arsenal</h2>
+          </div>
+          <div class="pager">
+            <span class="digits" id="gun-count"><b>01</b> / 08</span>
+            <button class="square" id="prev-gun" aria-label="Previous weapon" data-icon="prev"></button>
+            <button class="square" id="next-gun" aria-label="Next weapon" data-icon="next"></button>
+          </div>
+        </div>
+        <div class="bench">
+          <div class="turntable" id="turntable">
+            <img src="assets/previews/weapon-0.webp" id="gun-still" alt="Vesper in profile" loading="lazy" width="920" height="430">
+            <canvas id="model" aria-label="Rotate the weapon by dragging or using the arrow keys" tabindex="0"></canvas>
+            <p class="model-hint micro"><span data-icon="spin"></span><span id="rotate-label">Drag to rotate</span></p>
+            <button id="reset-view" title="Reset rotation" data-icon="rotate" aria-label="Reset rotation"></button>
+          </div>
+          <div class="spec" aria-live="polite" aria-atomic="true">
+            <p class="micro" id="weapon-type">Hand cannon</p>
+            <h3 id="weapon-name">Vesper</h3>
+            <p id="weapon-story" class="copy">Six rounds of distilled blood. Bank shots deal double damage and the last round hits harder.</p>
+            <dl class="statline">
+              <div><dt>Capacity</dt><dd id="capacity">6</dd></div>
+              <div><dt>Reload</dt><dd id="reload">0.86s</dd></div>
+              <div><dt>Unlock</dt><dd id="unlock">Starter</dd></div>
+            </dl>
+            <div class="traits" id="traits"></div>
+          </div>
+        </div>
+        <div id="gun-picker" class="gun-picker" role="group" aria-label="Select a weapon"></div>
+      </div>
+    </section>
+
+    <section id="worlds" class="chapter worlds wrap" aria-labelledby="world-title">
+      <div class="section-head">
+        <div><p class="eyebrow">Six districts</p><h2 class="display" id="world-title">Worlds of Saint Vey</h2></div>
+        <span class="micro rooms-note">36 handcrafted chambers</span>
+      </div>
+      <div class="atlas">
+        <div class="districts" role="group" aria-label="Select a district" id="districts"></div>
+        <div class="district-view" aria-live="polite">
+          <div class="window">
+            <img src="assets/previews/room-0.webp" alt="The offering" id="vista" width="1280" height="720" loading="lazy">
+            <button class="square" id="enlarge" data-icon="full" aria-label="Enlarge room preview"></button>
+            <span id="seal" class="micro"></span>
+          </div>
+          <p class="copy" id="world-story"></p>
+          <div class="room-description">
+            <div><h3 id="room-name"></h3><p id="challenge"></p></div>
+            <div class="pager">
+              <button class="square" aria-label="Previous room" id="prev-room" data-icon="prev"></button>
+              <button class="square" aria-label="Next room" id="next-room" data-icon="next"></button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="modes" class="chapter modes" aria-labelledby="mode-title">
+      <div class="wrap">
+        <p class="eyebrow">Game modes</p>
+        <h2 class="display" id="mode-title">Pick your fight</h2>
+        <div class="mode-list">
+          <a href="play/?go=campaign"><span data-icon="map"></span><h3>Campaign</h3>
+            <p>Fight through all 36 chambers. Take on a Keeper at the end of each district.</p><span data-icon="upRight"></span></a>
+          <a href="play/?go=arcade"><span data-icon="arcade"></span><h3>Arcade</h3>
+            <p>Race the clock through six shuffled rooms. Chain hits to push your score higher.</p><span data-icon="upRight"></span></a>
+          <a href="play/?go=survival"><span data-icon="survival"></span><h3>Survival</h3>
+            <p>Hold out against endless waves. Each round gets faster and brings more enemies.</p><span data-icon="upRight"></span></a>
+          <a href="play/?go=daily"><span data-icon="daily"></span><h3>Daily challenge</h3>
+            <p>Five rooms, one weapon. Everyone gets the same draw until midnight UTC.</p><span data-icon="upRight"></span></a>
+        </div>
+      </div>
+    </section>
+    <section id="how-to-play" class="chapter wrap guide" aria-labelledby="guide-title">
+      <div>
+        <p class="eyebrow">How to play</p>
+        <h2 class="display" id="guide-title">Take a seat.<br>Take <em>aim.</em></h2>
+        <p class="copy">Play the full game in your browser. Aim for the red eyes. The clock starts with your first shot or grab.</p>
+        <a class="btn" href="play/?go=campaign"><span data-icon="play"></span>Play now</a>
+        <a class="lobby-link" href="play/">Game menu <span data-icon="right"></span></a>
+      </div>
+      <div class="devices">
+        <div class="device-tabs" role="group" aria-label="Input guide">
+          <button data-device="headset" aria-pressed="true"><span data-icon="vr"></span>Headset</button>
+          <button data-device="keyboard" aria-pressed="false"><span data-icon="monitor"></span>Desktop</button>
+          <button data-device="touch" aria-pressed="false"><span data-icon="phone"></span>Mobile</button>
+        </div>
+        <div class="instructions" id="headset">
+          <p>Open this site in Meta Quest Browser on Quest 3 or 3S, or in Chrome on Android XR. Choose <strong>Play now</strong>, then <strong>Enter VR</strong> if the browser offers immersive WebXR.</p>
+          <dl>
+            <div><dt>Shoot and select</dt><dd>Trigger or pinch</dd></div>
+            <div><dt>Grab a weight</dt><dd>Hold grip or pinch</dd></div>
+            <div><dt>Reload</dt><dd>Grip, A or X on gun hand</dd></div>
+            <div><dt>Slow time</dt><dd>Off-hand trigger</dd></div>
+            <div><dt>Pause</dt><dd>B, Y or the desk</dd></div>
+          </dl>
+          <p>Start seated. Change hand, turn style, movement and comfort in Settings. Hand tracking depends on the browser and device.</p>
+        </div>
+        <div class="instructions" id="keyboard" hidden>
+          <p>Use a current browser with WebGL 2 and WebAssembly, such as Chrome, Firefox, Safari or Edge. Enable hardware acceleration for smoother play.</p>
+          <dl>
+            <div><dt>Shoot and grab</dt><dd>Click or drag</dd></div>
+            <div><dt>Reload</dt><dd>R</dd></div>
+            <div><dt>Change weapon</dt><dd>Wheel, Q / E or 1–8</dd></div>
+            <div><dt>Slow time</dt><dd>Right click or Space</dd></div>
+            <div><dt>Pause</dt><dd>Esc or P</dd></div>
+          </dl>
+          <p>Use F for fullscreen and M to mute. There’s no need to move to solve any chamber.</p>
+        </div>
+        <div class="instructions" id="touch" hidden>
+          <p>Try a recent version of Safari on iOS or Chrome on Android. You’ll need WebGL 2 and WebAssembly. Portrait and landscape both work.</p>
+          <dl>
+            <div><dt>Shoot</dt><dd>Tap or hold</dd></div>
+            <div><dt>Move a weight</dt><dd>Drag to its socket</dd></div>
+            <div><dt>Reload</dt><dd>Tap ammo</dd></div>
+            <div><dt>Change weapon</dt><dd>Tap the gun name</dd></div>
+            <div><dt>Slow time</dt><dd>Tap Focus</dd></div>
+          </dl>
+          <p>Pause to adjust aim assist, performance, muzzle flash and target colors. Progress saves on this device.</p>
+        </div>
+        <p id="compatibility" class="compatibility" role="status"></p>
+      </div>
+    </section>
+  </main>
+  <footer class="foot">
+    <div class="wrap">
+      <a class="brand" href="#overview"><img src="assets/icon.svg" alt="">VEINSHOT</a>
+      <p>Built in <a href="https://blood-lang.org/">Blood</a> with <a href="https://github.com/nearbycoder/blood-xr">Blood XR</a>.</p>
+      <div>
+        <a href="https://github.com/nearbycoder/veinshot" class="source"><span data-icon="github"></span>Source on GitHub<span data-icon="upRight"></span></a>
+        <a href="https://github.com/nearbycoder/veinshot/blob/main/docs/native.md">Native builds</a>
+        <a href="https://github.com/nearbycoder/veinshot/blob/main/LICENSE">MIT license</a>
+      </div>
+    </div>
+  </footer>
+  <dialog id="theater" aria-label="Veinshot gameplay trailer">
+    <form method="dialog"><button class="square" data-icon="close" aria-label="Close trailer" autofocus></button></form>
+    <video controls playsinline preload="none" width="1536" height="864" poster="assets/previews/room-5.webp">
+      <track kind="captions" srclang="en" label="English" src="assets/trailer.en.vtt">
+    </video>
+    <div class="video-bar">
+      <span class="micro">Gameplay trailer</span>
+      <a href="assets/trailer.mp4" download>Download MP4 <span data-icon="download"></span></a>
+    </div>
+  </dialog>
+  <dialog id="lightbox" aria-label="Chamber preview">
+    <form method="dialog"><button class="square" data-icon="close" aria-label="Close preview" autofocus></button></form>
+    <img alt="" width="1280" height="720">
+    <div class="video-bar">
+      <span id="caption"></span>
+      <div class="pager">
+        <button class="square" aria-label="Previous chamber" id="light-prev" data-icon="prev"></button>
+        <button class="square" aria-label="Next chamber" id="light-next" data-icon="next"></button>
+      </div>
+    </div>
+  </dialog>
+</body>
+</html>

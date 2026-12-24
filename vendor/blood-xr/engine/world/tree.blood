@@ -1,0 +1,185 @@
+/// Parents and children. A child keeps its own transform here, relative to its parent; the world's
+/// arrays hold where that puts it, worked out once a frame. Entities without a parent never come
+/// here.
+///
+/// Scales multiply axis by axis, as an instance has no room for a shear: a parent stretched
+/// along one axis stretches a turned child along the child's own axes.
+namespace bxr
+
+@derive(Copy)
+struct Link {
+    slot: u32
+    parent: u32
+    pos: math.Vec3
+    rot: math.Quat
+    scale: math.Vec3
+    /// The frame this link was last worked out.
+    tick: u32
+}
+
+/// Family ties of a slot, as slots. Exists only once something has a parent.
+@derive(Copy)
+struct Node { link: u32 = 0xffff_ffff, first: u32 = 0xffff_ffff, next: u32 = 0xffff_ffff, prev: u32 = 0xffff_ffff }
+
+@derive(Copy)
+struct Place { pos: math.Vec3, rot: math.Quat, scale: math.Vec3 }
+
+/// Rotates by a unit quaternion, exactly as the vertex shader does.
+@inline(always)
+fn turn(q: math.Quat, v: math.Vec3) -> math.Vec3 {
+    let a = math.Vec3.new(q.x, q.y, q.z)
+    let t = a.cross(v).scale(2.0)
+    v.add(t.scale(q.w)).add(a.cross(t))
+}
+
+@inline(always)
+priv fn within(p: Place, l: Place) -> Place {
+    Place { pos: p.pos.add(turn(p.rot, p.scale.mul(l.pos))), rot: p.rot.mul(l.rot), scale: p.scale.mul(l.scale) }
+}
+
+/// The transform that `within(p, ...)` turns into `at`.
+priv fn relative(p: Place, at: Place) -> Place {
+    let back = p.rot.conjugate()
+    Place {
+        pos: over(turn(back, at.pos.sub(p.pos)), p.scale)
+        rot: back.mul(at.rot)
+        scale: over(at.scale, p.scale)
+    }
+}
+
+/// Division that leaves an axis alone when the parent flattens it to nothing.
+priv fn over(a: math.Vec3, b: math.Vec3) -> math.Vec3 {
+    math.Vec3.new(
+        if b.x == 0.0 { a.x } else { a.x / b.x },
+        if b.y == 0.0 { a.y } else { a.y / b.y },
+        if b.z == 0.0 { a.z } else { a.z / b.z },
+    )
+}
+
+fn link(w: World, i: u64) -> u64 { w.nodes[i].link.to_u64() }
+
+/// Where a slot is in the world right now, even if its parents moved since the last frame.
+fn place_of(w: World, i: u64) -> Place {
+    if !child(w, i) { return Place { pos: w.pos[i], rot: w.rot[i], scale: w.scale[i] } }
+    let l = w.links[link(w, i)]
+    within(place_of(w, l.parent.to_u64()), Place { pos: l.pos, rot: l.rot, scale: l.scale })
+}
+
+pub fn World.world_pos(w: World, e: Entity) -> math.Vec3 { place_of(w, slot(w, e)).pos }
+pub fn World.world_rot(w: World, e: Entity) -> math.Quat { place_of(w, slot(w, e)).rot }
+pub fn World.world_scale(w: World, e: Entity) -> math.Vec3 { place_of(w, slot(w, e)).scale }
+
+pub fn World.parent_of(w: World, e: Entity) -> Option<Entity> {
+    let i = slot(w, e)
+    if !child(w, i) { return .None }
+    w.entity_at(w.links[link(w, i)].parent.to_u64())
+}
+
+/// Gives an entity a parent, or takes it away. Its `pos`, `rot` and `scale` keep their values and
+/// are relative to the new parent from now on, so it usually jumps; see [`World.attach`].
+/// Despawning or hiding a parent does the same to its children. An entity can't be parented to
+/// itself or to its own descendant: that is logged and ignored.
+pub fn World.set_parent(mut w: World, e: Entity, parent: Option<Entity>) {
+    let i = slot(w, e)
+    let at = Place { pos: w.pos(e), rot: w.rot(e), scale: w.scale(e) }
+    adopt(mut w, i, parent, at)
+}
+
+/// Like [`World.set_parent`], but the entity stays where it is in the world: a cup taken by a hand.
+pub fn World.attach(mut w: World, e: Entity, parent: Option<Entity>) {
+    let i = slot(w, e)
+    let at = place_of(w, i)
+    if parent is .Some(p) { at = relative(place_of(w, slot(w, p)), at) }
+    adopt(mut w, i, parent, at)
+}
+
+fn adopt(mut w: World, i: u64, parent: Option<Entity>, at: Place) {
+    let .Some(p) = parent else {
+        unlink(mut w, i)
+        w.pos[i] = at.pos
+        w.rot[i] = at.rot
+        w.scale[i] = at.scale
+        flag(mut w, i, SHADED, false)
+        refresh(mut w, i)
+        return
+    }
+    let up = slot(w, p)
+    if descends(w, up, i) {
+        w.log("bxr: an entity can't be its own ancestor")
+        return
+    }
+    unlink(mut w, i)
+    while w.nodes.len() < w.pos.len() { w.nodes.push(Node {}) }
+    let first = w.nodes[up].first
+    w.nodes[i].link = w.links.len().to_u32()
+    w.nodes[i].next = first
+    w.nodes[up].first = i.to_u32()
+    if first != NONE { w.nodes[first.to_u64()].prev = i.to_u32() }
+    w.links.push(Link { slot: i.to_u32(), parent: up.to_u32(), pos: at.pos, rot: at.rot, scale: at.scale, tick: w.tick })
+    flag(mut w, i, CHILD, true)
+}
+
+/// True if slot `i` is `top` or below it.
+priv fn descends(w: World, i: u64, top: u64) -> bool {
+    let at = i
+    while at != top {
+        if !child(w, at) { return false }
+        at = w.links[link(w, at)].parent.to_u64()
+    }
+    true
+}
+
+priv fn unlink(mut w: World, i: u64) {
+    if !child(w, i) { return }
+    let node = w.nodes[i]
+    let k = node.link.to_u64()
+    let up = w.links[k].parent.to_u64()
+    if node.prev == NONE { w.nodes[up].first = node.next } else { w.nodes[node.prev.to_u64()].next = node.next }
+    if node.next != NONE { w.nodes[node.next.to_u64()].prev = node.prev }
+    w.nodes[i].link = NONE
+    w.nodes[i].next = NONE
+    w.nodes[i].prev = NONE
+    let last = w.links.pop() ?? w.links[k]
+    if k < w.links.len() {
+        w.links[k] = last
+        w.nodes[last.slot.to_u64()].link = k.to_u32()
+    }
+    flag(mut w, i, CHILD, false)
+}
+
+/// Cuts a slot's own tie and empties its children.
+fn detach_all(mut w: World, i: u64) {
+    unlink(mut w, i)
+    if i >= w.nodes.len() { return }
+    while w.nodes[i].first != NONE { vacate(mut w, w.nodes[i].first.to_u64()) }
+}
+
+/// Brings the world arrays up to date before a frame is drawn.
+fn settle(mut w: World) {
+    if w.rescaled.count != 0 {
+        let from = w.rescaled.first.to_u64()
+        for i in from..from + w.rescaled.count.to_u64() {
+            if w.reach[i] != UNSEEN { w.reach[i] = stretch(w.groups[w.group[i].to_u64()].radius, w.scale[i]) }
+        }
+        w.rescaled = Run { first: 0, count: 0 }
+    }
+    if w.links.len() == 0 { return }
+    w.tick = if w.tick == std.u32.MAX { 0 } else { w.tick + 1 }
+    for k in 0..w.links.len() { settle_link(mut w, k) }
+}
+
+priv fn settle_link(mut w: World, k: u64) {
+    let l = w.links[k]
+    if l.tick == w.tick { return }
+    w.links[k].tick = w.tick
+    let up = l.parent.to_u64()
+    if (w.state[up] & CHILD) != 0 { settle_link(mut w, link(w, up)) }
+    let p = Place { pos: w.pos[up], rot: w.rot[up], scale: w.scale[up] }
+    let at = within(p, Place { pos: l.pos, rot: l.rot, scale: l.scale })
+    let i = l.slot.to_u64()
+    w.pos[i] = at.pos
+    w.rot[i] = at.rot
+    w.scale[i] = at.scale
+    flag(mut w, i, SHADED, (w.state[up] & (SHOWN | SHADED)) != SHOWN)
+    refresh(mut w, i)
+}

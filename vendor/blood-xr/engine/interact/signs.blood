@@ -1,0 +1,88 @@
+/// Two signs a bare hand can make for getting about: an L, with the index finger and thumb out, and a
+/// thumb held up from a fist. Both need the thumb well clear of the hand, which nothing else here asks
+/// for: not a grab, a pinch, a poke or an ordinary pointing finger.
+namespace bxr.interact
+
+@derive(Copy, Eq)
+pub enum Sign { None, Ell, Thumb }
+
+/// Angle between the thumb and the hand, in radians. Held out it measures about 1.2, and beside a
+/// pointing finger 0.75. The second is how close it may come before the sign is over.
+const THUMB_OUT: f32 = 0.98
+const THUMB_IN: f32 = 0.82
+/// Thumb tip to index knuckle, in hand sizes.
+const CLEAR_OUT: f32 = 0.82
+const CLEAR_IN: f32 = 0.68
+/// How curled the index finger is, straight and folded.
+const INDEX_STRAIGHT: f32 = 0.28
+const INDEX_BENT: f32 = 0.5
+/// How curled the other three are on average.
+const FOLD_IN: f32 = 0.6
+const FOLD_OUT: f32 = 0.46
+
+/// What one hand is showing.
+@derive(Copy)
+pub struct Shown {
+    pub sign: Sign = Sign.None
+    /// Seconds it has lasted, or since the last one ended.
+    pub time: f32 = 0.0
+    /// How curled the middle, ring and little fingers are.
+    pub fold: f32 = 0.0
+    /// The thumb is against the hand, or the index finger has folded.
+    pub shut: bool = false
+    /// The index finger is on its way to folding, so where it points means nothing.
+    pub bending: bool = false
+    /// Along the index finger and the thumb, unit length, and out of the palm.
+    pub finger: math.Vec3 = math.Vec3.NEG_Z
+    pub thumb: math.Vec3 = math.Vec3.Y
+    pub palm: math.Vec3 = math.Vec3.X
+    pub knuckle: math.Vec3 = math.Vec3.ZERO
+}
+
+/// Reads hand `h`. A hand out of sight keeps showing what it did.
+pub fn Shown.step(mut s: Shown, t: bxr.input.Tracker, f: bxr.input.Frame, h: u64, dt: f32) {
+    let state = t.hands[h]
+    if state.live && !state.tracked { return }
+    if !state.live || state.source != .Hand || !f.has_joints(h) || state.shape.size <= 0.0 {
+        s = Shown { time: s.time + dt }
+        return
+    }
+    let shape = state.shape
+    let root = f.joint_pos(h, bxr.input.JOINT_THUMB_KNUCKLE)
+    let tip = f.joint_pos(h, bxr.input.JOINT_THUMB_TIP)
+    s.knuckle = f.joint_pos(h, bxr.input.JOINT_INDEX_KNUCKLE)
+    let wrist = f.joint_pos(h, bxr.input.JOINT_WRIST)
+    let along = f.joint_pos(h, bxr.input.JOINT_MIDDLE_KNUCKLE).sub(wrist).normalize_or_zero()
+    s.thumb = tip.sub(root).normalize_or_zero()
+    s.finger = f.joint_pos(h, bxr.input.JOINT_INDEX_TIP).sub(s.knuckle).normalize_or_zero()
+    s.palm = shape.palm_normal
+    s.fold = (shape.curl[bxr.input.MIDDLE] + shape.curl[bxr.input.RING] + shape.curl[bxr.input.LITTLE]) / 3.0
+    let angle = std.f32.acos(std.f32.clamp(s.thumb.dot(along), -1.0, 1.0))
+    let clear = tip.distance(s.knuckle) / shape.size
+    let index = shape.curl[bxr.input.INDEX]
+    let on = s.sign != .None
+    let out = if on { angle > THUMB_IN && clear > CLEAR_IN } else { angle > THUMB_OUT && clear > CLEAR_OUT }
+    let folded = s.fold > (if on { FOLD_OUT } else { FOLD_IN })
+    let middling = (INDEX_STRAIGHT + INDEX_BENT) * 0.5
+    let straight = index < (if s.sign == .Ell { INDEX_BENT } else { INDEX_STRAIGHT })
+    let bent = index > (if s.sign == .Thumb { middling } else { INDEX_BENT })
+    s.shut = !out || !straight
+    s.bending = index > INDEX_STRAIGHT + 0.08
+    let now: Sign = if !out || !folded { .None } else if straight { .Ell } else if bent { .Thumb } else { .None }
+    if now == s.sign { s.time += dt } else { s.sign = now; s.time = 0.0 }
+}
+
+/// How far the thumb leans to the person's right, in radians: 0 is straight up. Nothing when it points
+/// at them or away.
+pub fn Shown.lean(s: Shown, look: f32) -> Option<f32> {
+    let fwd = ahead(look)
+    if s.thumb.dot(fwd).abs() > 0.75 { return .None }
+    .Some(std.f32.atan2(s.thumb.dot(math.Vec3.new(-fwd.z, 0.0, fwd.x)), s.thumb.y))
+}
+
+/// How far the hand is rolled about its finger, clockwise as its owner sees it.
+pub fn Shown.roll(s: Shown) -> f32 {
+    let up = math.Vec3.Y.sub(s.finger.scale(s.finger.y)).normalize_or_zero()
+    let side = s.finger.cross(up)
+    std.f32.atan2(s.palm.dot(side), s.palm.dot(up))
+}

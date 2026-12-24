@@ -1,0 +1,179 @@
+namespace bxr.ui
+
+fn lines_of(s: str, wrap: f32) -> Vec<u32> {
+    // The number of glyphs on each line, told apart by height.
+    let glyphs: Vec<Glyph> = []
+    let bytes: [u8] = s
+    let block = layout(bytes, TextStyle { size: 1.0, wrap, line_height: 10.0 }, mut glyphs)
+    let out: Vec<u32> = Vec.filled(block.lines.to_u64(), 0)
+    for g in glyphs {
+        let line = ((5.0 - g.y) / 10.0).to_u64()
+        out[line] = out[line] + 1
+    }
+    out
+}
+
+fn advance(code: u32) -> f32 { bxr.ui.font.ADVANCE[cell_of(code).to_u64()] }
+
+fn close(a: f32, b: f32) -> bool { (a - b).abs() < 0.0002 }
+
+test "the generated tables agree with each other" {
+    for i in 1..bxr.ui.font.CODES.len() { assert bxr.ui.font.CODES[i - 1] < bxr.ui.font.CODES[i] }
+    for i in 1..bxr.ui.font.KERN_PAIRS.len() { assert bxr.ui.font.KERN_PAIRS[i - 1] < bxr.ui.font.KERN_PAIRS[i] }
+    assert 94 + bxr.ui.font.CODES.len() <= bxr.ui.font.FALLBACK.to_u64()
+}
+
+test "width is the sum of advances, plus kerning where the typeface asks for it" {
+    let plain = advance(72) + advance(105) + bxr.ui.font.SPACE + advance(51)
+    assert close(measure("Hi 3", 1.0), plain)
+    assert close(measure("Hi 3", 0.02), plain * 0.02)
+    // F and a tuck together.
+    assert measure("Fa", 1.0) < advance(70) + advance(97) - 0.01
+    // A score must not shuffle sideways as it counts.
+    assert close(measure("1111", 1.0), measure("8047", 1.0))
+}
+
+test "wrapping never splits a word that fits" {
+    let s = "the valve turns clockwise"
+    let longest = measure("clockwise", 1.0)
+    for i in 0..60u64 {
+        let wrap = longest + i.to_f32() * 0.25
+        let glyphs: Vec<Glyph> = []
+        let bytes: [u8] = s
+        let block = layout(bytes, TextStyle { size: 1.0, wrap, line_height: 10.0 }, mut glyphs)
+        assert block.width <= wrap + 0.002
+        // Glyph runs of each word share a line.
+        let at: u64 = 0
+        for n in [3u64, 5, 5, 9] {
+            let line = std.f32.round(glyphs[at].y / 10.0)
+            for k in at..at + n { assert std.f32.round(glyphs[k].y / 10.0) == line }
+            at += n
+        }
+        assert at == glyphs.len()
+    }
+}
+
+test "a word longer than the line breaks, and a dash is a place to break" {
+    let wide = lines_of("mmmmmm", measure("mmm", 1.0))
+    assert wide.len() == 2 && wide[0] == 3 && wide[1] == 3
+    let dash = lines_of("well-known", measure("well-kn", 1.0))
+    assert dash.len() == 2 && dash[0] == 5
+    let minus = lines_of("go -25", measure("go -2", 1.0))
+    assert minus.len() == 2 && minus[0] == 2
+}
+
+test "text measured and then wrapped at that width stays on one line" {
+    for s in ["Start round 3", "Fa To AV", "a-b c"] {
+        for size in [0.006f32, 0.0085, 0.02, 1.0] {
+            let glyphs: Vec<Glyph> = []
+            let bytes: [u8] = s
+            assert layout(bytes, TextStyle { size, wrap: measure(s, size) }, mut glyphs).lines == 1
+        }
+    }
+}
+
+test "alignment and anchors place the block around its origin" {
+    let bytes: [u8] = "Hi"
+    let g: Vec<Glyph> = []
+    let wide = measure("Hi", 1.0)
+    let left = layout(bytes, TextStyle { size: 1.0 }, mut g)
+    let x = g[0].x
+    let y = g[0].y
+    let _ = layout(bytes, TextStyle { size: 1.0, align: .Right }, mut g)
+    assert close(g[0].x, x - wide)
+    let _ = layout(bytes, TextStyle { size: 1.0, align: .Center, anchor: .Middle }, mut g)
+    assert close(g[0].x, x - wide * 0.5) && close(g[0].y, y - 0.5)
+    assert close(left.height, 1.0)
+}
+
+test "UTF-8 decodes, and unknown or damaged text shows the fallback" {
+    let g: Vec<Glyph> = []
+    let good: [u8] = "é→漢"
+    let _ = layout(good, TextStyle {}, mut g)
+    assert g.len() == 3
+    assert g[0].cell == cell_of(0xe9) && g[1].cell == cell_of(0x2192) && g[2].cell == bxr.ui.font.FALLBACK
+    assert cell_of(0xe9) != bxr.ui.font.FALLBACK && cell_of(0x2192) != bxr.ui.font.FALLBACK
+    // A sequence cut short, then a stray continuation byte, then a letter.
+    let bad: [u8] = [0xe2, 0x86, 0x41, 0x80, 0x42]
+    let _ = layout(bad, TextStyle {}, mut g)
+    assert g[g.len() - 1].cell == cell_of(66)
+    let cut: [u8] = [0x41, 0xf0, 0x9f]
+    let _ = layout(cut, TextStyle {}, mut g)
+    assert g.len() == 3
+}
+
+fn here() -> bxr.input.Pose { bxr.input.Pose { pos: math.Vec3.new(0.0, 1.5, -1.0), rot: math.Quat.IDENTITY } }
+
+test "changing text of the same length or shorter allocates nothing" {
+    let w = bxr.World.new()
+    let kit = Kit.new(mut w, Theme {})
+    let t = Text.new(mut w, kit, "Score 1000", here(), TextStyle {})
+    let shorter = "Best 12"
+    let same = "Score 2024"
+    let entities = w.count()
+    let before = std.perf.heap_allocs()
+    t.set(mut w, same)
+    t.set(mut w, shorter)
+    for n in 0..200i64 { t.set_int(mut w, "Score ", 1000 + n) }
+    t.face(mut w, math.Vec3.ZERO)
+    assert std.perf.heap_allocs() == before
+    assert w.count() == entities
+}
+
+test "set_int writes what a string would" {
+    let w = bxr.World.new()
+    let kit = Kit.new(mut w, Theme {})
+    let t = Text.new(mut w, kit, "", here(), TextStyle {})
+    for n in [0i64, 7, -40, 1204, std.i64.MIN, std.i64.MAX] {
+        t.set_int(mut w, "x", n)
+        assert close(t.block.width / 0.02, measure("x$n", 1.0))
+        assert t.bytes.len() == "x$n".len()
+    }
+}
+
+test "leftover glyphs hide and come back with the text" {
+    let w = bxr.World.new()
+    let kit = Kit.new(mut w, Theme {})
+    let t = Text.new(mut w, kit, "abcdef", here(), TextStyle {})
+    t.set(mut w, "ab")
+    assert drawn(mut w) == 2
+    t.show(mut w, false)
+    t.set(mut w, "abcd")
+    assert drawn(mut w) == 0
+    t.show(mut w, true)
+    assert drawn(mut w) == 4
+}
+
+/// How many instances reach the host, looking down -Z from head height.
+fn drawn(mut w: bxr.World) -> u32 { frame(mut w).0 }
+
+/// Instances and draws of one frame.
+fn frame(mut w: bxr.World) -> (u32, u32) {
+    let input: Vec<f32> = Vec.filled(bxr.abi.IN_WORDS, 0.0)
+    let f = bxr.input.Frame.decode(input)
+    f.view_count = 1
+    f.views[0] = bxr.input.View {
+        view: math.Mat4.from_translation(math.Vec3.new(0.0, -1.5, 0.0))
+        proj: math.Mat4.perspective_rh_no(1.5, 1.0, 0.05, 100.0)
+    }
+    let out: Vec<u32> = Vec.filled(bxr.abi.OUT_WORDS, 0)
+    let inst: Vec<f32> = Vec.filled(bxr.abi.INSTANCE_STRIDE * 2048, 0.0)
+    let draws: Vec<u32> = Vec.filled(bxr.abi.DRAW_STRIDE * 64, 0)
+    let events: Vec<u32> = Vec.filled(bxr.abi.EVENT_STRIDE * 16, 0)
+    let env: Vec<f32> = Vec.filled(bxr.abi.ENV_WORDS, 0.0)
+    w.finish(f, mut out, mut inst, mut draws, mut events, mut env)
+    (out[bxr.abi.OUT_INSTANCES], out[bxr.abi.OUT_DRAWS])
+}
+
+test "facing points +Z at the eye and keeps text level" {
+    let at = math.Vec3.new(1.0, 1.0, -2.0)
+    let eye = math.Vec3.new(-0.5, 1.7, 0.4)
+    let q = facing(at, eye)
+    assert q.mul_vec3(math.Vec3.Z).distance(eye.sub(at).normalize_or_zero()) < 0.001
+    assert q.mul_vec3(math.Vec3.X).y.abs() < 0.001
+}
+
+test "size_for_angle spans the angle it is asked for" {
+    let size = size_for_angle(2.0, COMFORT_DEGREES)
+    assert (2.0 * std.f32.atan(size * 0.5 / 2.0) * 180.0 / std.f32.PI - COMFORT_DEGREES).abs() < 0.001
+}

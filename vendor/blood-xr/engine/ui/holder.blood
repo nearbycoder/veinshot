@@ -1,0 +1,646 @@
+/// What any floating panel can stand on, so that people can move it wherever they like and leave it
+/// there: a bar under the panel to take hold of, a button that pins it to its place in the world, and a
+/// corner that changes its size.
+///
+/// ```blood
+/// // Once. The width is the panel's own, and `rise` about half its height.
+/// let holder = bxr.ui.Holder.new(mut w, kit, bxr.ui.HolderStyle { width: 0.28, rise: 0.10 })
+/// holder.bring(f.head)
+///
+/// // Each frame, with a `bxr.input.Tracker`. A hand that is pressing something isn't free to move it.
+/// if holder.step(mut w, f, tracker, [true; 2]) is .Some(news) { if news == .Close { ... } }
+/// for i in 0..2u64 {
+///     if holder.caught(i) { continue }        // this hand is on the bar, so nothing else gets it
+///     let e = panel.pointer_from(i, ...)
+/// }
+/// holder.stand(mut panel)
+/// panel.update(mut w, f.dt, f.blend)
+/// ```
+///
+/// | To | With a controller | With a hand |
+/// |---|---|---|
+/// | move it | point at the bar and hold the trigger, or squeeze near it or while pointing anywhere on it | pinch the bar, from near or along the ray |
+/// | bring it nearer or send it away | pull or push the hand, or the stick | pull or push the hand |
+/// | turn it away from you | the stick sideways, or a squeezed wrist | a pinched wrist |
+/// | change its size | both hands apart or together, or the corner | the same |
+///
+/// Until it is pinned it follows: it stays where it is until the person has turned or walked away from
+/// it, and then comes along. Letting go after a move pins it. A pinned one stays in the world however the
+/// person walks, turns or teleports.
+///
+/// It says nothing about what the panel is for, and several panels can take turns on one holder: they
+/// all stand on the bar, so changing from a low one to a tall one doesn't move the bar.
+namespace bxr.ui
+
+/// What the frame given to [`Holder.step`] is measured in.
+@derive(Copy, Eq)
+pub enum Space {
+    /// The world, as an experience sees it after `Rig.apply`.
+    World
+    /// The room the person stands in, for a host's own panel that knows the experience's rig only from
+    /// outside. Tell it of the rig with [`Holder.ride`].
+    Room
+}
+
+@derive(Copy)
+pub struct HolderStyle {
+    pub width: f32 = 0.28
+    /// From the bar's top edge, less the gap, up to the point that `pose` speaks of and the panel turns
+    /// around. About half the panel's height.
+    pub rise: f32 = 0.12
+    /// Height of the bar's buttons. The corner grows with them. `width` leaves room for the bar itself.
+    pub control: f32 = 0.042
+    /// Buttons for putting the panel away, which the holder only reports.
+    pub fold: bool = false
+    pub close: bool = false
+    pub space: Space = .World
+    /// Where it stands until it is pinned.
+    pub follow: Follow = Follow { distance: 0.7, drop: 0.12, slack: 0.85, loose: 0.45, rate: 3.0, patience: 0.6 }
+}
+
+@derive(Copy, Eq)
+pub enum News {
+    /// A hand took hold of it.
+    Taken
+    /// It was let go and pinned, or pinned with the button.
+    Pinned
+    /// It follows again.
+    Loosed
+    Fold
+    Close
+}
+
+/// Everything worth remembering about where a panel is, for the next visit.
+@derive(Copy)
+pub struct Place {
+    pub pinned: bool = false
+    /// In the world. Only for a pinned one.
+    pub pose: bxr.input.Pose = bxr.input.Pose.IDENTITY
+    pub size: f32 = 1.0
+    /// Where it stands while it follows.
+    pub aside: f32 = 0.0
+    pub distance: f32 = 0.7
+    pub drop: f32 = 0.12
+}
+
+/// Between the panel and the bar.
+const GAP: f32 = 0.009
+const BAR_PAD: f32 = 0.006
+/// The height of buttons that everything here is laid out for. Larger ones make all of it larger.
+const CONTROL: f32 = 0.042
+/// How far out from the lower right the corner's middle is, half the side of what can be hit there, and
+/// the length and thickness of its two strokes.
+const CORNER_OUT: f32 = 0.012
+const CORNER_HALF: f32 = 0.026
+const CORNER_ARM: f32 = 0.034
+const CORNER_THICK: f32 = 0.0055
+/// How near fingers or a grip have to be to take hold, in metres.
+const PINCH_NEAR: f32 = 0.035
+const GRIP_NEAR: f32 = 0.08
+/// A hand on the bar keeps it a little past the edge, or it would flicker.
+const EDGE: f32 = 0.012
+
+@derive(Copy, Eq)
+enum Over { Nothing, Bar, Corner }
+
+/// One hand, as the holder sees it.
+@derive(Copy)
+struct Hand {
+    caught: bool = false
+    /// Holding something that isn't this. It can cross the bar freely.
+    busy: bool = false
+    near: bool = false
+    /// Where it touches or points.
+    at: math.Vec3 = math.Vec3.ZERO
+    /// The trigger or pinch began here.
+    trigger: bool = false
+    /// It holds on by squeezing and not by the trigger or a pinch.
+    squeezing: bool = false
+}
+
+pub struct Holder {
+    /// Change it to have the panel follow somewhere else.
+    pub follow: Follow
+    priv style: HolderStyle
+    priv bar: Panel
+    priv pin: Id
+    priv grip: Id
+    priv fold: Option<Id>
+    priv close: Option<Id>
+    priv corner: [Slab; 2]
+    priv kit: Kit
+    priv drag: Drag
+    priv pinned: bool
+    /// Where it is pinned, in the world.
+    priv home: bxr.input.Pose
+    priv rig: bxr.input.Rig
+    priv chase: Chase
+    priv hands: [Hand; 2]
+    /// What each hand did last, but for one that may be letting go.
+    priv last: [Pull; 2]
+    priv last_aim: [math.Vec3; 2]
+    /// The panel on it, at size 1.
+    priv wide: f32
+    priv tall: f32
+    priv shown: bool
+    priv glow: f32
+    priv drawn: Option<Look>
+}
+
+/// What the corner looked like when it was last drawn.
+@derive(Copy)
+priv struct Look { pose: bxr.input.Pose, size: f32, glow: f32, blend: u32 }
+
+pub fn Holder.new(mut w: bxr.World, kit: Kit, style: HolderStyle) -> Holder {
+    let k = kit
+    k.theme.radius = style.control * 0.5 + BAR_PAD
+    k.theme.gloss = 0
+    k.additive.radius = k.theme.radius
+    let bar = Panel.new(k, PanelStyle { width: style.width, padding: BAR_PAD, gap: 0.0 })
+    let _ = bar.row(Flow { gap: 0.006 })
+    let pin = bar.button("Pin")
+    let grain = style.control / CONTROL
+    bar.size(pin, .Fixed(0.076 * grain), .Fixed(style.control))
+    let grip = bar.handle()
+    bar.size(grip, .Grow, .Fixed(style.control))
+    let fold: Option<Id> = .None
+    let close: Option<Id> = .None
+    if style.fold {
+        let id = bar.button("Fold")
+        bar.size(id, .Fixed(0.066 * grain), .Fixed(style.control))
+        fold = .Some(id)
+    }
+    if style.close {
+        let id = bar.button("✗")
+        bar.size(id, .Fixed(std.f32.max(style.control, 0.044)), .Fixed(style.control))
+        close = .Some(id)
+    }
+    bar.end()
+    bar.build(mut w, bxr.input.Pose.IDENTITY)
+    let stroke = SlabStyle { role: .Grip, material: k.ink, radius: CORNER_THICK * grain, depth: CORNER_THICK * 0.6 * grain }
+    let arm = CORNER_ARM * grain
+    let thick = CORNER_THICK * grain
+    let side = (arm - thick) * 0.5
+    let corner = [
+        Slab.new(mut w, k, 0, math.Vec3.new(-side, 0.0, 0.0), arm, thick, stroke),
+        Slab.new(mut w, k, 0, math.Vec3.new(-side, 0.0, 0.0), arm, thick, stroke),
+    ]
+    let h = Holder {
+        follow: style.follow, style, bar, pin, grip, fold, close, corner, kit: k, drag: Drag.new(), pinned: false
+        home: bxr.input.Pose.IDENTITY, rig: bxr.input.Rig {}, chase: Chase {}, hands: [Hand {}; 2], last: [Pull {}; 2], last_aim: [math.Vec3.ZERO; 2], wide: style.width
+        tall: style.rise * 2.0, shown: true, glow: 0.0, drawn: .None
+    }
+    h.show(mut w, false)
+    h
+}
+
+// ── Asking ─────────────────────────────────────────────────────────────────────────────────────
+
+/// The point the panel turns around, in the frame's space.
+pub fn Holder.pose(h: Holder) -> bxr.input.Pose { h.drag.pose }
+/// Against the size the panel was laid out at.
+pub fn Holder.size(h: Holder) -> f32 { h.drag.size }
+pub fn Holder.pinned(h: Holder) -> bool { h.pinned }
+pub fn Holder.dragging(h: Holder) -> bool { h.drag.on() }
+/// Whether hand `i` is on the bar or the corner, or is moving the panel. Hide it from everything else.
+pub fn Holder.caught(h: Holder, i: u64) -> bool { h.hands[i].caught }
+/// Where hand `i` touches or points at it, and whether it touches, for drawing a dot or a ray.
+pub fn Holder.at(h: Holder, i: u64) -> math.Vec3 { h.hands[i].at }
+pub fn Holder.near(h: Holder, i: u64) -> bool { h.hands[i].near }
+/// Whether a ray meets the bar or the corner.
+pub fn Holder.covers(h: Holder, ray: bxr.input.Pose) -> bool {
+    h.shown && (h.bar.hit(ray.pos, ray.forward()) is .Some(_) || h.corner_hit(ray, 0.0) is .Some(_))
+}
+
+/// Whether someone who looks this way has it in view, well enough to notice something on it. It has to
+/// face them, be within `spread` radians of straight ahead and look no smaller than from 4 m.
+pub fn Holder.in_view(h: Holder, head: bxr.input.Pose, spread: f32 = 0.6) -> bool {
+    let d = h.drag.pose.pos.sub(head.pos)
+    let far = d.length()
+    let to = d.normalize_or_zero()
+    far < 4.0 * h.drag.size && to.dot(head.forward()) > std.f32.cos(spread)
+        && h.drag.pose.rot.mul_vec3(math.Vec3.Z).dot(to) < -0.3
+}
+
+/// What to keep for the next visit, and what [`Holder.restore`] takes.
+pub fn Holder.place(h: Holder) -> Place {
+    Place {
+        pinned: h.pinned, pose: if h.pinned { h.home } else { h.rig.to_world(h.drag.pose) }, size: h.drag.size
+        aside: h.follow.aside, distance: h.follow.distance, drop: h.follow.drop
+    }
+}
+
+// ── Placing ────────────────────────────────────────────────────────────────────────────────────
+
+/// Stands it in front of someone, and has it follow. Its size stays.
+pub fn Holder.bring(mut h: Holder, head: bxr.input.Pose) {
+    h.release()
+    h.pinned = false
+    h.chase = Chase {}
+    h.drag.turn = 0.0
+    h.drag.pose = h.follow.place(head)
+}
+
+/// Pins it to a place given in the frame's space.
+pub fn Holder.pin_at(mut h: Holder, pose: bxr.input.Pose, size: f32 = 1.0) {
+    h.release()
+    h.drag.size = std.f32.clamp(size, SMALLEST, LARGEST)
+    h.drag.pose = pose
+    h.fasten()
+}
+
+/// Puts back what [`Holder.place`] said on an earlier visit. Numbers that make no sense are left out.
+pub fn Holder.restore(mut h: Holder, p: Place, head: bxr.input.Pose) {
+    h.release()
+    if std.f32.is_finite(p.size) { h.drag.size = std.f32.clamp(p.size, SMALLEST, LARGEST) }
+    if std.f32.is_finite(p.aside + p.distance + p.drop) && usual(p.aside, p.distance, p.drop) {
+        h.follow.aside = p.aside
+        h.follow.distance = p.distance
+        h.follow.drop = p.drop
+    }
+    h.bring(head)
+    if p.pinned && p.pose.pos.is_finite() && p.pose.rot.is_finite() && p.pose.rot.length_sq() > 0.5 {
+        h.home = bxr.input.Pose { pos: p.pose.pos, rot: p.pose.rot.normalize_or_identity() }
+        h.pinned = true
+        h.drag.pose = h.rig.to_room(h.home)
+        h.fasten()
+    }
+}
+
+/// Whether something can follow there and still be in view and in reach of a ray.
+priv fn usual(aside: f32, distance: f32, drop: f32) -> bool {
+    aside.abs() < 0.8 && distance > 0.4 && distance < 1.6 && drop > -0.3 && drop < 0.6
+}
+
+/// Tells one that lives in the room where the room stands in the world. Call it before anything else
+/// in a frame, and again if the rig changes before the frame is drawn.
+pub fn Holder.ride(mut h: Holder, rig: bxr.input.Rig) {
+    if h.rig == rig { return }
+    h.rig = rig
+    if h.pinned && !h.drag.on() { h.drag.pose = rig.to_room(h.home) }
+}
+
+/// For something on the bar that isn't a [`Panel`]: how large it is at size 1. Its middle belongs
+/// `tall / 2 - rise` above [`Holder.pose`], and all of it [`Holder.size`] times as large.
+pub fn Holder.carry(mut h: Holder, wide: f32, tall: f32) {
+    h.wide = std.f32.max(wide, h.style.width)
+    h.tall = tall
+}
+
+/// Puts a panel on the bar. Call it before the panel's own `update`.
+pub fn Holder.stand(mut h: Holder, mut p: Panel) {
+    let size = p.extent().scale(1.0 / p.zoom())
+    h.carry(size.x, size.y)
+    p.resize(h.drag.size)
+    let up = h.drag.pose.point(math.Vec3.new(0.0, (size.y * 0.5 - h.style.rise) * h.drag.size, 0.0))
+    if p.pose().pos != up || p.pose().rot != h.drag.pose.rot { p.place(bxr.input.Pose { pos: up, rot: h.drag.pose.rot }) }
+}
+
+pub fn Holder.show(mut h: Holder, mut w: bxr.World, shown: bool) {
+    if h.shown == shown { return }
+    h.shown = shown
+    if !shown { h.release() }
+    h.bar.show(mut w, shown)
+    for s in mut h.corner { s.show(mut w, shown) }
+}
+
+/// Lets go of every hand without pinning.
+priv fn Holder.release(mut h: Holder) {
+    h.drag.holds = [Hold {}; 2]
+    for i in 0..2u64 { h.hands[i] = Hand { busy: h.hands[i].caught || h.hands[i].busy } }
+}
+
+priv fn Holder.fasten(mut h: Holder) {
+    h.pinned = true
+    h.home = h.rig.to_world(h.drag.pose)
+}
+
+/// It follows again, from where it is now if that is a place to follow in.
+priv fn Holder.loosen(mut h: Holder, head: bxr.input.Pose) {
+    h.pinned = false
+    h.chase = Chase {}
+    h.drag.turn = 0.0
+    let d = h.drag.pose.pos.sub(head.pos)
+    let aside = bxr.input.wrap_angle(bxr.input.heading_of(d) - bxr.input.heading(head))
+    let distance = std.f32.hypot(d.x, d.z)
+    if usual(aside, distance, -d.y) {
+        h.follow.aside = aside
+        h.follow.distance = distance
+        h.follow.drop = -d.y
+    } else {
+        // Too far off to follow from there, so it comes at once.
+        h.chase = Chase { on: true }
+    }
+}
+
+/// How far below its middle the lowest edge is, at size 1.
+priv fn Holder.low(h: Holder) -> f32 { h.style.rise + GAP + h.style.control + BAR_PAD * 2.0 }
+
+// ── Every frame ────────────────────────────────────────────────────────────────────────────────
+
+/// Moves it with the hands, or after the person. Call it once a frame while it is shown, after the
+/// tracker, and before the panel's own hands. `free` says which hands aren't pressing something: one that
+/// is can't take the bar on its way. `still` keeps a following one where it is, for as long as a hand
+/// points at the panel.
+pub fn Holder.step(
+    mut h: Holder, mut w: bxr.World, f: bxr.input.Frame, t: bxr.input.Tracker, free: [bool; 2], still: bool = false,
+) -> Option<News> {
+    if !h.shown { return .None }
+    let dt = std.f32.clamp(f.dt, 0.0, 0.1)
+    if h.style.space == .World && f.rig != h.rig {
+        if h.drag.on() { h.drag.carry(f.rig, h.rig) } else if !h.pinned { h.drag.pose = f.rig.carry(h.rig, h.drag.pose) }
+        h.rig = f.rig
+    }
+    let pulls = [pull(t.hands[0]), pull(t.hands[1])]
+    // Opening the fingers moves them, and it takes a moment to be sure that they opened. What they hold
+    // stays where it was at the start of that.
+    for i in 0..2u64 {
+        let b = if h.hands[i].squeezing { t.hands[i].grab } else { t.hands[i].select }
+        if h.drag.holds[i].on && b.unsure() { pulls[i] = h.last[i] } else { h.last[i] = pulls[i]; h.last_aim[i] = t.hands[i].aim.pos }
+    }
+    let news: Option<News> = .None
+    for i in 0..2u64 {
+        let one = h.serve(mut w, f, t.hands[i], pulls, i, free[i])
+        if one is .Some(_) { news = one }
+    }
+    let quiet = !still && free[0] && free[1] && !h.hands[0].caught && !h.hands[1].caught
+    if h.drag.on() {
+        for i in 0..2u64 { pulls[i].pos = if h.drag.holds[i].far { h.last_aim[i] } else { h.last[i].pos } }
+        h.drag.step(pulls, f.head, f.rig.pos.y, h.low(), dt)
+        for i in 0..2u64 { if h.drag.holds[i].on { h.hands[i].at = h.drag.end(i, pulls) } }
+    } else if quiet && !h.pinned {
+        if h.follow.step(mut h.chase, h.drag.pose, f.head, dt) is .Some(to) { h.drag.pose = to }
+    }
+    h.draw(mut w, f, dt)
+    news
+}
+
+/// What holds things in a hand: the fingertips, or the middle of a controller.
+priv fn held_at(s: bxr.input.HandState) -> math.Vec3 { if s.source == .Hand { s.pinch_point } else { s.grip.pos } }
+
+priv fn pull(s: bxr.input.HandState) -> Pull {
+    Pull { pos: held_at(s), rot: s.grip.rot, dir: s.aim.forward(), stick: s.stick }
+}
+
+/// Whether the hand is doing something. A pointing finger leaves the others curled, which reads as a
+/// grab, and it is how people poke.
+pub fn holding(h: bxr.input.HandState) -> bool {
+    h.select.held || h.grab.held && !(h.source == .Hand && h.shape.gesture == .Point)
+}
+
+/// What touches: the index finger, or the front of a controller.
+pub fn fingertip(f: bxr.input.Frame, h: bxr.input.HandState, i: u64) -> Option<math.Vec3> {
+    if !h.tracked { return .None }
+    if h.source == .Controller { return .Some(h.aim.pos) }
+    if h.source == .Hand && f.has_joints(i) { return .Some(f.joint_pos(i, bxr.input.JOINT_INDEX_TIP)) }
+    .None
+}
+
+priv fn Holder.serve(
+    mut h: Holder, mut w: bxr.World, f: bxr.input.Frame, s: bxr.input.HandState, pulls: [Pull; 2], i: u64, free: bool,
+) -> Option<News> {
+    let o = h.hands[i]
+    if h.drag.holds[i].on {
+        let held = if o.squeezing { s.grab.held } else { s.select.held }
+        if s.live && held { return .None }
+        let from = pulls
+        for k in 0..2u64 { if h.drag.holds[k].far { from[k].pos = h.ray_from(k, pulls) } }
+        h.drag.let_go(i, from, f.head)
+        h.hands[i] = Hand { caught: true, near: o.near, at: o.at }
+        if h.drag.on() { return .None }
+        w.sound(bxr.abi.SND_DROP, h.drag.pose.pos, 0.35, 1.0)
+        w.haptic(i.to_u32(), 0.35, 14.0)
+        if !h.drag.changed { return .None }
+        h.fasten()
+        return .Some(.Pinned)
+    }
+    if !s.live || !free { h.hands[i] = Hand {}; return .None }
+    let down = holding(s)
+    let slack = if o.caught { EDGE } else { 0.0 }
+    let tip = fingertip(f, s, i)
+    let near = false
+    let over: Over = .Nothing
+    let at = o.at
+    // The thumb of a finger on the panel's lowest buttons hangs over the bar, and means nothing by it.
+    let poking = false
+    if tip is .Some(p) {
+        if h.bar_near(p, 0.05, slack) { near = true; over = .Bar; at = p } else { poking = s.source == .Hand && !s.select.held && h.body_near(p, 0.05) }
+    }
+    let by_hand = held_at(s)
+    let reach = if s.source == .Hand { PINCH_NEAR } else { GRIP_NEAR }
+    let close = s.tracked && s.source != .Pointer && s.source != .Mouse
+    // Fingers about to pinch, or a grip about to squeeze.
+    if over == .Nothing && close && !poking && h.bar_near(by_hand, reach, reach * 0.5 + slack) {
+        if s.source == .Hand || s.grab.held || o.near { near = true; over = .Bar; at = by_hand }
+    }
+    if over == .Nothing && close && !poking && s.source == .Hand && h.corner_near(by_hand, slack) { near = true; over = .Corner; at = by_hand }
+    if over == .Nothing && !poking {
+        if h.bar_hit(s.aim, slack) is .Some(d) {
+            over = .Bar
+            at = s.aim.pos.add(s.aim.forward().scale(d))
+        } else if h.corner_hit(s.aim, slack) is .Some(d) {
+            over = .Corner
+            at = s.aim.pos.add(s.aim.forward().scale(d))
+        }
+    }
+    // A controller can squeeze the panel anywhere, and a second hand can join in anywhere.
+    let fresh = !o.busy && (s.grab.down || s.select.down)
+    if fresh && over == .Nothing && (h.drag.on() || s.source == .Controller && s.grab.down) {
+        if close && h.body_near(by_hand, reach) {
+            return h.take(mut w, f, i, pulls, by_hand, false, s.grab.down && s.source == .Controller)
+        }
+        if h.body_hit(s.aim) is .Some(d) {
+            return h.take(mut w, f, i, h.rays(pulls, i, s), s.aim.pos.add(s.aim.forward().scale(d)), true, s.grab.down && s.source == .Controller)
+        }
+    }
+    if o.busy { o.busy = down }
+    if over != .Nothing && !o.busy && !(down && !o.caught && !fresh) { o.caught = true }
+    if over == .Nothing && !down { o.caught = false }
+    if !o.caught {
+        h.hands[i] = Hand { busy: down }
+        return .None
+    }
+    o.near = near
+    o.at = at
+    o.trigger = s.select.held && (o.trigger || s.select.down)
+    h.hands[i] = o
+    if over == .Nothing { return .None }
+    let squeezed = s.source == .Controller && s.grab.down
+    if over == .Corner {
+        if !s.select.down && !squeezed { return .None }
+        let from = if near { pulls } else { h.rays(pulls, i, s) }
+        return h.take_corner(mut w, f, i, from, at, !near, squeezed)
+    }
+    let r = h.bar.rect(h.grip)
+    let on_grip = (h.bar.local(at).x - r.x).abs() < r.w * 0.5 + 0.008
+    if near && (squeezed || s.select.down && on_grip) {
+        return h.take(mut w, f, i, pulls, by_hand, false, squeezed)
+    }
+    if !near && squeezed { return h.take(mut w, f, i, h.rays(pulls, i, s), at, true, true) }
+    let e: Option<Event> = .None
+    if near {
+        if tip is .Some(p) { e = h.bar.poke_from(i, p) }
+    } else { e = h.bar.pointer_from(i, s.aim.pos, s.aim.forward(), o.trigger) }
+    let .Some(it) = e else { return .None }
+    if it == Event.Press(h.grip) && !near { return h.take(mut w, f, i, h.rays(pulls, i, s), at, true, false) }
+    if it.id() == h.grip && !(it is .Hover(_)) { return .None }
+    h.bar.feedback(mut w, it, i.to_u32())
+    let .Click(id) = it else { return .None }
+    if id == h.pin {
+        if h.pinned { h.loosen(f.head); return .Some(.Loosed) }
+        h.fasten()
+        return .Some(.Pinned)
+    }
+    if h.fold is .Some(x) { if x == id { return .Some(.Fold) } }
+    if h.close is .Some(x) { if x == id { return .Some(.Close) } }
+    .None
+}
+
+/// The pulls with hand `i` taken at its ray. The other keeps what it already holds by.
+priv fn Holder.rays(h: Holder, pulls: [Pull; 2], i: u64, s: bxr.input.HandState) -> [Pull; 2] {
+    let out = pulls
+    out[i].pos = s.aim.pos
+    out
+}
+
+priv fn Holder.ray_from(h: Holder, k: u64, pulls: [Pull; 2]) -> math.Vec3 {
+    h.hands[k].at.sub(pulls[k].dir.scale(h.drag.holds[k].out))
+}
+
+priv fn Holder.take(
+    mut h: Holder, mut w: bxr.World, f: bxr.input.Frame, i: u64, pulls: [Pull; 2], at: math.Vec3, far: bool, squeezing: bool,
+) -> Option<News> {
+    let first = !h.drag.on()
+    let from = pulls
+    // The other hand may hold it along its ray too.
+    let k = 1 - i
+    if h.drag.holds[k].on && h.drag.holds[k].far { from[k].pos = h.ray_from(k, pulls) }
+    h.drag.take(i, from, at, far, f.head)
+    h.grabbed(mut w, i, at, !far, squeezing)
+    if first { .Some(.Taken) } else { .None }
+}
+
+priv fn Holder.take_corner(
+    mut h: Holder, mut w: bxr.World, f: bxr.input.Frame, i: u64, pulls: [Pull; 2], at: math.Vec3, far: bool, squeezing: bool,
+) -> Option<News> {
+    if h.drag.on() { return h.take(mut w, f, i, pulls, at, far, squeezing) }
+    let top = math.Vec3.new(-h.wide * 0.5, h.tall - h.style.rise, 0.0)
+    h.drag.take_corner(i, pulls, at, far, f.head, top)
+    h.grabbed(mut w, i, at, !far, squeezing)
+    .Some(.Taken)
+}
+
+priv fn Holder.grabbed(mut h: Holder, mut w: bxr.World, i: u64, at: math.Vec3, near: bool, squeezing: bool) {
+    h.hands[i] = Hand { caught: true, near, at, squeezing }
+    w.sound(bxr.abi.SND_GRAB, at, 0.35, 1.0)
+    w.haptic(i.to_u32(), 0.5, 18.0)
+}
+
+// ── What is where ──────────────────────────────────────────────────────────────────────────────
+
+/// A place in the holder's own space at size 1.
+priv fn Holder.local(h: Holder, at: math.Vec3) -> math.Vec3 {
+    h.drag.pose.rot.conjugate().mul_vec3(at.sub(h.drag.pose.pos)).scale(1.0 / h.drag.size)
+}
+
+priv fn Holder.bar_near(h: Holder, at: math.Vec3, deep: f32, slack: f32) -> bool {
+    let p = h.bar.pose().rot.conjugate().mul_vec3(at.sub(h.bar.pose().pos))
+    let half = h.bar.extent().scale(0.5)
+    p.x.abs() < half.x + slack && p.y.abs() < half.y + slack && p.z.abs() < deep + slack
+}
+
+/// How far along a ray the bar is, `slack` metres past its edge included.
+priv fn Holder.bar_hit(h: Holder, ray: bxr.input.Pose, slack: f32) -> Option<f32> {
+    let half = h.bar.extent().scale(0.5)
+    slab_hit(h.bar.pose(), ray, half.x + slack, half.y + slack)
+}
+
+/// How far along a ray a flat thing is, met from the front.
+priv fn slab_hit(pose: bxr.input.Pose, ray: bxr.input.Pose, half_x: f32, half_y: f32) -> Option<f32> {
+    let inv = pose.rot.conjugate()
+    let from = inv.mul_vec3(ray.pos.sub(pose.pos))
+    let dir = inv.mul_vec3(ray.forward())
+    if from.z <= 0.0 || dir.z > -0.0001 { return .None }
+    let t = -from.z / dir.z
+    if t > FARTHEST * 1.5 || (from.x + dir.x * t).abs() > half_x || (from.y + dir.y * t).abs() > half_y { return .None }
+    .Some(t)
+}
+
+/// The middle of the corner, in the holder's space at size 1.
+priv fn Holder.corner_at(h: Holder) -> math.Vec3 {
+    let out = CORNER_OUT * h.grain()
+    math.Vec3.new(h.wide * 0.5 + out, -h.low() - out, 0.0)
+}
+
+priv fn Holder.grain(h: Holder) -> f32 { h.style.control / CONTROL }
+
+priv fn Holder.corner_near(h: Holder, at: math.Vec3, slack: f32) -> bool {
+    let p = h.local(at).sub(h.corner_at()).abs()
+    let half = CORNER_HALF * h.grain() + slack / h.drag.size
+    p.x < half && p.y < half && p.z * h.drag.size < PINCH_NEAR + slack
+}
+
+priv fn Holder.corner_hit(h: Holder, ray: bxr.input.Pose, slack: f32) -> Option<f32> {
+    let at = h.drag.pose.point(h.corner_at().scale(h.drag.size))
+    let half = CORNER_HALF * h.grain() * h.drag.size + slack
+    slab_hit(bxr.input.Pose { pos: at, rot: h.drag.pose.rot }, ray, half, half)
+}
+
+/// The panel that stands on it.
+priv fn Holder.body_near(h: Holder, at: math.Vec3, deep: f32) -> bool {
+    let p = h.local(at)
+    p.x.abs() < h.wide * 0.5 && (p.y + h.style.rise - h.tall * 0.5).abs() < h.tall * 0.5 && p.z.abs() * h.drag.size < deep
+}
+
+priv fn Holder.body_hit(h: Holder, ray: bxr.input.Pose) -> Option<f32> {
+    let up = h.drag.pose.point(math.Vec3.new(0.0, (h.tall * 0.5 - h.style.rise) * h.drag.size, 0.0))
+    slab_hit(bxr.input.Pose { pos: up, rot: h.drag.pose.rot }, ray, h.wide * 0.5 * h.drag.size, h.tall * 0.5 * h.drag.size)
+}
+
+// ── Drawing ────────────────────────────────────────────────────────────────────────────────────
+
+/// Puts the bar and the corner where they belong. Costs a few comparisons while nothing moves.
+priv fn Holder.draw(mut h: Holder, mut w: bxr.World, f: bxr.input.Frame, dt: f32) {
+    let pose = h.drag.pose
+    let size = h.drag.size
+    h.bar.resize(size)
+    let down = pose.point(math.Vec3.new(0.0, (-h.low() + h.bar.extent().y * 0.5 / size) * size, 0.0))
+    if h.bar.pose().pos != down || h.bar.pose().rot != pose.rot { h.bar.place(bxr.input.Pose { pos: down, rot: pose.rot }) }
+    let moving = h.drag.on() && h.drag.way == .Move
+    h.bar.light(h.grip, moving)
+    // The button is what pressing it would do.
+    h.bar.set_text(mut w, h.pin, if h.pinned { "Unpin" } else { "Pin" })
+    h.bar.light(h.pin, h.pinned && !h.drag.on())
+    h.bar.update(mut w, dt, f.blend)
+    let want: f32 = 0.0
+    for i in 0..2u64 { if h.hands[i].caught && h.corner_over(h.hands[i].at) { want = 1.0 } }
+    if h.drag.on() && h.drag.way == .Corner { want = 1.0 }
+    h.glow = ease(h.glow, want, 1.0 - std.f32.exp(-dt * 28.0))
+    let look = Look { pose, size, glow: h.glow, blend: f.blend }
+    if h.drawn is .Some(was) {
+        if was.pose.pos == pose.pos && was.pose.rot == pose.rot && was.size == size && was.glow == h.glow && was.blend == f.blend { return }
+    }
+    h.drawn = .Some(look)
+    let tint = pack(h.kit.tones_for(f.blend).thumb.scale(0.4 + 0.6 * h.glow))
+    let at = h.corner_at()
+    let up = pose.rot.mul(math.Quat.from_rotation_z(std.f32.PI * -0.5))
+    h.corner[0].tint(mut w, tint)
+    h.corner[1].tint(mut w, tint)
+    let place = bxr.input.Pose { pos: pose.point(at.scale(size)), rot: pose.rot }
+    h.corner[0].place(mut w, place, size, 0.0)
+    h.corner[1].place(mut w, bxr.input.Pose { pos: place.pos, rot: up }, size, 0.0)
+}
+
+priv fn Holder.corner_over(h: Holder, at: math.Vec3) -> bool {
+    let p = h.local(at).sub(h.corner_at()).abs()
+    let half = CORNER_HALF * h.grain() + EDGE
+    p.x < half && p.y < half
+}
+
+/// Moves what is drawn after [`Holder.ride`] told it of a new rig between `step` and drawing.
+pub fn Holder.redraw(mut h: Holder, mut w: bxr.World, f: bxr.input.Frame) { if h.shown { h.draw(mut w, f, 0.0) } }
+
+pub fn Holder.despawn(move h: Holder, mut w: bxr.World) {
+    for s in h.corner { s.despawn(mut w) }
+    h.bar.despawn(mut w)
+}

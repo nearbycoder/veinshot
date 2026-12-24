@@ -1,0 +1,328 @@
+/// Colours, and the meshes and materials every panel and text shares.
+namespace bxr.ui
+
+/// Colours are 0xRRGGBB as the eye should see them; [`Kit.new`] undoes the renderer's exposure and
+/// tone curve. The defaults are for a headset with a screen or cameras: opaque surfaces, because text
+/// has to stay readable over a bright room, a dark scene and anything moving behind it.
+/// [`Theme.additive`] is for clear lenses.
+@derive(Copy)
+pub struct Theme {
+    pub surface: u32 = 0x17181b
+    /// The thin line around a panel, which keeps its shape visible in a dark scene.
+    pub rim: u32 = 0x4b4d54
+    pub ink: u32 = 0xf4f1ea
+    /// For notes and anything disabled.
+    pub muted: u32 = 0xaaa79f
+    /// Button caps, at rest and under a pointer.
+    pub raised: u32 = 0x33353b
+    pub hover: u32 = 0x4b4e57
+    /// The line around a cap, which is also its sides.
+    pub edge: u32 = 0x08090a
+    pub edge_hover: u32 = 0x70737c
+    /// The line around toggles, sliders and progress bars.
+    pub track: u32 = 0x74777f
+    /// The filled part of those.
+    pub fill: u32 = 0xd8323a
+    pub thumb: u32 = 0xf4f1ea
+    /// A toggle's thumb when it is on.
+    pub thumb_on: u32 = 0xffffff
+    /// The button a panel is about.
+    pub primary: u32 = 0xc4262e
+    pub primary_hover: u32 = 0xd4323a
+    pub primary_edge: u32 = 0x4a0d11
+    pub on_primary: u32 = 0xffffff
+    /// The light that wet surfaces throw back. 0 leaves everything dry.
+    pub gloss: u32 = 0x000000
+    /// Capital heights in metres. The defaults suit a panel 0.5 to 0.7 m away.
+    pub title: f32 = 0.0115
+    pub body: f32 = 0.0085
+    pub note: f32 = 0.007
+    pub radius: f32 = 0.012
+    pub control_radius: f32 = 0.008
+    /// Height of buttons, toggles and sliders. Never laid out below [`MIN_TARGET`].
+    pub control: f32 = 0.034
+}
+
+/// The project's own look: dark blood, wet, with cream lettering. For panels that belong to Blood XR
+/// and not to a world, which has colours of its own.
+pub fn Theme.blood() -> Theme {
+    Theme {
+        surface: 0x25040a
+        rim: 0x8d1018
+        ink: 0xf3e6da
+        muted: 0xd6b5a8
+        raised: 0x560610
+        hover: 0x860b17
+        edge: 0x120001
+        edge_hover: 0xff6a5e
+        track: 0x8d3a3c
+        fill: 0xff5a55
+        thumb: 0xf3e6da
+        thumb_on: 0xffffff
+        primary: 0xb30a18
+        primary_hover: 0xcf1423
+        primary_edge: 0x3c0308
+        on_primary: 0xfff4ea
+        gloss: 0xff9a8c
+        radius: 0.024
+        control_radius: 0.017
+        ..Theme {}
+    }
+}
+
+/// For clear lenses, which add light to the room and can't take any away. Black is empty space, so
+/// surfaces are black, shapes are bright outlines, and a state is shown by more light: a hovered
+/// control glows faintly, and a filled one is on.
+pub fn Theme.additive() -> Theme {
+    Theme {
+        surface: 0x000000
+        rim: 0x8b9299
+        ink: 0xffffff
+        muted: 0xd3d0c8
+        raised: 0x000000
+        hover: 0x545a61
+        edge: 0xb4bac0
+        edge_hover: 0xffffff
+        track: 0xb4bac0
+        fill: 0xff7a72
+        thumb: 0xffffff
+        // A hole in the bright fill.
+        thumb_on: 0x000000
+        primary: 0x2e0d0d
+        primary_hover: 0x7a302c
+        primary_edge: 0xff7a72
+        on_primary: 0xffffff
+        ..Theme {}
+    }
+}
+
+/// The built-in theme for how a display mixes with the room: one of `bxr.abi.BLEND_*`, as in
+/// `Frame.blend`.
+pub fn Theme.for_blend(blend: u32) -> Theme {
+    if blend == bxr.abi.BLEND_ADDITIVE { Theme.additive() } else { Theme {} }
+}
+
+/// The brightest a UI colour gets, as displayed linear light. White itself would need infinite
+/// light under the renderer's curve.
+const PEAK: f32 = 0.9
+
+/// The linear colour a material needs for `hex` to come out of the renderer at `exposure`.
+pub fn light(hex: u32, exposure: f32) -> math.Vec3 {
+    math.Vec3.new(channel(hex >> 16), channel(hex >> 8), channel(hex)).scale(1.0 / std.f32.max(exposure, 0.001))
+}
+
+priv fn channel(bits: u32) -> f32 {
+    let s = (bits & 0xff).to_f32() / 255.0
+    let lin = if s <= 0.04045 { s / 12.92 } else { std.f32.pow((s + 0.055) / 1.055, 2.4) }
+    let d = std.f32.min(lin, PEAK)
+    d / (1.0 - d)
+}
+
+/// Shared by all text and panels: three meshes and five materials, so a whole interface is at most
+/// nine draws plus one for each image. Make one, after the experience's own materials, because text
+/// is blended over what is already drawn.
+///
+/// It holds a theme for each kind of display. The materials are as bright as the brightest use of
+/// them in either, and every colour is a tint, so entering a session with clear lenses recolours a
+/// panel without touching a material.
+@derive(Copy)
+pub struct Kit {
+    pub theme: Theme
+    pub additive: Theme
+    pen: Pen
+    block: bxr.MeshId
+    disc: bxr.MeshId
+    /// Panel faces, caps and hollows.
+    solid: bxr.MaterialId
+    /// Outlines.
+    line: bxr.MaterialId
+    accent: bxr.MaterialId
+    ink: bxr.MaterialId
+    tones: Tones
+    additive_tones: Tones
+}
+
+/// What a text needs of the kit.
+@derive(Copy)
+struct Pen { quad: bxr.MeshId, material: bxr.MaterialId, exposure: f32 }
+
+/// A theme's colours as tints of the kit's materials.
+@derive(Copy)
+struct Tones {
+    surface: math.Vec3
+    raised: math.Vec3
+    hover: math.Vec3
+    rim: math.Vec3
+    edge: math.Vec3
+    edge_hover: math.Vec3
+    track: math.Vec3
+    fill: math.Vec3
+    primary: math.Vec3
+    primary_hover: math.Vec3
+    primary_edge: math.Vec3
+    thumb: math.Vec3
+    thumb_on: math.Vec3
+    gloss: math.Vec3
+}
+
+/// The theme's colours before they become tints.
+priv fn Theme.lights(t: Theme, e: f32) -> Tones {
+    Tones {
+        surface: light(t.surface, e)
+        raised: light(t.raised, e)
+        hover: light(t.hover, e)
+        rim: light(t.rim, e)
+        edge: light(t.edge, e)
+        edge_hover: light(t.edge_hover, e)
+        track: light(t.track, e)
+        fill: light(t.fill, e)
+        primary: light(t.primary, e)
+        primary_hover: light(t.primary_hover, e)
+        primary_edge: light(t.primary_edge, e)
+        thumb: light(t.thumb, e)
+        thumb_on: light(t.thumb_on, e)
+        gloss: light(t.gloss, e)
+    }
+}
+
+priv fn Tones.solid(t: Tones) -> math.Vec3 { t.surface.max(t.raised).max(t.hover) }
+priv fn Tones.line(t: Tones) -> math.Vec3 { t.rim.max(t.edge).max(t.edge_hover).max(t.track).max(t.gloss.scale(1.25)) }
+priv fn Tones.accent(t: Tones) -> math.Vec3 { t.fill.max(t.primary).max(t.primary_hover).max(t.primary_edge) }
+
+priv fn Tones.over(t: Tones, solid: math.Vec3, line: math.Vec3, accent: math.Vec3, ink: math.Vec3) -> Tones {
+    Tones {
+        surface: t.surface.div(solid)
+        raised: t.raised.div(solid)
+        hover: t.hover.div(solid)
+        rim: t.rim.div(line)
+        edge: t.edge.div(line)
+        edge_hover: t.edge_hover.div(line)
+        track: t.track.div(line)
+        fill: t.fill.div(accent)
+        primary: t.primary.div(accent)
+        primary_hover: t.primary_hover.div(accent)
+        primary_edge: t.primary_edge.div(accent)
+        thumb: t.thumb.div(ink)
+        thumb_on: t.thumb_on.div(ink)
+        gloss: t.gloss.div(line)
+    }
+}
+
+/// `theme` is for opaque displays and camera passthrough; clear lenses get [`Theme.additive`].
+/// Reads `w.env.exposure`, so set that first.
+pub fn Kit.new(mut w: bxr.World, theme: Theme) -> Kit { Kit.with_themes(mut w, theme, Theme.additive()) }
+
+pub fn Kit.with_themes(mut w: bxr.World, theme: Theme, additive: Theme) -> Kit {
+    let e = w.env.exposure
+    let a = theme.lights(e)
+    let b = additive.lights(e)
+    // Keeps a channel no colour uses from dividing by zero.
+    let least = math.Vec3.splat(0.0001)
+    let solid = a.solid().max(b.solid()).max(least)
+    let line = a.line().max(b.line()).max(least)
+    let accent = a.accent().max(b.accent()).max(least)
+    let ink = light(0xffffff, e)
+    Kit {
+        theme, additive
+        block: w.mesh(block())
+        disc: w.mesh(disc())
+        solid: w.material(flat(solid))
+        line: w.material(flat(line))
+        accent: w.material(flat(accent))
+        ink: w.material(flat(ink))
+        pen: Pen {
+            quad: w.mesh(quad())
+            material: w.material(bxr.Material {
+                shade: bxr.abi.SHADE_TEXT
+                flags: bxr.abi.MATF_BLEND | bxr.abi.MATF_NO_DEPTH_WRITE
+                texture: bxr.abi.TEX_FONT
+                color: ink
+            })
+            exposure: e
+        }
+        tones: a.over(solid, line, accent, ink)
+        additive_tones: b.over(solid, line, accent, ink)
+    }
+}
+
+priv fn flat(color: math.Vec3) -> bxr.Material { bxr.Material { shade: bxr.abi.SHADE_UNLIT, color } }
+
+/// The same kit, but text made with it is drawn in a material of your own, such as one of
+/// `bxr.abi.SHADE_INLAY`. The text's colour tints it, so white leaves it as it is. The material needs
+/// `bxr.abi.TEX_FONT` as its texture, and to blend without writing depth.
+pub fn Kit.lettered(k: Kit, material: bxr.MaterialId) -> Kit {
+    let out = k
+    out.pen.material = material
+    out
+}
+
+/// The theme for a display that blends as `blend`.
+pub fn Kit.theme_for(k: Kit, blend: u32) -> Theme {
+    if blend == bxr.abi.BLEND_ADDITIVE { k.additive } else { k.theme }
+}
+
+/// A material of the kit's that is plain white light, for small shapes that take their colour from their
+/// tint. Using it saves one of the few materials there are.
+pub fn Kit.plain(k: Kit) -> bxr.MaterialId { k.ink }
+
+fn Kit.tones_for(k: Kit, blend: u32) -> Tones {
+    if blend == bxr.abi.BLEND_ADDITIVE { k.additive_tones } else { k.tones }
+}
+
+/// The instance tint that makes text come out as `hex`.
+fn Pen.tint(p: Pen, hex: u32) -> u32 { pack(light(hex, p.exposure).div(light(0xffffff, p.exposure))) }
+
+fn pack(c: math.Vec3) -> u32 { bxr.rgba(c.x, c.y, c.z, 1.0) }
+
+// ── Meshes ─────────────────────────────────────────────────────────────────────────────────────
+
+/// A unit square facing +Z. The texture's v axis points up, as in `bxr.geo`.
+priv fn quad() -> bxr.geo.Mesh {
+    let m = bxr.geo.Mesh.new()
+    let n = math.Vec3.Z
+    let a = m.vertex(math.Vec3.new(-0.5, -0.5, 0.0), n, 0.0, 0.0)
+    let b = m.vertex(math.Vec3.new(0.5, -0.5, 0.0), n, 1.0, 0.0)
+    let c = m.vertex(math.Vec3.new(0.5, 0.5, 0.0), n, 1.0, 1.0)
+    let d = m.vertex(math.Vec3.new(-0.5, 0.5, 0.0), n, 0.0, 1.0)
+    m.triangle(a, b, c)
+    m.triangle(a, c, d)
+    m
+}
+
+/// A unit cube whose front face is at z = 0, so scaling its depth leaves the front in place.
+priv fn block() -> bxr.geo.Mesh {
+    let m = bxr.geo.cuboid(math.Vec3.ONE)
+    for i in 0..m.vertex_count() {
+        let z = i * bxr.abi.VERTEX_STRIDE + 2
+        m.verts[z] = m.verts[z] - 0.5
+    }
+    m
+}
+
+const SIDES: u64 = 40
+
+/// A cylinder of radius 1 along Z with its front at z = 0 and its back at -1.
+priv fn disc() -> bxr.geo.Mesh {
+    let m = bxr.geo.Mesh.new()
+    let front = m.vertex(math.Vec3.ZERO, math.Vec3.Z, 0.5, 0.5)
+    let back = m.vertex(math.Vec3.NEG_Z, math.Vec3.NEG_Z, 0.5, 0.5)
+    let first = m.vertex_count().to_u32()
+    for i in 0..SIDES {
+        let turn = std.f32.sin_cos(i.to_f32() * std.f32.TAU / SIDES.to_f32())
+        let out = math.Vec3.new(turn.1, turn.0, 0.0)
+        let far = out.sub(math.Vec3.Z)
+        let _ = m.vertex(out, math.Vec3.Z, 0.5, 0.5)
+        let _ = m.vertex(far, math.Vec3.NEG_Z, 0.5, 0.5)
+        let _ = m.vertex(out, out, 0.5, 0.5)
+        let _ = m.vertex(far, out, 0.5, 0.5)
+    }
+    for i in 0..SIDES {
+        let a = first + i.to_u32() * 4
+        let b = first + ((i + 1) % SIDES).to_u32() * 4
+        m.triangle(front, a, b)
+        m.triangle(back, b + 1, a + 1)
+        m.triangle(a + 2, a + 3, b + 3)
+        m.triangle(a + 2, b + 3, b + 2)
+    }
+    m
+}

@@ -1,0 +1,296 @@
+/// Simulation owns the entire run lifecycle. Outside hosts send intent, store a
+/// validated save and paint the current state. They never decide a hit or a win.
+namespace veinshot
+
+const LOBBY: u64 = 0
+const PLAY: u64 = 1
+const PAUSE: u64 = 2
+const WON: u64 = 3
+const LOST: u64 = 4
+const FINISHED: u64 = 5
+const ARMORY: u64 = 6
+const MAP: u64 = 7
+const SETTINGS: u64 = 8
+const TROPHIES: u64 = 9
+const HELP: u64 = 10
+const VIEWER: u64 = 11
+
+@derive(Copy)
+struct Echo {
+    wait: f32 = 0.0
+    start: math.Vec3 = math.Vec3.ZERO
+    dir: math.Vec3 = math.Vec3.ZERO
+    damage: i64 = 0
+}
+
+struct Run {
+    arena: Arena
+    state: u64 = LOBBY
+    parent: u64 = LOBBY
+    mode: u64 = CAMPAIGN
+    page: u64 = 0
+    room: u64 = 0
+    start: u64 = 0
+    round: u64 = 0
+    seed: u64 = 1
+    serial: u64 = 1
+    day: u64 = 0
+    skill: u64 = 1
+    oath: u64 = 0
+    gun: u64 = 0
+    rank: u64 = 0
+    hp: i64 = 5
+    max_hp: i64 = 5
+    rounds: u64 = 6
+    ready: f32 = 0.0
+    reloading: f32 = 0.0
+    charge: f32 = 0.0
+    recoil: f32 = 0.0
+    invulnerable: f32 = 0.0
+    echoes: [Echo; 3] = [Echo {}; 3]
+    clock: f32 = 0.0
+    time: f32 = 0.0
+    focus: f32 = 0.0
+    meter: f32 = 0.0
+    streak: u64 = 0
+    peak: u64 = 0
+    chain_time: f32 = 0.0
+    points: u64 = 0
+    base: u64 = 0
+    attempts: u64 = 0
+    hits: u64 = 0
+    kills: u64 = 0
+    rebounds: u64 = 0
+    injuries: u64 = 0
+    stars: u64 = 0
+    prize: u64 = 0
+    prize_base: u64 = 0
+    found: bool = false
+    first_clear: bool = false
+    expired: bool = false
+    began: bool = false
+    boon: [u64; 8] = [0u64; 8]
+    offers: [u64; 3] = [0u64,1,2]
+    message: u64 = 0
+    message_time: f32 = 0.0
+    new_badge: u64 = NONE
+    badge_time: f32 = 0.0
+    mark: f32 = 0.0
+    aimed: u64 = EMPTY
+    viewer_angle: f32 = 0.0
+    viewer_tilt: f32 = 0.0
+}
+
+fn Run.new() -> Run { Run { arena: build_room(0) } }
+
+fn Run.note(mut r: Run, id: u64, time: f32 = 1.35) { r.message = id; r.message_time = time }
+
+fn Run.award(mut r: Run, mut p: Profile, id: u64) {
+    if p.earn(id) { r.new_badge = id; r.badge_time = 2.8 }
+}
+
+fn Run.mag(r: Run) -> u64 {
+    let base = weapon(r.gun).capacity
+    let extra = if r.gun == HORNET && r.rank > 0 { 6u64 } else { 0u64 }
+    base + extra + 2 * r.boon[1]
+}
+
+fn Run.speed(r: Run) -> f32 {
+    let base: f32 = if r.skill == 0 { 0.75 } else if r.skill == 2 { 1.23 } else { 1.0 }
+    let wave: f32 = if r.mode == ENDLESS { 1.0 + std.f32.min(1.0,r.round.to_f32() * 0.028) } else { 1.0 }
+    base * wave * if r.oath == 2 { 1.28 } else { 1.0 }
+}
+
+fn Run.reload_time(r: Run) -> f32 { weapon(r.gun).reload / (1.0 + r.boon[0].to_f32() * 0.25) }
+
+fn Run.fixed_gun(r: Run) -> bool {
+    r.mode == DAILY && (r.state == PLAY || r.state == PAUSE || r.state == WON ||
+        r.state == ARMORY && (r.parent == PAUSE || r.parent == WON))
+}
+
+fn Run.choose(mut r: Run, mut p: Profile, gun: u64) {
+    if gun >= WEAPONS || r.fixed_gun() || !p.available(gun) { return }
+    r.gun = gun
+    p.gun = gun
+    p.revision += 1
+    r.rank = p.ranks[gun]
+    r.rounds = r.mag()
+    r.charge = 0.0
+    r.reloading = 0.0
+    r.ready = 0.22
+    r.echoes = [Echo {}; 3]
+}
+
+fn Run.open_room(mut r: Run, p: Profile, id: u64) {
+    r.room = id
+    r.arena = build_room(id)
+    r.state = PLAY
+    r.parent = PLAY
+    r.serial += 1
+    r.base = r.points
+    r.prize_base = p.coins
+    r.gun = if r.mode == DAILY { mix(r.seed + 81) % WEAPONS } else { p.gun }
+    r.rank = if r.mode == DAILY { 0 } else { p.ranks[r.gun] }
+    r.reloading = 0.0
+    r.ready = 0.0
+    r.charge = 0.0
+    r.recoil = 0.0
+    r.rounds = r.mag()
+    r.echoes = [Echo {}; 3]
+    r.invulnerable = 0.0
+    r.streak = 0
+    r.peak = 0
+    r.chain_time = 0.0
+    r.throws_reset()
+    r.meter = if r.mode == DAILY || p.cleared() >= 3 || r.mode != CAMPAIGN { 1.0 } else { 0.0 }
+    r.focus = 0.0
+    r.time = 0.0
+    r.expired = false
+    r.began = false
+    r.badge_time = 0.0
+    r.message_time = 0.0
+    r.mark = 0.0
+    r.aimed = EMPTY
+    r.page = 0
+    let limit = r.arena.limit
+    if r.mode == ARCADE { limit = if r.arena.boss != NONE { 52.0 } else { 26.0 } }
+    if r.mode == DAILY { limit = if r.arena.boss != NONE { 60.0 } else { 39.0 } }
+    if r.mode == ENDLESS {
+        let extra = std.num.min(5u64,1 + r.round / 3)
+        for i in 0..extra {
+            let dx = (i.to_f32() - (extra.to_f32() - 1.0) * 0.5) * 1.72
+            r.arena.set(if r.round >= 6 && i % 2 == 0 { SHADE } else { BAT },dx,4.1,9.74)
+        }
+        if r.round > 12 { limit = if r.arena.boss != NONE { 60.0 } else { 35.0 } }
+    }
+    if limit > 0.0 {
+        limit += 10.0 * r.boon[5].to_f32()
+        limit *= if r.skill == 0 { 1.75 } else if r.skill == 2 { 0.84 } else { 1.0 }
+    }
+    if r.oath == 1 { r.hp = 1; r.max_hp = 1 }
+    r.arena.limit = limit
+    r.clock = limit
+}
+
+fn Run.throws_reset(mut r: Run) {
+    r.attempts = 0
+    r.hits = 0
+    r.kills = 0
+    r.rebounds = 0
+    r.injuries = 0
+    r.found = false
+    r.first_clear = false
+    r.stars = 0
+    r.prize = 0
+}
+
+fn Run.begin(mut r: Run, p: Profile, mode: u64, start: u64) {
+    if mode > DAILY || (mode == CAMPAIGN && (start > p.cleared() || start >= ROOMS)) { return }
+    r.mode = mode
+    r.round = 0
+    r.start = if mode == CAMPAIGN { start } else { 0 }
+    r.skill = if mode == DAILY { 1 } else { p.options[OPT_SKILL] }
+    r.oath = if mode == DAILY { 0 } else { p.options[OPT_CONTRACT] }
+    r.seed = if mode == DAILY { r.day } else { mix(r.day + r.serial * 911 + r.seed % 65536) % 10000000 }
+    r.boon = [0u64; 8]
+    r.max_hp = if r.skill == 0 { 9 } else if r.skill == 2 { 3 } else { 5 }
+    if mode != DAILY && p.cleared() >= 12 { r.max_hp += 1 }
+    r.hp = r.max_hp
+    r.points = 0
+    let id = if mode == CAMPAIGN { start } else { course(mode,0,r.seed) }
+    r.open_room(p,id)
+}
+
+fn Run.draft(mut r: Run) {
+    // Each choice is distinct. Do not offer healing during a full-heal campaign,
+    // or extra health under the single-heart oath. A capped gift stays out.
+    let first = mix(r.seed + r.round * 19 + 11) % 8
+    let count = 0u64
+    for i in 0..8u64 {
+        let id = (first+i*3)%8
+        if (id == 2 && (r.mode == CAMPAIGN || r.oath == 1)) ||
+           (id == 6 && (r.oath == 1 || r.max_hp >= 16)) ||
+           (id == 3 && r.oath == 3) || r.boon[id] >= 8 { continue }
+        r.offers[count] = id
+        count += 1
+        if count == 3 { return }
+    }
+    // A long survival run can exhaust every upgrade. Offer a cash bounty.
+    for i in count..3u64 { r.offers[i] = 8+i }
+}
+
+fn Run.next(mut r: Run, p: Profile, choice: u64) {
+    if r.state != WON || choice >= 3 { return }
+    let id = r.offers[choice]
+    if id >= 8 {
+        if id == 8 { r.points += 1500 }
+        if id == 9 { r.hp = r.max_hp }
+        if id == 10 { r.points += r.streak * 500 + 250 }
+    } else if r.boon[id] < 8 { r.boon[id] += 1 }
+    if id == 6 && r.oath != 1 && r.max_hp < 16 { r.max_hp += 1; r.hp += 1 }
+    if r.mode == CAMPAIGN { r.hp = r.max_hp }
+    r.hp = std.num.min(r.max_hp,r.hp + r.boon[2].to_i64())
+    r.round += 1
+    let next_id = if r.mode == CAMPAIGN { r.room + 1 } else { course(r.mode,r.round,r.seed) }
+    r.open_room(p,next_id)
+}
+
+fn Run.accuracy(r: Run) -> u64 {
+    if r.attempts == 0 { return 0 }
+    std.num.min(100u64,r.hits * 100 / r.attempts)
+}
+
+fn Run.finish(mut r: Run, mut p: Profile, win: bool) {
+    if r.state != PLAY { return }
+    r.state = if win { WON } else { LOST }
+    let last = (r.mode == CAMPAIGN && r.room == ROOMS - 1) || (r.mode == ARCADE && r.round == 5) || (r.mode == DAILY && r.round == 4)
+    if win {
+        if last { r.state = FINISHED }
+        r.stars = 1
+        if r.attempts <= r.arena.par { r.stars += 1 }
+        if r.injuries == 0 && r.accuracy() >= 85 { r.stars += 1 }
+        let bonus = r.stars * 200 + r.accuracy() * 4 + r.clock.to_u64() * 18 + r.rebounds * 75
+        r.points += bonus + (if r.found { 400u64 } else { 0u64 })
+        if r.oath != 0 { r.points += (r.points - r.base) / 2 }
+        if r.skill == 2 { r.points += (r.points - r.base) / 4 }
+        if r.mode == CAMPAIGN {
+            let prev = p.levels[r.room]
+            r.first_clear = prev == 0
+            if r.stars > prev { p.coins += r.stars - prev; p.levels[r.room] = r.stars }
+            if r.found && p.relics[r.room] == 0 { p.relics[r.room] = 1; p.coins += 2 }
+            if p.cups() >= 12 { r.award(mut p,6) }
+            if p.cups() == 36 { r.award(mut p,11) }
+            if p.stars() == 108 { r.award(mut p,15) }
+            if last { r.award(mut p,5) }
+        } else {
+            p.coins += 1
+            if r.mode == ENDLESS {
+                p.best_wave = std.num.max(p.best_wave,r.round + 1)
+                if r.round >= 9 { r.award(mut p,8) }
+            }
+            if last { r.award(mut p,if r.mode == DAILY { 9 } else { 13 }) }
+        }
+        if r.injuries == 0 && r.accuracy() == 100 { r.award(mut p,1) }
+        if r.arena.boss != NONE { r.award(mut p,4) }
+        if r.peak >= 10 { r.award(mut p,14) }
+        r.award(mut p,0)
+        r.draft()
+        r.arena.cue(SUCCESS,eye())
+    } else {
+        r.arena.cue(DEFEAT,eye())
+    }
+    if r.mode == DAILY && p.day != r.seed { p.day = r.seed; p.records[DAILY] = 0 }
+    p.records[r.mode] = std.num.max(r.points,p.records[r.mode])
+    p.revision += 1
+    r.prize = p.coins - std.num.min(p.coins,r.prize_base)
+    r.arena.grabbed = NONE
+    r.charge = 0.0
+}
+
+fn Run.retry(mut r: Run, p: Profile) {
+    if r.mode == CAMPAIGN {
+        r.hp = r.max_hp
+        r.points = r.base
+        r.open_room(p,r.room)
+    } else { r.begin(p,r.mode,0) }
+}

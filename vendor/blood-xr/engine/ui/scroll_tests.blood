@@ -1,0 +1,113 @@
+namespace bxr.ui
+
+const TICK: f32 = 1.0 / 72.0
+
+fn tall() -> Scroller { Scroller { room: 0.2, all: 2.0 } }
+fn at_y(y: f32) -> math.Vec2 { math.Vec2.new(0.1, y) }
+
+/// Presses at `from`, moves to `to` over `n` frames and lets go.
+fn swipe(mut s: Scroller, part: ScrollPart, from: f32, to: f32, n: u64) -> Option<math.Vec2> {
+    let _ = s.hand(0, at_y(from), part, false, TICK)
+    for i in 0..=n {
+        let _ = s.hand(0, at_y(from + (to - from) * i.to_f32() / n.to_f32()), part, true, TICK)
+        s.step(TICK)
+    }
+    s.hand(0, at_y(to), part, false, TICK)
+}
+
+test "dragging takes the content along, and a push goes on for a while" {
+    let s = tall()
+    assert swipe(mut s, .Content, 0.18, 0.08, 20) is .None
+    let left = s.at
+    assert left > 0.07 && left <= 0.1
+    assert s.moving()
+    for _ in 0..400u64 { s.step(TICK) }
+    assert !s.moving() && s.at > left + 0.05 && s.at < 1.0
+}
+
+test "a press that hardly moves is a tap, and moves nothing" {
+    let s = tall()
+    s.go(0.5)
+    assert swipe(mut s, .Content, 0.10, 0.108, 6) == .Some(at_y(0.10))
+    assert s.at == 0.5
+    // One that stops what is moving isn't.
+    let _ = swipe(mut s, .Content, 0.18, 0.08, 6)
+    assert s.moving()
+    assert swipe(mut s, .Content, 0.10, 0.10, 6) is .None
+    assert !s.moving()
+}
+
+test "it stays between its ends, and has none when all of it fits" {
+    let s = tall()
+    let _ = swipe(mut s, .Content, 0.02, 0.19, 5)
+    assert s.at == 0.0
+    s.go(99.0)
+    assert s.at == 1.8 && s.at_end()
+    s.all = 0.1
+    s.step(TICK)
+    assert s.at == 0.0 && s.at_end()
+    assert s.thumb(0.2) == (0.0, 0.2)
+}
+
+test "the bar: its thumb is never too small to take, and goes where the hand goes" {
+    let s = tall()
+    let t = s.thumb(0.2)
+    assert t.0 == 0.0 && t.1 == 0.04
+    let _ = swipe(mut s, .Bar, 0.02, 0.10, 10)
+    assert (s.at - 0.9).abs() < 0.01
+    assert !s.moving()  // a bar stays where it is put
+    // Beside the thumb it jumps there.
+    let _ = swipe(mut s, .Bar, 0.02, 0.02, 2)
+    assert s.at < 0.01
+}
+
+test "one hand at a time, and a hand that is lost lets go without a tap" {
+    let s = tall()
+    let _ = s.hand(0, at_y(0.1), .Content, true, TICK)
+    let _ = s.hand(1, at_y(0.1), .Content, true, TICK)
+    assert s.held_by(0) && !s.held_by(1)
+    s.lose(0)
+    assert !s.held_by(0)
+    // The other has to press anew.
+    let _ = s.hand(1, at_y(0.15), .Content, true, TICK)
+    assert !s.held_by(1)
+    // What comes in from outside with the trigger down isn't for it.
+    let _ = s.hand(0, at_y(0.1), .Outside, true, TICK)
+    let _ = s.hand(0, at_y(0.1), .Content, true, TICK)
+    assert !s.held_by(0)
+}
+
+test "a finger has to come from the front" {
+    let s = tall()
+    assert !s.finger(0, -0.02)  // from the side
+    assert !s.finger(0, -0.05)
+    assert !s.finger(0, 0.03)
+    assert !s.finger(0, 0.008)
+    assert s.finger(0, 0.002)
+    assert s.finger(0, 0.008)  // it doesn't tremble between the two
+    assert !s.finger(0, 0.02)
+}
+
+test "a stick turns it, faster the farther it is pushed" {
+    let s = tall()
+    for _ in 0..72u64 { s.stick(0.5, TICK) }
+    let slow = s.at
+    s.go(0.0)
+    for _ in 0..72u64 { s.stick(1.0, TICK) }
+    assert slow > 0.1 && s.at > slow * 3.0
+}
+
+test "lines break one at a time as they do all at once" {
+    let s = "One two three four five six seven\nand a new line, then averyveryveryverylongwordindeed that has to break"
+    let glyphs: Vec<Glyph> = []
+    let all = layout(s, TextStyle { size: 0.01, wrap: 0.12 }, mut glyphs).lines
+    let from: u64 = 0
+    let n: u32 = 0
+    while from < s.len() {
+        let line = break_line(s, from, 0.01, 0.12)
+        assert layout(s[from..line.end], TextStyle { size: 0.01, wrap: 0.12 }, mut glyphs).lines == 1
+        from = line.next
+        n += 1
+    }
+    assert n == all
+}

@@ -1,0 +1,73 @@
+/// The simple volumes that hands and rays are tested against.
+namespace bxr.interact
+
+@derive(Copy)
+pub enum Shape {
+    Sphere { radius: f32 }
+    Box { half: math.Vec3 }
+    /// Flat, in the pose's XY plane, facing +Z. It can't be pointed at from behind.
+    Rect { half: math.Vec2 }
+}
+
+/// Half extents after scaling.
+priv fn Shape.half(s: Shape, scale: math.Vec3) -> math.Vec3 {
+    let k = scale.abs()
+    match s {
+        .Sphere { radius } => math.Vec3.splat(radius * std.f32.max(k.x, std.f32.max(k.y, k.z))),
+        .Box { half } => half.mul(k),
+        .Rect { half } => math.Vec3.new(half.x * k.x, half.y * k.y, 0.0),
+    }
+}
+
+/// Half the shape's smallest side.
+fn Shape.thin(s: Shape, scale: math.Vec3) -> f32 {
+    let h = s.half(scale)
+    std.f32.min(h.x, std.f32.min(h.y, h.z))
+}
+
+/// Distance from `p` to the shape; 0 inside it.
+pub fn Shape.distance(s: Shape, at: bxr.input.Pose, scale: math.Vec3, p: math.Vec3) -> f32 {
+    let h = s.half(scale)
+    if s is .Sphere { .. } { return std.f32.max(p.distance(at.pos) - h.x, 0.0) }
+    to_local(at, p).abs().sub(h).max(math.Vec3.ZERO).length()
+}
+
+/// Distance along a unit ray to the shape.
+pub fn Shape.raycast(s: Shape, at: bxr.input.Pose, scale: math.Vec3, from: math.Vec3, dir: math.Vec3) -> Option<f32> {
+    let o = to_local(at, from)
+    let d = at.rot.conjugate().mul_vec3(dir)
+    let h = s.half(scale)
+    match s {
+        .Sphere { .. } => {
+            let b = o.dot(d)
+            let c = o.length_sq() - h.x * h.x
+            if c <= 0.0 { return .Some(0.0) }
+            let q = b * b - c
+            if b > 0.0 || q < 0.0 { return .None }
+            .Some(-b - std.f32.sqrt(q))
+        },
+        .Box { .. } => math.Ray.new(o, d).intersect_aabb(math.Aabb.new(h.neg(), h)),
+        .Rect { .. } => {
+            if o.z < 0.0 || d.z > -0.0001 { return .None }
+            let t = -o.z / d.z
+            if (o.x + d.x * t).abs() > h.x || (o.y + d.y * t).abs() > h.y { return .None }
+            .Some(t)
+        },
+    }
+}
+
+/// The outward normal at a point on the surface.
+pub fn Shape.normal(s: Shape, at: bxr.input.Pose, scale: math.Vec3, p: math.Vec3) -> math.Vec3 {
+    let l = to_local(at, p)
+    let n = match s {
+        .Sphere { .. } => l.normalize_or_zero(),
+        .Rect { .. } => math.Vec3.Z,
+        .Box { .. } => {
+            let gap = s.half(scale).sub(l.abs())
+            if gap.x <= gap.y && gap.x <= gap.z { math.Vec3.new(std.f32.signum(l.x), 0.0, 0.0) }
+            else if gap.y <= gap.z { math.Vec3.new(0.0, std.f32.signum(l.y), 0.0) }
+            else { math.Vec3.new(0.0, 0.0, std.f32.signum(l.z)) }
+        },
+    }
+    at.rot.mul_vec3(n)
+}

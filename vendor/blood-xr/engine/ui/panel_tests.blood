@@ -1,0 +1,305 @@
+namespace bxr.ui
+
+const DT: f32 = 0.0139
+
+struct Rig {
+    w: bxr.World
+    p: Panel
+    left: Id
+    right: Id
+    mute: Id
+    volume: Id
+}
+
+/// A panel turned and tilted in the world, so nothing works by lining up with an axis.
+fn askew() -> bxr.input.Pose {
+    bxr.input.Pose { pos: math.Vec3.new(0.4, 1.3, -0.7), rot: math.Quat.from_euler(.Yxz, 2.1, -0.5, 0.3) }
+}
+
+fn rig(pose: bxr.input.Pose) -> Rig {
+    let w = bxr.World.new()
+    let kit = Kit.new(mut w, Theme {})
+    let p = Panel.new(kit, PanelStyle {})
+    let _ = p.title("Sound")
+    let mute = p.toggle("Mute", false)
+    let volume = p.slider(0.0, 10.0, 5.0)
+    p.row(Flow {})
+    let left = p.button("Less")
+    let right = p.button("More")
+    p.end()
+    p.build(mut w, pose)
+    Rig { w, p, left, right, mute, volume }
+}
+
+/// A world point `z` metres in front of an element, `dx` along it.
+fn over(p: Panel, id: Id, dx: f32, z: f32) -> math.Vec3 {
+    let r = p.rect(id)
+    p.pose().point(math.Vec3.new(r.x + dx, r.y, z))
+}
+
+fn clicked(e: Option<Event>, id: Id) -> bool { if e is .Some(v) { v == Event.Click(id) } else { false } }
+
+/// Moves a fingertip along a line in the panel's space above an element, a few millimetres a frame,
+/// and says whether it was ever clicked.
+fn push(mut r: Rig, id: Id, from: f32, to: f32) -> u32 {
+    let clicks: u32 = 0
+    for i in 0..=20u64 {
+        let e = r.p.poke(over(r.p, id, 0.0, from + (to - from) * i.to_f32() / 20.0))
+        if clicked(e, id) { clicks += 1 }
+        r.p.update(mut r.w, DT, 0)
+    }
+    clicks
+}
+
+test "a ray at a rotated panel finds the element it points at" {
+    let r = rig(askew())
+    let eye = r.p.pose().point(math.Vec3.new(0.2, 0.3, 0.9))
+    for id in [r.left, r.right, r.mute, r.volume] {
+        let e = r.p.pointer(eye, over(r.p, id, 0.0, RAISE).sub(eye), false)
+        assert e is .Some(v) && v == Event.Hover(id)
+        r.p.update(mut r.w, DT, 0)
+    }
+    // The gap between the two buttons belongs to neither.
+    let a = r.p.rect(r.left)
+    let gap = over(r.p, r.left, a.w * 0.5 + 0.004, RAISE)
+    assert r.p.pointer(eye, gap.sub(eye), false).is_none()
+    assert r.p.hit(eye, gap.sub(eye)).is_some()
+}
+
+test "a pointer clicks on release, and sliding off cancels" {
+    let r = rig(askew())
+    let eye = r.p.pose().point(math.Vec3.new(0.0, 0.0, 1.0))
+    let on = over(r.p, r.left, 0.0, RAISE).sub(eye)
+    let off = over(r.p, r.right, 0.0, RAISE).sub(eye)
+    let _ = r.p.pointer(eye, on, false)
+    let down = r.p.pointer(eye, on, true)
+    assert down is .Some(v) && v == Event.Press(r.left)
+    assert r.p.pointer(eye, on, true).is_none()
+    assert clicked(r.p.pointer(eye, on, false), r.left)
+    let _ = r.p.pointer(eye, on, true)
+    let _ = r.p.pointer(eye, off, true)
+    assert r.p.pointer(eye, off, false).is_none()
+}
+
+test "a trigger already down when it reaches a button does not press it" {
+    let r = rig(askew())
+    let eye = r.p.pose().point(math.Vec3.new(0.0, 0.0, 1.0))
+    let away = eye.sub(r.p.pose().pos)
+    let on = over(r.p, r.left, 0.0, RAISE).sub(eye)
+    let _ = r.p.pointer(eye, away, true)
+    assert r.p.pointer(eye, on, true).is_none()
+    assert r.p.pointer(eye, on, false) is .Some(v) && v == Event.Hover(r.left)
+}
+
+test "two hands do not press each other's buttons" {
+    let r = rig(askew())
+    let eye = r.p.pose().point(math.Vec3.new(0.0, 0.0, 1.0))
+    let a = over(r.p, r.left, 0.0, RAISE).sub(eye)
+    let b = over(r.p, r.right, 0.0, RAISE).sub(eye)
+    let presses: u32 = 0
+    for i in 0..10u64 {
+        // The left hand only points; the right one holds its trigger from the second frame.
+        let _ = r.p.pointer_from(0, eye, a, false)
+        if r.p.pointer_from(1, eye, b, i > 0) is .Some(v) && v == Event.Press(r.right) { presses += 1 }
+        r.p.update(mut r.w, DT, 0)
+    }
+    assert presses == 1
+}
+
+test "a ray from behind passes through" {
+    let r = rig(askew())
+    let back = over(r.p, r.left, 0.0, -0.5)
+    let dir = over(r.p, r.left, 0.0, 0.0).sub(back)
+    assert r.p.pointer(back, dir, false).is_none()
+    assert r.p.pointer(back, dir, true).is_none()
+    assert r.p.hit(back, dir).is_none()
+}
+
+test "a poke clicks once, then again only after drawing back" {
+    let r = rig(askew())
+    assert push(mut r, r.left, 0.05, 0.001) == 1
+    // Trembling at the bottom, short of drawing back.
+    assert push(mut r, r.left, 0.001, 0.006) == 0
+    assert push(mut r, r.left, 0.006, 0.0) == 0
+    assert push(mut r, r.left, 0.0, 0.03) == 0
+    assert push(mut r, r.left, 0.03, 0.0) == 1
+}
+
+test "a shallow touch presses without clicking" {
+    let r = rig(askew())
+    assert push(mut r, r.left, 0.05, RAISE - TRIP + 0.001) == 0
+}
+
+test "a poke from behind does nothing" {
+    let r = rig(askew())
+    assert push(mut r, r.left, -0.06, 0.004) == 0
+    assert push(mut r, r.left, 0.004, -0.06) == 0
+    // Nor does one that slips in past the edge and moves across under the caps.
+    let far = r.p.extent().x
+    let _ = r.p.poke(over(r.p, r.left, -far, -0.01))
+    r.p.update(mut r.w, DT, 0)
+    for i in 0..40u64 {
+        assert r.p.poke(over(r.p, r.left, -far + far * i.to_f32() / 39.0, 0.001)).is_none()
+        r.p.update(mut r.w, DT, 0)
+    }
+}
+
+test "a finger too fast to be seen touching still clicks what it went through" {
+    let r = rig(askew())
+    let _ = r.p.poke(over(r.p, r.right, 0.0, 0.05))
+    r.p.update(mut r.w, DT, 0)
+    assert clicked(r.p.poke(over(r.p, r.right, 0.0, -0.03)), r.right)
+}
+
+test "a hand found again inside the panel presses nothing" {
+    let r = rig(askew())
+    let _ = r.p.poke(over(r.p, r.left, 0.0, 0.05))
+    r.p.update(mut r.w, DT, 0)
+    r.p.update(mut r.w, DT, 0)
+    assert r.p.poke(over(r.p, r.left, 0.0, 0.0)).is_none()
+    assert r.p.poke(over(r.p, r.left, 0.0, -0.001)).is_none()
+}
+
+test "a finger drags a slider from end to end" {
+    let r = rig(askew())
+    let half = r.p.rect(r.volume).w * 0.5
+    let _ = r.p.poke(over(r.p, r.volume, 0.0, 0.03))
+    let last: f32 = -1.0
+    for i in 0..=30u64 {
+        let e = r.p.poke(over(r.p, r.volume, half * i.to_f32() / 30.0, 0.002))
+        if e is .Some(v) && v is .Slide { value, .. } { assert value > last; last = value }
+        r.p.update(mut r.w, DT, 0)
+    }
+    assert last == 10.0 && r.p.value(r.volume) == 10.0
+}
+
+test "a poked toggle flips, and a disabled one does not" {
+    let r = rig(askew())
+    let _ = push(mut r, r.mute, 0.05, 0.0)
+    assert r.p.on(r.mute)
+    r.p.enable(mut r.w, r.mute, false)
+    let _ = push(mut r, r.mute, 0.05, 0.0)
+    assert r.p.on(r.mute)
+}
+
+test "a menu opened by a trigger ignores that press" {
+    let r = rig(askew())
+    let eye = r.p.pose().point(math.Vec3.new(0.0, 0.0, 1.0))
+    let on = over(r.p, r.left, 0.0, RAISE).sub(eye)
+    r.p.show(mut r.w, false)
+    assert r.p.pointer(eye, on, true).is_none()
+    r.p.show(mut r.w, true)
+    assert r.p.pointer(eye, on, true).is_none()
+    assert !clicked(r.p.pointer(eye, on, false), r.left)
+}
+
+test "rows and columns fill the panel without overlap" {
+    let r = rig(bxr.input.Pose.IDENTITY)
+    let a = r.p.rect(r.left)
+    let b = r.p.rect(r.right)
+    let style = PanelStyle {}
+    assert close(a.w, b.w) && close(a.w + b.w + 0.008, style.width - style.padding * 2.0)
+    assert close(a.x + a.w * 0.5 + 0.008, b.x - b.w * 0.5) && close(a.y, b.y)
+    assert r.p.rect(r.mute).y - r.p.rect(r.mute).h * 0.5 > r.p.rect(r.volume).y + r.p.rect(r.volume).h * 0.5
+    assert a.y - a.h * 0.5 >= -r.p.extent().y * 0.5 + style.padding - 0.0002
+}
+
+test "words that wrap make their panel taller, and controls keep a pokeable size" {
+    let w = bxr.World.new()
+    let kit = Kit.new(mut w, Theme {})
+    let heights: [f32; 2] = [0.0; 2]
+    for i in 0..2u64 {
+        let p = Panel.new(kit, PanelStyle { width: 0.2 })
+        let _ = p.label(if i == 0 { "Short" } else { "Long enough that it has to run onto a second line" })
+        let tiny = p.button("x")
+        p.size(tiny, .Fixed(0.01), .Fixed(0.01))
+        p.build(mut w, bxr.input.Pose.IDENTITY)
+        assert p.rect(tiny).w == MIN_TARGET && p.rect(tiny).h == MIN_TARGET
+        heights[i] = p.extent().y
+        p.despawn(mut w)
+    }
+    assert heights[1] > heights[0] + kit.theme.body
+    assert w.count() == 0
+}
+
+test "a panel in use allocates nothing, and everything shares nine draws" {
+    let r = rig(bxr.input.Pose { pos: math.Vec3.new(-0.15, 1.5, -0.8), rot: math.Quat.IDENTITY })
+    let other = Panel.new(r.p.kit, PanelStyle {})
+    let play = other.primary("Play")
+    let loading = other.progress(0.3)
+    other.build(mut r.w, bxr.input.Pose { pos: math.Vec3.new(0.15, 1.5, -0.8), rot: math.Quat.IDENTITY })
+    r.p.set_on(r.mute, true)
+    r.p.update(mut r.w, DT, 0)
+    assert frame(mut r.w).1 == 9
+    let eye = math.Vec3.new(0.0, 1.5, 0.0)
+    let head = bxr.input.Pose { pos: eye, rot: math.Quat.IDENTITY }
+    let before = std.perf.heap_allocs()
+    for i in 0..60u64 {
+        let _ = r.p.poke(over(r.p, r.left, 0.0, 0.03 - (i % 10).to_f32() * 0.003))
+        let _ = other.pointer(eye, over(other, play, 0.0, RAISE).sub(eye), i % 7 < 3)
+        other.set_value(loading, i.to_f32() / 60.0)
+        other.follow(head, DT, Follow {})
+        r.p.update(mut r.w, DT, 0)
+        // Clear lenses swap the theme halfway.
+        other.update(mut r.w, DT, if i < 30 { bxr.abi.BLEND_OPAQUE } else { bxr.abi.BLEND_ADDITIVE })
+    }
+    assert std.perf.heap_allocs() == before
+}
+
+test "a following panel stays put for a glance and comes along for a turn" {
+    let r = rig(bxr.input.Pose { pos: math.Vec3.new(0.0, 1.48, -0.7), rot: math.Quat.IDENTITY })
+    let eye = math.Vec3.new(0.0, 1.6, 0.0)
+    let glance = bxr.input.Pose { pos: eye, rot: math.Quat.from_rotation_y(0.3) }
+    for i in 0..60u64 { r.p.follow(glance, DT, Follow {}) }
+    assert r.p.pose().pos.distance(math.Vec3.new(0.0, 1.48, -0.7)) < 0.001
+    // Right round: it must swing past, never through, the head.
+    let turned = bxr.input.Pose { pos: eye, rot: math.Quat.from_rotation_y(3.0) }
+    for i in 0..300u64 {
+        r.p.follow(turned, DT, Follow {})
+        assert r.p.pose().pos.distance(eye) > 0.5
+    }
+    let ahead = turned.forward()
+    assert r.p.pose().pos.sub(eye).normalize_or_zero().dot(ahead) > 0.95
+    assert r.p.faces(eye)
+}
+
+test "a wrist panel lies on the back of the hand and reads along the arm" {
+    let r = rig(bxr.input.Pose.IDENTITY)
+    let joint = askew()
+    for hand in [0u32, 1] {
+        r.p.wrist(joint, hand)
+        let q = r.p.pose().rot
+        assert q.mul_vec3(math.Vec3.Z).distance(joint.rot.mul_vec3(math.Vec3.Y)) < 0.001
+        // The left hand's fingers point right as its owner reads it, the right hand's left.
+        let fingers = joint.forward().scale(if hand == 0 { 1.0 } else { -1.0 })
+        assert q.mul_vec3(math.Vec3.X).distance(fingers) < 0.001
+    }
+}
+
+/// WCAG contrast between two displayed colours.
+fn contrast(a: u32, b: u32) -> f32 {
+    let x = shine(a) + 0.05
+    let y = shine(b) + 0.05
+    std.f32.max(x, y) / std.f32.min(x, y)
+}
+
+/// Relative luminance, through the renderer's curve and back.
+fn shine(hex: u32) -> f32 {
+    let c = light(hex, 1.0)
+    let d = c.div(c.add(math.Vec3.ONE))
+    d.x * 0.2126 + d.y * 0.7152 + d.z * 0.0722
+}
+
+test "words stand out from every surface they sit on" {
+    let t = Theme.for_blend(bxr.abi.BLEND_ALPHA)
+    assert contrast(t.ink, t.surface) > 7.0 && contrast(t.ink, t.raised) > 7.0
+    assert contrast(t.ink, t.hover) > 4.5 && contrast(t.muted, t.surface) > 4.5
+    assert contrast(t.on_primary, t.primary) > 4.5 && contrast(t.fill, t.surface) > 3.0
+}
+
+test "through clear lenses surfaces give off almost no light and lines carry the shape" {
+    let t = Theme.for_blend(bxr.abi.BLEND_ADDITIVE)
+    for dark in [t.surface, t.raised, t.primary] { assert shine(dark) < 0.02 }
+    for bright in [t.ink, t.muted, t.edge, t.track, t.fill, t.primary_edge] { assert shine(bright) > 0.3 }
+    assert shine(t.hover) > shine(t.raised) && shine(t.edge_hover) > shine(t.edge)
+}

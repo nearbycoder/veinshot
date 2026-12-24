@@ -1,0 +1,180 @@
+/// Scrolling by hand: how far down in something tall the view is, and what a hand does to that. It draws
+/// nothing. Whoever owns the content puts it at [`Scroller.at`], and draws a bar from [`Scroller.thumb`].
+///
+/// ```blood
+/// let down = if touching { s.finger(i, tip.z) } else { trigger }
+/// if s.hand(i, at, over, down, f.dt) is .Some(tap) { open_what_is_at(tap) }
+/// s.step(f.dt)
+/// ```
+///
+/// Lengths are metres on the panel, and go down from the top edge of the view.
+namespace bxr.ui
+
+/// What of a scrolling view a hand is on.
+@derive(Copy, Eq)
+pub enum ScrollPart { Outside, Content, Bar }
+
+/// A press that moves less than this is a tap. A pinch pulls a ray along by about a centimetre as it closes.
+const STILL: f32 = 0.014
+/// A fingertip closer than this touches, and it lets go a little farther out, or it would tremble between
+/// the two.
+const TOUCH: f32 = 0.004
+const LEAVE: f32 = 0.011
+/// Deeper than this it has gone through.
+const THROUGH: f32 = -0.06
+/// How quickly it comes to rest after a push, per second, and when it has.
+const DRAG: f32 = 3.2
+const REST: f32 = 0.004
+/// The thumb is never shorter than what can be taken hold of.
+const SHORTEST: f32 = 0.040
+
+const NOBODY: u64 = 99
+
+@derive(Copy)
+pub struct Scroller {
+    /// How far down the view's top edge is.
+    pub at: f32 = 0.0
+    /// The heights of the view and of all there is.
+    pub room: f32 = 0.0
+    pub all: f32 = 0.0
+    /// How long the bar is, or 0 when it is as long as the view is high.
+    pub bar: f32 = 0.0
+    priv speed: f32 = 0.0
+    /// The hand that holds it, and by what.
+    priv holder: u64 = 99
+    priv part: ScrollPart = ScrollPart.Outside
+    /// Where that hand was a frame ago, how far it has gone at most, and where it began.
+    priv last: math.Vec2 = math.Vec2.ZERO
+    priv from: math.Vec2 = math.Vec2.ZERO
+    priv far: f32 = 0.0
+    /// It moves along with the hand, which has gone too far for a tap.
+    priv dragging: bool = false
+    /// The press only stopped what was still moving.
+    priv caught: bool = false
+    priv down: [bool; 2] = [false; 2]
+    /// A finger that has been in front, and so isn't one that came through from behind.
+    priv front: [bool; 2] = [false; 2]
+    priv deep: [bool; 2] = [false; 2]
+}
+
+/// For a view `room` high, with a bar that is `bar`.
+pub fn Scroller.new(room: f32, bar: f32) -> Scroller { Scroller { room, bar } }
+
+/// The farthest down it goes.
+pub fn Scroller.end(s: Scroller) -> f32 { std.f32.max(s.all - s.room, 0.0) }
+
+pub fn Scroller.at_end(s: Scroller) -> bool { s.at >= s.end() - 0.002 }
+
+/// Whether a hand holds it, or it is still on its way.
+pub fn Scroller.moving(s: Scroller) -> bool { s.dragging || s.speed != 0.0 }
+
+pub fn Scroller.held_by(s: Scroller, i: u64) -> bool { s.holder == i }
+
+/// Goes to a place at once.
+pub fn Scroller.go(mut s: Scroller, at: f32) {
+    s.speed = 0.0
+    s.at = std.f32.clamp(at, 0.0, s.end())
+}
+
+/// Goes to a place without letting go of it: for when something was put in above what is in view.
+pub fn Scroller.shift(mut s: Scroller, at: f32) { s.at = std.f32.clamp(at, 0.0, s.end()) }
+
+/// Whether finger `i`, `z` metres in front of the panel, touches it. It has to come from the front.
+pub fn Scroller.finger(mut s: Scroller, i: u64, z: f32) -> bool {
+    if z > LEAVE || z < THROUGH {
+        s.front[i] = z > LEAVE
+        s.deep[i] = false
+    } else if z < TOUCH && s.front[i] { s.deep[i] = true }
+    s.deep[i]
+}
+
+/// Hand `i` is at `at`, on `part`, and presses or doesn't. Call it every frame the hand is near. What
+/// begins on the view goes on wherever the hand goes. Returns where a tap was.
+pub fn Scroller.hand(mut s: Scroller, i: u64, at: math.Vec2, part: ScrollPart, down: bool, dt: f32) -> Option<math.Vec2> {
+    let began = down && !s.down[i]
+    s.down[i] = down
+    if s.holder != i {
+        if !began || part == .Outside || s.holder != NOBODY { return .None }
+        s.holder = i
+        s.part = part
+        s.caught = s.speed.abs() > 0.03
+        s.speed = 0.0
+        s.dragging = part == .Bar
+        s.from = at
+        s.last = at
+        s.far = 0.0
+        // Beside the thumb, it comes to the hand.
+        if part == .Bar {
+            let t = s.thumb(s.length())
+            if at.y < t.0 || at.y > t.1 { s.along(at.y - (t.1 - t.0) * 0.5) }
+        }
+        return .None
+    }
+    if !down {
+        s.holder = NOBODY
+        if s.dragging { s.dragging = false; if s.part == .Bar { s.speed = 0.0 }; return .None }
+        return if s.caught || s.part != .Content { Option<math.Vec2>.None } else { .Some(s.from) }
+    }
+    let by = at.y - s.last.y
+    s.last = at
+    s.far = std.f32.max(s.far, at.distance(s.from))
+    if !s.dragging {
+        if s.far < STILL { return .None }
+        // From here on, so that it doesn't jump by what it took to get going.
+        s.dragging = true
+        return .None
+    }
+    let was = s.at
+    if s.part == .Bar {
+        let t = s.thumb(s.length())
+        s.along(t.0 + by)
+        return .None
+    }
+    s.at = std.f32.clamp(s.at - by, 0.0, s.end())
+    if dt > 0.0 { s.speed += ((s.at - was) / dt - s.speed) * 0.35 }
+    .None
+}
+
+/// Hand `i` has gone. That isn't a tap.
+pub fn Scroller.lose(mut s: Scroller, i: u64) {
+    s.down[i] = false
+    s.front[i] = false
+    s.deep[i] = false
+    if s.holder != i { return }
+    s.holder = NOBODY
+    s.dragging = false
+}
+
+/// A stick turns it. `y` is positive towards the person, which is down.
+pub fn Scroller.stick(mut s: Scroller, y: f32, dt: f32) {
+    if y == 0.0 || s.holder != NOBODY { return }
+    s.go(s.at + y * y.abs() * 0.75 * dt)
+}
+
+/// Lets it run on after a push. Call it once a frame.
+pub fn Scroller.step(mut s: Scroller, dt: f32) {
+    if s.holder != NOBODY { return }
+    s.at = std.f32.clamp(s.at, 0.0, s.end())
+    if s.speed == 0.0 { return }
+    let to = s.at + s.speed * dt
+    s.at = std.f32.clamp(to, 0.0, s.end())
+    s.speed *= std.f32.exp(-dt * DRAG)
+    if s.speed.abs() < REST || s.at != to { s.speed = 0.0 }
+}
+
+/// The top and bottom of the thumb on a bar `long` metres high.
+pub fn Scroller.thumb(s: Scroller, long: f32) -> (f32, f32) {
+    if s.all <= s.room { return (0.0, long) }
+    let size = std.f32.clamp(long * s.room / s.all, SHORTEST, long)
+    let top = (long - size) * s.at / s.end()
+    (top, top + size)
+}
+
+priv fn Scroller.length(s: Scroller) -> f32 { if s.bar > 0.0 { s.bar } else { s.room } }
+
+/// Puts the thumb's top edge at `top`.
+priv fn Scroller.along(mut s: Scroller, top: f32) {
+    let t = s.thumb(s.length())
+    let free = s.length() - (t.1 - t.0)
+    if free > 0.0001 { s.at = std.f32.clamp(top / free, 0.0, 1.0) * s.end() }
+}

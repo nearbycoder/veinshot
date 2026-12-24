@@ -1,0 +1,292 @@
+/// The armory turntable and the player's hand use exactly the same model.
+/// A weapon points down -Z, the grip is at the origin and the sights are above it.
+namespace veinshot
+
+struct Gun {
+    root: bxr.Entity = ROOT
+    drum: bxr.Entity = ROOT
+    slide: bxr.Entity = ROOT
+    hand: bxr.Entity = ROOT
+    flare: bxr.Entity = ROOT
+    shells: Vec<bxr.Entity> = []
+    index: u64 = NONE
+    left: bool = false
+    muzzle: math.Vec3 = ORIGIN
+    length: f32 = 0.29
+}
+
+fn gun_color(id: u64) -> u32 {
+    let colors = [RED,EMBER,0x07ceffu32,AMBER,0x46ff34u32,BLUE,0xbf26ffu32,0xff044bu32]
+    colors[id]
+}
+
+fn Gun.equip(mut g: Gun, mut w: bxr.World, a: Art, id: u64, left: bool) {
+    if g.index == id && g.left == left { return }
+    g.left = left
+    w.despawn(g.root)
+    g.index = id
+    g.shells.clear()
+    let root = a.node(mut w)
+    g.root = root
+    let mount = a.node(mut w,root,v(0.0,0.059,-0.058))
+    g.slide = mount
+    let drum = a.node(mut w,mount)
+    g.drum = drum
+    let lengths = [0.291f32,0.344,0.483,0.227,0.303,0.348,0.502,0.309]
+    g.length = lengths[id]
+    let tint = gun_color(id)
+    let trim: u32 = if id == STITCH || id == ARC || id == ECHO { NICKEL } else { GOLD }
+    let plate: u32 = if id == PIKE || id == ECHO { 0x775a7a } else if id == HORNET { 0x644026 } else { 0x363542 }
+    // A layered curved grip with a brass backstrap, inset cheek plates and bolts.
+    let grip = ry(-1.5708)
+    a.part(mut w,root,GRIP,METAL,trim,v(0.0,-0.029,0.003),v(0.087,0.146,0.039),grip)
+    a.part(mut w,root,GRIP,LEATHER,0x251511,v(0.0,-0.029,0.007),v(0.079,0.139,0.044),grip)
+    a.part(mut w,root,GRIP,GILT,BRASS,v(0.0,-0.032,0.009),v(0.062,0.123,0.046),grip)
+    for s in [-1.0f32,1.0] {
+        for j in [-1.0f32,1.0] {
+            a.part(mut w,root,HEX,METAL,trim,v(s*0.023,-0.026+j*0.036,-j*0.012),v(0.009,0.004,0.009),rz(1.57))
+        }
+    }
+    a.part(mut w,root,BEVEL,METAL,IRON,v(0.0,0.035,-0.044),v(0.052,0.058,0.16))
+    a.part(mut w,root,RIM,METAL,trim,v(0.0,0.004,-0.061),v(0.058,0.132,0.085),rz(1.57))
+    a.part(mut w,root,BEVEL,METAL,STEEL,v(0.0,0.003,-0.048),v(0.011,0.037,0.015),rx(-0.37))
+    a.part(mut w,root,BEVEL,METAL,trim,v(0.0,0.069,0.039),v(0.017,0.051,0.021),rx(0.57))
+    a.part(mut w,root,BEVEL,METAL,IRON,v(0.0,0.091,0.051),v(0.029,0.012,0.022),rx(0.34))
+    // Raised rails and horn-shaped rear sight.
+    a.part(mut w,mount,BEVEL,METAL,plate,v(0.0,0.034,-0.051),v(0.041,0.018,0.262))
+    a.part(mut w,mount,BOX,METAL,trim,v(0.0,0.039,-0.051),v(0.042,0.003,0.258))
+    for s in [-1.0f32,1.0] {
+        a.part(mut w,mount,BEVEL,METAL,IRON,v(0.013*s,0.05,0.073),v(0.013,0.015,0.018))
+        a.part(mut w,mount,BOX,LIGHT,tint,v(0.011*s,0.052,0.083),v(0.006,0.005,0.003))
+        a.part(mut w,mount,BEVEL,GILT,trim,v(0.023*s,0.004,0.064),v(0.014,0.068,0.049))
+        a.part(mut w,mount,DROP,BRIGHT,tint,v(0.032*s,0.006,0.065),v(0.016,0.028,0.004),grip)
+    }
+    a.part(mut w,mount,BEVEL,METAL,IRON,v(0.0,0.0,0.071),v(0.043,0.063,0.046))
+    a.part(mut w,mount,BEVEL,GILT,BRASS,v(0.0,0.0,0.095),v(0.041,0.053,0.006))
+    a.part(mut w,mount,DROP,BRIGHT,tint,v(0.0,0.0,0.1),v(0.015,0.025,0.004))
+    if id == VESPER || id == ECHO || id == MORTAR {
+        let radius: f32 = if id == MORTAR { 0.055 } else { 0.038 }
+        a.part(mut w,drum,ROD,METAL,IRON,ORIGIN,v(1.68*radius,0.104,1.68*radius),face())
+        for z in [-0.05f32,-0.039,0.039,0.05] {
+            a.part(mut w,drum,ROD,METAL,trim,v(0.0,0.0,z),v(2.03*radius,0.008,2.03*radius),face())
+        }
+        for i in 0..6u64 {
+            let turn = rz(i.to_f32()*1.047198)
+            let p = turn.mul_vec3(v(0.0,0.72*radius,0.0))
+            a.part(mut w,drum,ROD,METAL,BLACK,p,v(0.6*radius,0.096,0.6*radius),face())
+            let cap = a.put(mut w,drum,ROD,CRYSTAL,tint,p.scale(1.13),v(0.48*radius,0.075,0.48*radius),face())
+            g.shells.push(cap)
+            a.part(mut w,drum,ROD,METAL,GOLD,p.add(v(0.0,0.0,0.054)),v(radius*0.44,0.004,radius*0.44),face())
+            let rib = turn.mul_vec3(v(0.49*radius,0.84*radius,0.0))
+            a.part(mut w,drum,BEVEL,METAL,trim,rib,v(0.004,0.005,0.087),turn)
+        }
+    } else {
+        a.part(mut w,drum,BEVEL,METAL,plate,ORIGIN,v(0.071,0.074,0.134))
+        a.part(mut w,drum,BEVEL,GILT,trim,ORIGIN,v(0.073,0.054,0.101))
+        for side in [-1.0f32,1.0] {
+            for j in 0..4u64 {
+                let pos = v(0.038*side,0.0,-0.043+j.to_f32()*0.025)
+                a.part(mut w,drum,BEVEL,METAL,BLACK,pos,v(0.006,0.051,0.021),rx(0.24))
+                g.shells.push(a.put(mut w,drum,BEVEL,CRYSTAL,tint,pos,v(0.008,0.041,0.012),rx(0.24)))
+            }
+        }
+    }
+    let length = g.length-0.14
+    let center = -length*0.5 - 0.073
+    if id == CHOIR || id == ECHO {
+        for s in [-1.0f32,1.0] {
+            barrel(mut w,a,mount,v(0.024*s,0.011,center),length,if id == CHOIR { 0.049 } else { 0.033 },trim,tint)
+        }
+    } else if id == MORTAR {
+        barrel(mut w,a,mount,v(0.0,0.0,center),length,0.103,trim,tint)
+        a.part(mut w,mount,GEAR,METAL,IRON,v(0.0,0.0,center-0.027),v(0.139,0.139,0.042))
+        a.part(mut w,mount,ROD,CRYSTAL,tint,v(0.0,-0.003,center),v(0.11,0.038,0.11),face())
+    } else {
+        barrel(mut w,a,mount,v(0.0,0.01,center),length,if id == HORNET { 0.031 } else { 0.044 },trim,tint)
+        a.part(mut w,mount,BEVEL,METAL,plate,v(0.0,0.025,center),v(0.038,0.033,length))
+        for s in [-1.0f32,1.0] {
+            a.part(mut w,mount,BOX,GILT,trim,v(0.0193*s,0.026,center),v(0.002,0.021,length*0.916))
+        }
+        a.part(mut w,mount,ROD,METAL,IRON,v(0.0,-0.018,center+0.023),v(0.019,length-0.018,0.019),face())
+    }
+    if id == PIKE || id == STITCH {
+        let far = center-0.073
+        a.part(mut w,mount,ROD,METAL,IRON,v(0.0,0.064,-0.03),v(0.047,0.203,0.047),face())
+        a.part(mut w,mount,ROD,METAL,trim,v(0.0,0.064,0.043),v(0.062,0.042,0.062),face())
+        a.part(mut w,mount,DISK,BRIGHT,tint,v(0.0,0.064,0.072),size(0.033),face())
+        for k in 0..6u64 {
+            a.part(mut w,mount,HEX,METAL,trim,v(0.0,0.008,far+k.to_f32()*0.027),v(0.071,0.013,0.071),face())
+        }
+        if id == PIKE {
+            a.part(mut w,mount,BLADE,GILT,GOLD,v(0.0,-0.048,far-0.031),v(0.054,0.302,0.013),grip.mul(rz(1.57)))
+        }
+    } else if id == ARC {
+        for i in 0..5u64 {
+            let at = v(0.0,0.011,center-0.06+i.to_f32()*0.026)
+            a.part(mut w,mount,RIM,BRIGHT,BLUE,at,size(0.071+0.014*i.to_f32()),face())
+        }
+    } else if id == HORNET {
+        a.part(mut w,mount,BEVEL,METAL,IRON,v(0.0,-0.071,-0.037),v(0.042,0.144,0.052),rx(-0.18))
+        a.part(mut w,mount,BEVEL,GILT,GOLD,v(0.0,-0.14,-0.028),v(0.061,0.018,0.067))
+    } else if id == CHOIR {
+        a.part(mut w,mount,BEVEL,LEATHER,0x4a210f,v(0.0,-0.026,center+0.021),v(0.091,0.046,0.131))
+        for i in 0..6u64 { a.part(mut w,mount,BOX,METAL,BRASS,v(0.0,-0.025,center-0.023+i.to_f32()*0.016),v(0.096,0.051,0.006)) }
+    }
+    a.part(mut w,mount,BEVEL,METAL,trim,v(0.0,0.043,center-length*0.42),v(0.009,0.024,0.026))
+    a.part(mut w,mount,BOX,LIGHT,tint,v(0.0,0.052,center-length*0.42+0.014),size(0.006))
+    // Each family has a readable profile from both the hand and the rack.
+    for side in [-1.0f32,1.0] {
+        let q = ry(1.5708*side)
+        let rivet = rz(side*1.5708)
+        for y in [-0.016f32,0.024] {
+            a.part(mut w,mount,ROD,METAL,trim,v(0.03*side,y,0.079),v(0.006,0.004,0.006),rivet)
+        }
+        let heel = v(0.025*side,-0.063,0.018)
+        a.part(mut w,root,ROD,METAL,IRON,heel,v(0.026,0.006,0.026),rivet)
+        a.part(mut w,root,RIM,METAL,trim,heel.add(v(0.003*side,0.0,0.0)),size(0.027),rivet)
+        a.part(mut w,root,DROP,CRYSTAL,tint,heel.add(v(0.005*side,0.0,0.0)),v(0.011,0.018,0.003),q)
+        if id == CHOIR {
+            // An organ stop above each chamber, under a pierced heat shield.
+            for i in 0..4u64 {
+                let p = v(side*0.029,0.028,center+0.071-i.to_f32()*0.027)
+                let lift = 0.057-i.to_f32()*0.009
+                a.part(mut w,mount,ROD,GILT,GOLD,p,v(0.02,lift,0.02))
+                a.part(mut w,mount,ROD,METAL,trim,p.add(v(0.0,lift*0.5,0.0)),v(0.025,0.006,0.025))
+            }
+            a.part(mut w,mount,BLADE,GILT,BRASS,v(0.031*side,-0.023,center-0.054),v(0.049,0.137,0.009),q.mul(rz(1.21*side)))
+        } else if id == HORNET {
+            a.part(mut w,mount,BEVEL,GILT,trim,v(side*0.021,-0.094,-0.033),v(0.009,0.081,0.043),rx(-0.18))
+            for i in 0..4u64 {
+                a.part(mut w,mount,BOX,METAL,BLACK,v(side*0.026,-0.057-i.to_f32()*0.018,-0.037+i.to_f32()*0.003),v(0.008,0.008,0.046),rx(-0.2))
+            }
+        } else if id == STITCH {
+            let p = v(side*0.027,-0.016,center-0.03)
+            a.part(mut w,mount,ROD,CRYSTAL,tint,p,v(0.017,length*0.62,0.017),face())
+            a.part(mut w,mount,SPIKE,METAL,NICKEL,p.add(v(0.0,0.0,-length*0.44)),v(0.021,0.11,0.021),rx(-1.57))
+        } else if id == MORTAR {
+            let p = v(side*0.038,-0.023,center)
+            a.part(mut w,mount,GEAR,METAL,BRASS,p,v(0.096,0.096,0.023),q)
+            a.part(mut w,mount,ORB,CRYSTAL,tint,p.add(v(side*0.019,0.0,0.0)),size(0.044))
+            a.part(mut w,mount,RIM,METAL,IRON,p.add(v(side*0.03,0.0,0.0)),size(0.051),rivet)
+        } else if id == ARC {
+            a.part(mut w,mount,BEVEL,GILT,NICKEL,v(side*0.051,0.003,center+0.012),v(0.012,0.012,0.173))
+            for i in 0..5u64 {
+                let at = v(side*(0.037+0.007*i.to_f32()),0.011,center-0.06+0.026*i.to_f32())
+                a.part(mut w,mount,ORB,METAL,GOLD,at,size(0.019))
+            }
+        } else if id == ECHO {
+            let p = v(side*0.035,-0.007,center)
+            a.part(mut w,mount,ROD,GILT,NICKEL,p,v(0.137,0.027,0.137),rivet)
+            a.part(mut w,mount,ROD,METAL,BLACK,p.add(v(side*0.013,0.0,0.0)),v(0.118,0.008,0.118),rivet)
+            a.part(mut w,mount,GEAR,METAL,GOLD,p.add(v(side*0.018,0.0,0.0)),v(0.099,0.099,0.008),q)
+            a.part(mut w,mount,RIM,LIGHT,tint,p.add(v(side*0.023,0.0,0.0)),size(0.08),rivet)
+            a.part(mut w,mount,BOX,METAL,NICKEL,p.add(v(side*0.026,0.017,0.0)),v(0.007,0.053,0.005),rx(-0.43))
+            a.part(mut w,mount,ORB,CRYSTAL,tint,p.add(v(side*0.025,0.0,0.0)),size(0.021))
+        } else if id == PIKE {
+            for i in 0..4u64 {
+                let t = i.to_f32()
+                let p = v(side*0.021,-0.006,center+0.067-0.036*t)
+                a.part(mut w,mount,HORN,METAL,BRASS,p,v(0.042,0.104-t*0.016,0.014),q.mul(rz(-0.63*side)))
+                a.part(mut w,mount,ORB,CRYSTAL,tint,p.add(v(side*0.011,0.0,0.0)),size(0.018))
+            }
+        } else {
+            for j in 0..3u64 {
+                let p = v(side*0.024,-0.01,center+0.017-j.to_f32()*0.026)
+                a.part(mut w,mount,BOX,METAL,NICKEL,p,v(0.005,0.03,0.007),rx(-0.56))
+            }
+        }
+    }
+    g.flare = a.node(mut w,mount,v(0.0,0.011,-g.length+0.014))
+    a.part(mut w,g.flare,ORB,MIST,AMBER,ORIGIN,size(0.41))
+    for i in 0..6u64 {
+        let q = rz(i.to_f32()*1.047198)
+        a.part(mut w,g.flare,SPIKE,LIGHT,if i%2 == 1 { GOLD } else { AMBER },q.mul_vec3(v(0.0,0.039,0.0)),v(0.034,0.12,0.041),q.mul(rx(-0.49)))
+    }
+    g.hand = a.node(mut w,root)
+    glove(mut w,a,g.hand,if left { -1.0 } else { 1.0 })
+}
+
+priv fn barrel(mut w: bxr.World, a: Art, e: bxr.Entity, at: math.Vec3, len: f32, diameter: f32, trim: u32, color: u32) {
+    let d = diameter
+    a.part(mut w,e,ROD,METAL,IRON,at,v(d,len,d),face())
+    a.part(mut w,e,ROD,GILT,trim,at,v(d*1.03,len*0.68,d*1.03),face())
+    for pct in [-0.5f32,-0.4,-0.31,0.34,0.47] {
+        a.part(mut w,e,ROD,METAL,trim,at.add(v(0.0,0.0,len*pct)),v(d*1.17,0.008,d*1.17),face())
+    }
+    a.part(mut w,e,ROD,BRIGHT,color,at.add(v(0.0,0.0,-len*0.44)),v(d*1.045,0.005,d*1.045),face())
+    a.part(mut w,e,ROD,VOID,BLACK,at.add(v(0.0,0.0,-len*0.5-0.004)),v(d*0.81,0.006,d*0.81),face())
+}
+
+priv fn glove(mut w: bxr.World, a: Art, e: bxr.Entity, side: f32) {
+    a.part(mut w,e,BEVEL,LEATHER,BLACK,v(0.025*side,-0.037,0.024),v(0.058,0.099,0.098),rx(-0.12))
+    for i in 0..3u64 {
+        let p = v(0.0,-0.02-i.to_f32()*0.022,-0.032+i.to_f32()*0.008)
+        a.part(mut w,e,BEVEL,LEATHER,BLACK,p,v(0.091,0.021,0.031))
+        a.part(mut w,e,BEVEL,METAL,IRON,p.add(v(0.032*side,0.0,-0.012)),v(0.034,0.019,0.016))
+    }
+    a.part(mut w,e,BEVEL,LEATHER,BLACK,v(0.026*side,0.001,-0.038),v(0.021,0.023,0.09))
+    a.part(mut w,e,BEVEL,LEATHER,BLACK,v(-0.026*side,-0.023,0.026),v(0.026,0.038,0.095),rx(0.32))
+    a.part(mut w,e,ROD,LEATHER,BLACK,v(0.014*side,-0.09,0.138),v(0.095,0.25,0.095),rx(-1.14))
+    a.part(mut w,e,HEX,GILT,BRASS,v(0.014*side,-0.066,0.084),v(0.103,0.049,0.103),rx(-1.14))
+    a.part(mut w,e,HEX,CLOTH,WINE,v(0.014*side,-0.113,0.174),v(0.12,0.127,0.12),rx(-1.14))
+}
+
+fn Gun.show(mut g: Gun, mut w: bxr.World, a: Art, r: Run, p: Profile, head: bxr.input.Pose,
+            aim: bxr.input.Pose, flat: bool, left: bool, active: bool, time: f32, lens: math.Mat4) {
+    g.equip(mut w,a,r.gun,left)
+    let viewer = r.state == VIEWER
+    let blend = p.options[OPT_FLASH] == 0
+    let still = p.options[OPT_MOTION] != 0
+    w.set_shown(g.root,viewer || (active && (r.state == PLAY || (flat && r.state == PAUSE))))
+    if !viewer && (!active || (r.state != PLAY && r.state != PAUSE)) { return }
+    let mirror: f32 = if left { -1.0 } else { 1.0 }
+    let kick = if still || viewer { 0.0f32 } else { r.recoil*r.recoil }
+    let load = if r.reloading > 0.0 && !viewer { (r.reloading/r.reload_time()*3.141592).sin() } else { 0.0f32 }
+    let tilt = if still { 0.0f32 } else { load }
+    let distance = if flat { 0.88f32 } else { 1.0f32 }
+    let pos = aim.pos
+    let rot = aim.rot
+    if viewer {
+        rot = ry(r.viewer_angle - 1.33).mul(rx(r.viewer_tilt+0.06)).mul(rz(-0.09))
+        let zoom = std.f32.min(4.13,1.65/(g.length+0.085))
+        pos = v(0.0,1.55,-2.0).sub(rot.mul_vec3(v(0.0,0.006,-g.length*0.404).scale(zoom)))
+        w.set_scale(g.root,size(zoom))
+    } else {
+        if flat {
+            let wobble = if still { 0.0f32 } else { 0.0021*(time*2.31).sin() }
+            // Keep the sights just under the firing lane on wide and tall displays.
+            // Only the hand eases towards the pointer. Shots use its exact ray.
+            let wide = 1.0 / std.f32.max(0.66,lens.x_axis.x)
+            let tall = 1.0 / std.f32.max(0.61,lens.y_axis.y)
+            let high = 0.094+0.34*tall+0.16*(g.length-0.29)
+            pos = head.point(v((0.041+wide*0.21)*mirror,-high+wobble-tilt*0.079,-0.34+kick*0.024))
+            let look = head.rot.inverse().mul_vec3(aim.forward())
+            let dir = v(look.x*0.37-0.14*mirror,clamp(look.y*0.32,-0.31,0.119)+0.032,-1.0).normalize_or_zero()
+            rot = head.rot.mul(math.Quat.from_rotation_arc(math.Vec3.NEG_Z,dir))
+        } else {
+            pos = aim.point(v(0.0,-0.067,-0.003+kick*0.026))
+        }
+        rot = rot.mul(rx(0.173*kick + tilt*0.63)).mul(rz(mirror*(-0.069+tilt*1.05)))
+        w.set_scale(g.root,size(distance))
+    }
+    w.set_pos(g.root,pos)
+    w.set_rot(g.root,rot)
+    w.set_pos(g.slide,v(0.0,0.059,-0.058+kick*0.025))
+    w.set_shown(g.hand,!viewer)
+    let revolver = r.gun == VESPER || r.gun == MORTAR || r.gun == ECHO
+    w.set_pos(g.drum,if revolver { v(-mirror*load*0.082,0.0,0.0) } else { v(0.0,-load*0.126,0.0) })
+    if revolver { w.set_rot(g.drum,rz((r.rounds.to_f32()+r.recoil)*1.047198 + load * 3.142)) }
+    let capacity = r.mag()
+    for i in 0..g.shells.len() {
+        let n = if revolver { i } else { i%4 }
+        let scale = if revolver { 6u64 } else { 4u64 }
+        w.set_shown(g.shells[i],viewer || n*capacity < r.rounds*scale)
+    }
+    w.set_shown(g.flare,!viewer && blend && r.recoil > 0.70)
+    g.muzzle = pos.add(rot.mul_vec3(v(0.0,0.071,-g.length-0.03).scale(distance)))
+    if viewer {
+        w.env.lamp = bxr.Lamp { pos: v(-0.57,2.64,-1.18), reach: 2.9, color: v(0.98,0.79,0.58) }
+    } else if blend && r.recoil > 0.16 {
+        w.env.lamp = bxr.Lamp { pos: g.muzzle, reach: 3.6, color: v(2.98,0.91,0.21).scale(r.recoil) }
+    } else { w.env.lamp = bxr.Lamp {} }
+}

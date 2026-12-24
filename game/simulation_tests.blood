@@ -1,0 +1,304 @@
+namespace veinshot
+
+priv fn aim(mut r: Run, mut p: Profile, target: math.Vec3) {
+    r.fire(mut p,eye(),target.sub(eye()).normalize_or_zero())
+}
+
+priv fn wait_for(mut r: Run, mut p: Profile, time: f32) {
+    let ticks = (time * 90.0 + 0.999).to_u64()
+    for i in 0..ticks { r.tick(mut p,1.0 / 90.0,eye()); r.arena.cues.clear() }
+}
+
+test "every chamber has a goal, a trophy and a shooting budget" {
+    for i in 0..ROOMS {
+        let a = build_room(i)
+        assert a.total > 0
+        assert a.total == a.left()
+        assert a.par > 0
+        let cups = 0u64
+        for p in a.pieces { if p.kind == RELIC { cups += 1 } }
+        assert cups == 1
+        assert (i % 6 == 5) == (a.boss != NONE)
+    }
+}
+
+test "three shots unlock the second chamber, stars, coins and a new run perk" {
+    let p = Profile {}
+    let r = Run.new()
+    r.begin(p,CAMPAIGN,1)
+    assert r.state == LOBBY
+    r.begin(p,CAMPAIGN,0)
+    for i in 0..3u64 {
+        let pos = r.arena.pieces[i].pos
+        aim(mut r,mut p,pos)
+        wait_for(mut r,mut p,0.35)
+    }
+    assert r.state == WON
+    assert r.stars == 3
+    assert p.coins == 7
+    assert p.cleared() == 1
+    let id = r.offers[0]
+    r.next(p,0)
+    assert r.boon[id] == 1 && r.room == 1
+}
+
+test "the first mirror really banks into the shield" {
+    let p = Profile {}
+    let r = Run.new()
+    r.open_room(p,4)
+    let shield = r.arena.pieces[0].pos
+    aim(mut r,mut p,shield)
+    assert r.arena.pieces[0].active && r.hits == 0
+    wait_for(mut r,mut p,0.4)
+    let mirror = r.arena.pieces[1].pos
+    aim(mut r,mut p,mirror)
+    assert !r.arena.pieces[0].active && r.rebounds == 1
+    assert p.has(2)
+}
+
+test "a chain reaction counts once per piece" {
+    let p = Profile {}
+    let r = Run.new()
+    r.open_room(p,3)
+    let barrel = r.arena.pieces[0].pos
+    aim(mut r,mut p,barrel)
+    assert r.kills == 4
+    assert r.state == WON
+    assert r.hits == 1 && p.has(3)
+}
+
+test "a missed throw returns to the gantry and the correct socket opens the gate" {
+    let p = Profile {}
+    let r = Run.new()
+    r.open_room(p,7)
+    let w = r.arena.pieces[0].pos
+    let dest = r.arena.pieces[1].pos
+    let dir = w.sub(eye()).normalize_or_zero()
+    assert r.arena.grab(1,eye(),dir)
+    r.arena.drag(eye(),v(-3.1,0.82,-5.8).sub(eye()).normalize_or_zero(),0.02)
+    r.arena.release(false)
+    wait_for(mut r,mut p,3.0)
+    assert !r.arena.pieces[1].lit
+    assert r.arena.grab(1,eye(),dir)
+    r.arena.drag(eye(),dest.sub(eye()).normalize_or_zero(),0.02)
+    r.arena.release(false)
+    wait_for(mut r,mut p,0.6)
+    assert r.arena.pieces[1].lit && !r.arena.pieces[2].active
+}
+
+test "an invalid or future save never indexes outside the profile" {
+    let data = [0u32; 128]
+    let p = Profile.decode(data)
+    assert p.cleared() == 0
+    p.coins = 15
+    p.levels[0] = 3
+    assert p.buy(0)
+    p.encode(mut data)
+    data[1] = 50000
+    data[18] = 8888
+    let q = Profile.decode(data)
+    assert q.cleared() == 1 && q.gun == 0 && q.ranks[0] == 1 && q.coins == 10
+    assert q.options[OPT_SKILL] == 1
+}
+
+/// A test player at the standard seated mark. It can only point at something
+/// visible, fire the starting revolver, wait, use focus, or drag along a gantry.
+/// This catches impossible mirror lanes and accidental overlaps after art edits.
+priv fn priority(r: Run, id: u64) -> u64 {
+    let piece = r.arena.pieces[id]
+    let k = piece.kind
+    if k == TURRET || k == BAT || k == SHADE && !r.protected(piece) { return 99 }
+    if k == WEIGHT { return 95 }
+    if k == KEY { return 89 }
+    if k == CRANK && !piece.lit { return 88 }
+    if k == BELL && piece.link == r.arena.next_bell { return 86 }
+    if k == GLASS { return 80 }
+    if k == ANVIL && !piece.lit { return 85 }
+    if k == KEG && r.arena.boss == NONE { return 90 }
+    if k == MIRROR && piece.phase < 0.1 {
+        let dir = piece.pos.sub(eye()).normalize_or_zero()
+        let outgoing = reflect(dir,piece.plane())
+        let next = r.arena.cast(piece.pos,outgoing,0.065,id)
+        if next.any() && !next.bolt && r.arena.pieces[next.id].goal() { return 82 }
+    }
+    if k == BOSS && r.arena.wards() > 0 { return 0 }
+    if r.protected(piece) { return 0 }
+    if piece.enemy() { return 76 }
+    if piece.goal() { return 65 }
+    0
+}
+
+priv fn decide(r: Run, want_cup: bool) -> u64 {
+    let best = 0u64
+    let chosen = NONE
+    for i in 0..r.arena.pieces.len() {
+        let p = r.arena.pieces[i]
+        if !p.solid() { continue }
+        let score = if want_cup && p.kind == RELIC { 110u64 } else { priority(r,i) }
+        if score <= best { continue }
+        let hit = r.arena.cast(eye(),p.pos.sub(eye()).normalize_or_zero(),0.065)
+        if hit.any() && !hit.bolt && hit.id == i { best = score; chosen = i }
+    }
+    chosen
+}
+
+priv fn exercise(n: u64, want_cup: bool, skill: u64, report: bool, daily_weapon: u64 = NONE) -> bool {
+    let p = Profile {}
+    let r = Run.new()
+    r.skill = skill
+    if daily_weapon != NONE {
+        r.mode = DAILY
+        while mix(r.seed + 81) % WEAPONS != daily_weapon { r.seed += 1 }
+    }
+    r.open_room(p,n)
+    r.hp = if skill == 0 { 9 } else if skill == 2 { 3 } else { 5 }
+    let limit = 6000u64
+    let cooldown = 0u64
+    for frame in 0..limit {
+        if r.state != PLAY { break }
+        r.tick(mut p,1.0/90.0,eye())
+        r.arena.cues.clear()
+        if cooldown > 0 { cooldown -= 1; continue }
+        if r.ready > 0.0 || r.reloading > 0.0 { continue }
+        // Defend against the nearest bolt on a collision course. Non-threatening
+        // flanking projectiles can pass by without spending a round.
+        let danger = NONE
+        let how_soon = 1.4f32
+        for i in 0..MAX_BOLTS {
+            let bolt = r.arena.bolts[i]
+            if bolt.ttl <= 0.0 { continue }
+            let d = eye().sub(bolt.pos)
+            let t = d.dot(bolt.velocity) / bolt.velocity.length_sq()
+            if t > 0.0 && t < how_soon && d.sub(bolt.velocity.scale(t)).length() < bolt.radius+0.155 {
+                danger = i
+                how_soon = t
+            }
+        }
+        if danger != NONE {
+            if r.focus <= 0.0 && r.meter >= 0.999 { r.activate(mut p) }
+            let at = r.arena.bolts[danger].pos
+            aim(mut r,mut p,at)
+            cooldown = 28
+            continue
+        }
+        let id = decide(r,want_cup)
+        if id == NONE { continue }
+        let q = r.arena.pieces[id]
+        if q.kind == WEIGHT {
+            let dir = q.pos.sub(eye()).normalize_or_zero()
+            if !r.arena.grab(1,eye(),dir) { continue }
+            for j in 0..r.arena.pieces.len() {
+                let socket = r.arena.pieces[j]
+                if socket.kind != SOCKET || socket.link != q.link { continue }
+                r.arena.drag(eye(),socket.pos.sub(eye()).normalize_or_zero(),0.02)
+            }
+            r.arena.release(false)
+            r.began = true
+        } else { aim(mut r,mut p,q.pos) }
+        cooldown = 31
+    }
+    let success = (r.state == WON || r.state == FINISHED) && (!want_cup || r.found)
+    if report || !success {
+        dbg("Room $n, gun ${r.gun}, clear $success, time ${r.time}, shots ${r.attempts}/${r.arena.par}, hp ${r.hp}, trophy ${r.found}")
+    }
+    if !success {
+        for piece in r.arena.pieces {
+            if !piece.active || piece.lit { continue }
+            dbg("  kind ${piece.kind}, hp ${piece.hp}, x ${piece.pos.x}, y ${piece.pos.y}")
+        }
+    }
+    success
+}
+
+test "all chambers and their chalices are reachable seated with an unmodified Vesper" {
+    let failures = 0u64
+    for i in 0..ROOMS {
+        if !exercise(i,true,1,true) { failures += 1 }
+    }
+    assert failures == 0
+}
+
+test "every daily weapon can clear every room from the seated mark" {
+    let failures = 0u64
+    for gun in 0..WEAPONS {
+        for i in 0..ROOMS {
+            if !exercise(i,false,1,false,gun) { failures += 1 }
+        }
+    }
+    assert failures == 0
+}
+
+test "one intercepted bolt breaks only its own volley and returns fire after room 18" {
+    let p = Profile {}
+    let r = Run.new()
+    for cleared in [0u64,6,18] {
+        for i in 0..cleared { p.levels[i] = 1 }
+        r.open_room(p,11)
+        let boss = r.arena.boss
+        for i in 0..r.arena.pieces.len() {
+            if r.arena.pieces[i].kind == WARD { r.arena.pieces[i].active = false }
+        }
+        let hp = r.arena.pieces[boss].hp
+        r.volley(boss,eye())
+        r.volley(boss,eye())
+        let at = r.arena.bolts[0].pos
+        r.rounds = 4
+        r.parry(mut p,Hit { id: 0, bolt: true, pos: at })
+        assert r.arena.bolts[0].ttl == 0.0
+        assert (r.arena.bolts[1].ttl == 0.0) == (cleared >= 6)
+        assert r.arena.bolts[2].ttl > 0.0 && r.arena.bolts[3].ttl > 0.0
+        assert (r.rounds == 5) == (cleared >= 6)
+        assert (r.arena.pieces[boss].hp == hp-1) == (cleared >= 18)
+    }
+}
+
+test "an echo cannot dislodge the crank after it aligns the reflector" {
+    let p = Profile { gun: ECHO }
+    let r = Run.new()
+    r.open_room(p,19)
+    let crank = r.arena.pieces[2].pos
+    aim(mut r,mut p,crank)
+    wait_for(mut r,mut p,0.45)
+    assert r.arena.pieces[2].lit && r.arena.pieces[1].phase == 0.0
+    let mirror = r.arena.pieces[1].pos
+    aim(mut r,mut p,mirror)
+    assert !r.arena.pieces[0].active
+}
+
+test "daily scores belong to the UTC date the run began even if it is now tomorrow" {
+    let p = Profile {}
+    let r = Run.new()
+    r.command(mut p,TODAY,20100)
+    r.begin(p,DAILY,0)
+    r.points = 9700
+    r.command(mut p,TODAY,20101)
+    r.finish(mut p,false)
+    assert p.day == 20100 && p.records[DAILY] == 9700
+    r.retry(p)
+    assert r.seed == 20101 && r.round == 0 && r.points == 0
+    r.points = 400
+    r.finish(mut p,false)
+    assert p.day == 20101 && p.records[DAILY] == 400
+}
+
+test "a clear grants its unlock once, while a replay can still improve its best stars" {
+    let p = Profile {}
+    let r = Run.new()
+    r.begin(p,CAMPAIGN,0)
+    r.attempts = 4
+    r.hits = 3
+    r.finish(mut p,true)
+    assert r.first_clear && p.levels[0] == 1
+    let coins = p.coins
+    r.retry(p)
+    r.attempts = 3
+    r.hits = 3
+    r.finish(mut p,true)
+    // Two new stars and the Clean hands badge pay two each.
+    assert !r.first_clear && p.levels[0] == 3 && p.has(1) && p.coins == coins+4
+    r.retry(p)
+    r.attempts = 3
+    r.hits = 3
+    r.finish(mut p,true)
+    assert !r.first_clear && p.coins == coins+4
+}

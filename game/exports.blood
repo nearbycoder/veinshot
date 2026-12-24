@@ -1,0 +1,207 @@
+namespace veinshot
+
+struct State {
+    world: bxr.World
+    game: Game
+}
+
+const STATE_KEY: std.hot.BoxKey<State> = std.hot.box_key<State>()
+
+priv fn open(h: u64) -> (std.hot.BoxLease<State>, State) {
+    match std.hot.try_box_ticket<State>(h, STATE_KEY) {
+        .Claimed(ticket) => std.hot.box_open<State>(move ticket)
+        .Invalid | .Busy => {
+            assert false
+            open(h)
+        }
+    }
+}
+
+priv fn close(move lease: std.hot.BoxLease<State>, move s: State) {
+    std.hot.box_restore<State>(move lease, move s)
+}
+
+@export("bxr_boot")
+pub fn bxr_boot(mut cfg: [u32]) -> u64 {
+    cfg[bxr.abi.CFG_VERSION] = bxr.abi.VERSION
+    cfg[bxr.abi.CFG_MAX_INSTANCES] = bxr.MAX_INSTANCES.to_u32()
+    cfg[bxr.abi.CFG_MAX_DRAWS] = bxr.MAX_DRAWS.to_u32()
+    cfg[bxr.abi.CFG_MAX_EVENTS] = bxr.MAX_EVENTS.to_u32()
+    cfg[bxr.abi.CFG_WANTS] = WANTS
+    cfg[bxr.abi.CFG_TARGET_HZ] = 90
+    let world = bxr.World.new()
+    let game = setup(mut world)
+    std.hot.box_new<State>(State {
+        world
+        game
+    })
+}
+
+@export("bxr_frame")
+pub fn bxr_frame(
+    h: u64, mut input: [f32],
+    mut out: [u32], mut inst: [f32], mut draws: [u32], mut events: [u32], mut env: [f32],
+) {
+    let (lease, s) = open(h)
+    let f = bxr.input.Frame.decode(input)
+    // The host draws and listens from the poses this puts back.
+    s.world.rig.apply(mut f)
+    bxr.input.write_views(f, mut input)
+    s.world.begin()
+    update(mut s.game, mut s.world, f)
+    s.world.finish(f, mut out, mut inst, mut draws, mut events, mut env)
+    close(move lease, move s)
+}
+
+@export("bxr_mesh_info")
+pub fn bxr_mesh_info(h: u64, id: u32, mut out: [u32]) {
+    let (lease, s) = open(h)
+    s.world.mesh_info(id, mut out)
+    close(move lease, move s)
+}
+
+@export("bxr_copy_mesh")
+pub fn bxr_copy_mesh(h: u64, id: u32, mut verts: [f32], mut indices: [u32]) {
+    let (lease, s) = open(h)
+    s.world.copy_mesh(id, mut verts, mut indices)
+    close(move lease, move s)
+}
+
+@export("bxr_copy_materials")
+pub fn bxr_copy_materials(h: u64, mut out: [f32]) {
+    let (lease, s) = open(h)
+    s.world.copy_materials(mut out)
+    close(move lease, move s)
+}
+
+@export("bxr_copy_text")
+pub fn bxr_copy_text(h: u64, id: u32, mut out: [u8]) -> u32 {
+    let (lease, s) = open(h)
+    let n = s.world.copy_text(id, mut out)
+    close(move lease, move s)
+    n
+}
+
+@export("bxr_loaded")
+pub fn bxr_loaded(h: u64, kind: u32, id: u32, radius: f32, triangles: u32) {
+    let (lease, s) = open(h)
+    s.world.loaded(kind, id, radius, triangles)
+    close(move lease, move s)
+}
+
+@export("bxr_restore")
+pub fn bxr_restore(h: u64, key: [u8], value: [u8]) {
+    let (lease, s) = open(h)
+    s.world.restore(key, value)
+    close(move lease, move s)
+}
+
+@export("bxr_free")
+pub fn bxr_free(h: u64) { let _ = std.hot.box_take<State>(h) }
+
+
+/// Additional host contract. The scratch buffer is caller-owned so reading the
+/// live HUD requires neither a JSON parser nor per-frame allocations.
+@export("bxr_action")
+pub fn bxr_action(h: u64, code: u32, value: u32) {
+    let (lease,s) = open(h)
+    if code.to_u64() == CENTER { s.game.recenter = true }
+    s.game.run.command(mut s.game.profile,code.to_u64(),value.to_u64())
+    close(move lease,move s)
+}
+
+@export("bxr_status")
+pub fn bxr_status(h: u64, mut fields: [f32]) {
+    let (lease,s) = open(h)
+    report(s.game.run,s.game.profile,mut fields)
+    close(move lease,move s)
+}
+
+priv fn report(r: Run, p: Profile, mut fields: [f32]) {
+    if fields.len() < 64 { return }
+    fields[0] = r.state.to_f32()
+    fields[1] = r.mode.to_f32()
+    fields[2] = r.room.to_f32()
+    fields[3] = r.round.to_f32()
+    fields[4] = r.hp.to_f32()
+    fields[5] = r.max_hp.to_f32()
+    fields[6] = r.rounds.to_f32()
+    fields[7] = r.mag().to_f32()
+    fields[8] = r.gun.to_f32()
+    fields[9] = r.points.to_f32()
+    fields[10] = r.clock
+    fields[11] = r.arena.left().to_f32()
+    fields[12] = r.arena.total.to_f32()
+    fields[13] = r.streak.to_f32()
+    fields[14] = r.meter
+    fields[15] = r.focus
+    fields[16] = r.reloading
+    fields[17] = r.charge
+    fields[18] = r.invulnerable
+    fields[19] = r.mark
+    fields[20] = r.stars.to_f32()
+    fields[21] = r.hits.to_f32()
+    fields[22] = r.attempts.to_f32()
+    fields[23] = r.time
+    fields[24] = r.prize.to_f32()
+    fields[25] = if r.found { 1.0 } else { 0.0 }
+    fields[26] = if r.expired { 1.0 } else { 0.0 }
+    fields[27] = r.arena.par.to_f32()
+    fields[28] = r.serial.to_f32()
+    fields[29] = p.revision.to_f32()
+    fields[30] = r.page.to_f32()
+    fields[31] = r.parent.to_f32()
+    for i in 0..3u64 { fields[32+i] = r.offers[i].to_f32() }
+    fields[35] = if r.message_time > 0.0 { r.message.to_f32() } else { 0.0 }
+    fields[36] = if r.badge_time > 0.0 { r.new_badge.to_f32()+1.0 } else { 0.0 }
+    fields[37] = r.peak.to_f32()
+    fields[38] = if r.began { 1.0 } else { 0.0 }
+    fields[39] = r.base.to_f32()
+    fields[40] = 0.0
+    fields[41] = 0.0
+    if r.arena.boss != NONE {
+        fields[40] = r.arena.pieces[r.arena.boss].hp.to_f32()
+        fields[41] = r.arena.pieces[r.arena.boss].full.to_f32()
+    }
+    fields[42] = r.arena.wards().to_f32()
+    fields[43] = r.rebounds.to_f32()
+    fields[44] = r.injuries.to_f32()
+    fields[45] = r.arena.grabbed.to_f32()
+    fields[46] = r.oath.to_f32()
+    fields[47] = r.skill.to_f32()
+    fields[48] = r.day.to_f32()
+    fields[49] = r.rank.to_f32()
+    fields[50] = r.recoil
+    fields[51] = r.arena.limit
+    for i in 0..8u64 { fields[52+i] = r.boon[i].to_f32() }
+    fields[60] = r.ready
+    fields[61] = r.aimed.to_f32()
+    fields[62] = r.reload_time()
+    fields[63] = if r.first_clear { 1.0 } else { 0.0 }
+}
+
+@export("bxr_save")
+pub fn bxr_save(h: u64, mut data: [u32]) {
+    let (lease,s) = open(h)
+    s.game.profile.encode(mut data)
+    close(move lease,move s)
+}
+
+@export("bxr_load")
+pub fn bxr_load(h: u64, data: [u32]) {
+    let (lease,s) = open(h)
+    if s.game.run.state == LOBBY {
+        s.game.profile = Profile.decode(data)
+        s.game.run.gun = s.game.profile.gun
+    }
+    close(move lease,move s)
+}
+
+@export("bxr_label")
+pub fn bxr_label(category: u32, id: u32, mut out: [u8]) -> u32 {
+    let word = label(category.to_u64(),id.to_u64())
+    let bytes: [u8] = word
+    let count = std.num.min(bytes.len(),out.len())
+    for i in 0..count { out[i] = bytes[i] }
+    count.to_u32()
+}

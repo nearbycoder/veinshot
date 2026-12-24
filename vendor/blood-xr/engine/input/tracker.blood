@@ -1,0 +1,504 @@
+/// Intent: what each hand means to do, the same whatever device it holds.
+///
+/// An experience owns one `Tracker`, calls `update` once per frame and reads `hands`. It needs no
+/// other input code to work with controllers, bare hands, gaze-and-pinch and a mouse.
+///
+/// | | select | grab | menu |
+/// |---|---|---|---|
+/// | Controller | trigger | squeeze | B or Y |
+/// | Hand | index pinch | pinch, or curl the other fingers | open palm turned to the face |
+/// | Gaze-and-pinch, touch | the pinch or touch | the same | |
+/// | Mouse | click | click, or the host's squeeze | Q |
+namespace bxr.input
+
+@derive(Copy, Eq)
+pub enum Source { None, Controller, Hand, Pointer, Mouse }
+
+/// One intent. `down` and `up` are each true for exactly one frame.
+@derive(Copy)
+pub struct Button {
+    pub down: bool = false
+    pub held: bool = false
+    pub up: bool = false
+    /// Set with `up` when the hand was lost, not opened: put things back, don't throw them.
+    pub cancelled: bool = false
+    /// How far it is pressed, 0..1. Good for showing that a pinch is about to close.
+    pub value: f32 = 0.0
+    /// Seconds held. Keeps its final value after `up`, so a tap can be told from a long press.
+    pub time: f32 = 0.0
+    /// Seconds the device has disagreed with `held`.
+    priv doubt: f32 = 0.0
+}
+
+/// Whether it may be about to change: opening fingers take a moment to be believed, and by then they have
+/// moved. What they hold had better stay still meanwhile.
+pub fn Button.unsure(b: Button) -> bool { b.doubt > 0.0 }
+
+/// Everything an experience needs to know about one hand.
+@derive(Copy)
+pub struct HandState {
+    pub source: Source = Source.None
+    /// In use. Stays true through a short loss of tracking, with the poses frozen.
+    pub live: bool = false
+    /// Seen this frame.
+    pub tracked: bool = false
+    pub select: Button = Button {}
+    pub grab: Button = Button {}
+    pub menu: Button = Button {}
+    /// x right, y backwards, past a dead zone: `(x, 0, y)` is a direction in the head's space.
+    /// On a flat page the left hand has the movement keys, even though it isn't `live`.
+    pub stick: math.Vec2 = math.Vec2.ZERO
+    /// Where the hand holds things.
+    pub grip: Pose = Pose.IDENTITY
+    /// Steadied ray: starts at `pos` and runs along `forward()`.
+    pub aim: Pose = Pose.IDENTITY
+    /// Metres per second. On the frame `grab.up` is true, this is the speed when the fingers
+    /// began to open, which is the one to throw with.
+    pub velocity: math.Vec3 = math.Vec3.ZERO
+    /// Axis times radians per second.
+    pub spin: math.Vec3 = math.Vec3.ZERO
+    /// Between the fingertips of a tracked hand, else the grip.
+    pub pinch_point: math.Vec3 = math.Vec3.ZERO
+    /// The rest is only filled in for a tracked hand with joints.
+    pub shape: HandShape = HandShape {}
+    /// `shape.gesture`, once it has lasted long enough to be meant.
+    pub gesture: Gesture = Gesture.None
+    pub palm_to_face: bool = false
+}
+
+/// What one hand has to remember between frames.
+@derive(Copy)
+priv struct Memory {
+    filter: PoseFilter = PoseFilter {}
+    history: History = History {}
+    /// Seconds since the hand was last seen.
+    gap: f32 = 0.0
+    had_joints: bool = false
+    had_pointer: bool = false
+    /// The headset sends pointers for this hand's pinches, so the joints alone don't select.
+    by_pointer: bool = false
+    /// A pointer has already answered the current pinch.
+    answered: bool = false
+    /// The held grab began as a pinch, so opening the pinch ends it whatever the other fingers do.
+    grab_is_pinch: bool = false
+    /// The other fingers were already curled during a pinch. They must open before they can grab.
+    grasp_spent: bool = false
+    /// Seconds the current pinch has waited for a pointer.
+    waited: f32 = 0.0
+    /// Aim that a pinch is holding still, and the seconds left of that.
+    pinned: Pose = Pose.IDENTITY
+    pin: f32 = 0.0
+    /// Motion when the fingers began to open.
+    letting_go: Motion = Motion {}
+    gesture_next: Gesture = Gesture.None
+    gesture_for: f32 = 0.0
+    menu_dwell: f32 = 0.0
+}
+
+const NOBODY: u64 = 2
+
+pub struct Tracker {
+    /// Left, then right.
+    pub hands: [HandState; 2] = [HandState {}; 2]
+    priv memory: [Memory; 2] = [Memory {}; 2]
+    /// The hand each transient pointer belongs to while it lasts.
+    priv owner: [u64; 2] = [NOBODY; 2]
+    priv last: u64 = RIGHT
+    priv rig: Rig = Rig {}
+}
+
+/// A hand unseen for less than this keeps its poses and everything it holds. Tracking usually
+/// returns within a few frames when one hand crosses the other; a third of a second also covers
+/// a fast swing, and is short enough that a hand put away lets go when expected.
+pub const GRACE: f32 = 0.35
+
+/// When a button changes, and how many seconds the new state must last first.
+@derive(Copy)
+priv struct Edge { on: f32, off: f32, press: f32, release: f32 }
+
+/// Triggers are clean, so they need no delay, only a gap that a resting finger can't cross.
+const EDGE_TRIGGER: Edge = Edge { on: 0.55, off: 0.35, press: 0.0, release: 0.0 }
+/// Joints jitter by several millimetres. For an adult these are fingertips 2.0 cm apart to press
+/// and 2.8 cm to let go. A press must survive to a second frame, which drops one-frame glitches.
+/// A release must last 30 ms, because a held pinch is often half hidden from the cameras.
+const EDGE_HAND: Edge = Edge { on: 0.8, off: 0.6, press: 0.006, release: 0.03 }
+/// The most a hand may report while something else forbids it to press: just under `off`.
+const NEARLY: f32 = 0.59
+/// Already a decision made by the headset or a mouse button.
+const EDGE_DIGITAL: Edge = Edge { on: 0.5, off: 0.5, press: 0.0, release: 0.0 }
+/// The menu's value is dwell time, so it opens only when full.
+const EDGE_MENU: Edge = Edge { on: 1.0, off: 0.5, press: 0.0, release: 0.0 }
+
+/// Seconds an open palm must face the user before it means "menu" and not a passing glance.
+const MENU_DWELL: f32 = 0.35
+/// Cosines between the palm and the way to the head: about 32 degrees to start, 50 to stop.
+const PALM_FACES: f32 = 0.85
+const PALM_LEAVES: f32 = 0.65
+
+/// Seconds a gesture must last, about 5 frames: longer than the poses passed through on the way.
+const GESTURE_SETTLE: f32 = 0.06
+
+/// Closing the fingers drags the aim ray. At the pinch the aim returns to where it was this many
+/// seconds before, since closing takes about a tenth of a second...
+const PIN_REWIND: f32 = 0.1
+/// ...stays there while the fingers settle, then eases back to the live ray.
+const PIN_HOLD: f32 = 0.1
+const PIN_EASE: f32 = 0.2
+/// Cosine of 8 degrees. A ray that turned further was being swept on purpose, so it isn't rewound.
+const PIN_LIMIT: f32 = 0.99
+
+/// Seconds to wait for the headset's own pointer before trusting the joints again. Pointers
+/// arrive a few frames after the fingers touch.
+const POINTER_WAIT: f32 = 0.15
+/// How closed a hand must be to claim a pointer that has just appeared.
+const POINTER_CLAIM: f32 = 0.3
+
+/// Hands shake, and a bare-hand ray magnifies it. Controllers arrive already filtered.
+const SMOOTH_HAND: Smoothing = Smoothing { cutoff: 1.5, gain_pos: 20.0, gain_rot: 6.0 }
+const SMOOTH_CONTROLLER: Smoothing = Smoothing { cutoff: 8.0, gain_pos: 40.0, gain_rot: 12.0 }
+
+/// Worn sticks rest off centre by up to about a tenth.
+const STICK_DEAD: f32 = 0.15
+
+/// Shoulder from the eyes: across, down. It only sets the direction of a fallback ray.
+const SHOULDER_ACROSS: f32 = 0.18
+const SHOULDER_DOWN: f32 = 0.22
+
+/// A stalled frame must not count as a long hold or a long gap.
+const MAX_DT: f32 = 0.1
+
+pub fn Tracker.new() -> Tracker { Tracker {} }
+
+/// Reads one frame. Call it once per frame, before using `hands`.
+pub fn Tracker.update(mut t: Tracker, f: Frame) {
+    let dt = std.f32.clamp(f.dt, 0.0, MAX_DT)
+    if f.rig != t.rig {
+        for i in 0..2u64 { carry(mut t.hands[i], mut t.memory[i], f.rig, t.rig) }
+        t.rig = f.rig
+    }
+    let shapes = [HandShape.measure(f, LEFT), HandShape.measure(f, RIGHT)]
+    t.assign_pointers(f, shapes)
+    for i in 0..2u64 {
+        let pointer: Option<Pose> = .None
+        for p in 0..2u64 {
+            if t.owner[p] == i { pointer = .Some(f.pointers[p].pose) }
+        }
+        step(mut t.hands[i], mut t.memory[i], f, i, shapes[i], pointer, dt)
+    }
+    if f.mode == bxr.abi.MODE_FLAT {
+        t.hands[LEFT].stick = dead_zone(math.Vec2.new(f.desktop.move_x, f.desktop.move_z))
+    }
+    for i in 0..2u64 {
+        if t.hands[i].select.down { t.last = i }
+    }
+}
+
+/// The player moved through the world. What a hand remembers moves with them.
+priv fn carry(mut s: HandState, mut m: Memory, to: Rig, from: Rig) {
+    let turn = math.Quat.from_rotation_y(to.yaw - from.yaw)
+    s.grip = to.carry(from, s.grip)
+    s.aim = to.carry(from, s.aim)
+    s.pinch_point = to.point_to_world(from.point_to_room(s.pinch_point))
+    s.velocity = turn.mul_vec3(s.velocity)
+    s.spin = turn.mul_vec3(s.spin)
+    m.filter.carry(to, from)
+    m.history.carry(to, from)
+    m.pinned = to.carry(from, m.pinned)
+    m.letting_go.linear = turn.mul_vec3(m.letting_go.linear)
+    m.letting_go.angular = turn.mul_vec3(m.letting_go.angular)
+}
+
+/// The hand that last selected something, right until one has. If that hand is away and the other
+/// isn't, the other.
+pub fn Tracker.primary(t: Tracker) -> u64 {
+    if !t.hands[t.last].live && t.hands[other_hand(t.last)].live { other_hand(t.last) } else { t.last }
+}
+
+pub fn Tracker.left(t: Tracker) -> HandState { t.hands[LEFT] }
+pub fn Tracker.right(t: Tracker) -> HandState { t.hands[RIGHT] }
+
+/// A new pointer goes to the hand the device names. If it names none, it goes to the hand pinching
+/// hardest, or to the right hand when no joints can tell. It stays there until it ends.
+priv fn Tracker.assign_pointers(mut t: Tracker, f: Frame, shapes: [Option<HandShape>; 2]) {
+    for p in 0..2u64 {
+        if !f.pointers[p].active { t.owner[p] = NOBODY; continue }
+        if t.owner[p] != NOBODY { continue }
+        if f.pointers[p].hand is .Some(named) { t.owner[p] = named; continue }
+        let taken = t.owner[1 - p]
+        let best = if taken == RIGHT { LEFT } else { RIGHT }
+        let claim = POINTER_CLAIM
+        for i in 0..2u64 {
+            if i == taken { continue }
+            if shapes[i] is .Some(s) {
+                if s.pinch > claim { best = i; claim = s.pinch }
+            }
+        }
+        t.owner[p] = best
+    }
+}
+
+priv fn step(
+    mut s: HandState, mut m: Memory, f: Frame, hand: u64,
+    shape: Option<HandShape>, pointer: Option<Pose>, dt: f32,
+) {
+    let h = f.hands[hand]
+    let pointing = pointer.is_some()
+    let ended = m.had_pointer && !pointing
+    let joints = shape.is_some()
+    let bare = h.kind == bxr.abi.HAND_TRACKED_HAND
+    // A hand whose joints vanish is lost even if the host still lists it. One that never had any
+    // is a host that only reports pinches.
+    let seen = pointing || ended || h.kind == bxr.abi.HAND_CONTROLLER
+        || (bare && (joints || h.trigger > 0.0 || (!m.had_joints && h.tracked != 0)))
+    if !seen {
+        lose(mut s, mut m, dt)
+        return
+    }
+
+    let source: Source = if bare {
+        .Hand
+    } else if h.kind == bxr.abi.HAND_NONE {
+        .Pointer
+    } else if f.mode == bxr.abi.MODE_FLAT {
+        .Mouse
+    } else {
+        .Controller
+    }
+    let since = dt + m.gap
+    m.gap = 0.0
+    if !s.live || s.source != source {
+        m.filter.reset()
+        m.history.clear()
+        m.pin = 0.0
+    }
+    s.source = source
+    s.live = true
+    s.tracked = true
+    s.shape = shape ?? HandShape {}
+    m.had_joints = joints || (m.had_joints && bare)
+
+    place(mut s, mut m, f, h, hand, joints, pointer, since)
+    press(mut s, mut m, f, h, joints, pointing, dt)
+    if s.source == .Hand && !pointing { pin_aim(mut s, mut m, dt) }
+    if joints { read_gesture(mut s, mut m, dt) } else { s.gesture = .None }
+    if s.grab.up {
+        s.velocity = m.letting_go.linear
+        s.spin = m.letting_go.angular
+    }
+    m.had_pointer = pointing
+}
+
+/// The hand wasn't seen. Everything freezes for `GRACE`, then lets go.
+priv fn lose(mut s: HandState, mut m: Memory, dt: f32) {
+    s.tracked = false
+    s.velocity = math.Vec3.ZERO
+    s.spin = math.Vec3.ZERO
+    s.stick = math.Vec2.ZERO
+    m.gap += dt
+    // A pointer that ended has already released, so there is nothing to wait for.
+    if s.live && s.source != .Pointer && m.gap <= GRACE {
+        s.select.wait(dt)
+        s.grab.wait(dt)
+        s.menu.wait(dt)
+        return
+    }
+    let was = s
+    s = HandState { grip: was.grip, aim: was.aim, pinch_point: was.pinch_point }
+    s.select.drop_from(was.select)
+    s.grab.drop_from(was.grab)
+    s.menu.drop_from(was.menu)
+    m = Memory {}
+}
+
+/// Poses, steadied aim and velocity.
+priv fn place(
+    mut s: HandState, mut m: Memory, f: Frame, h: Hand, hand: u64,
+    joints: bool, pointer: Option<Pose>, since: f32,
+) {
+    let has_grip = (h.tracked & bxr.abi.TRACKED_GRIP) != 0
+    let has_aim = (h.tracked & bxr.abi.TRACKED_AIM) != 0
+    // On the frame a pointer ends, its last pose is where the release happened.
+    if m.had_pointer && pointer.is_none() && s.source == .Pointer { return }
+    if has_grip {
+        s.grip = h.grip
+    } else if joints {
+        s.grip = Pose { pos: s.shape.palm, rot: f.joint(hand, JOINT_WRIST).rot }
+    } else if pointer is .Some(p) {
+        s.grip = p
+    } else if has_aim {
+        s.grip = h.aim
+    }
+    s.pinch_point = if joints { s.shape.pinch_point } else { s.grip.pos }
+
+    if pointer is .Some(p) {
+        s.aim = p
+        m.filter.reset()
+    } else if !m.had_pointer {
+        let raw = if has_aim { h.aim } else if joints { shoulder_ray(f, hand) } else if has_grip { h.grip } else { s.aim }
+        s.aim = match s.source {
+            .Hand => m.filter.step(raw, since, SMOOTH_HAND),
+            .Controller => m.filter.step(raw, since, SMOOTH_CONTROLLER),
+            _ => raw,
+        }
+    }
+
+    if has_grip || joints || pointer.is_some() { m.history.push(s.grip, s.aim, since) }
+    // The contract has no "velocity is valid" flag. Exactly zero means nobody filled it in.
+    let own = m.history.motion()
+    s.velocity = if h.linear_vel.length_sq() > 0.0 { h.linear_vel } else { own.linear }
+    s.spin = if h.angular_vel.length_sq() > 0.0 { h.angular_vel } else { own.angular }
+}
+
+/// Buttons and stick.
+priv fn press(mut s: HandState, mut m: Memory, f: Frame, h: Hand, joints: bool, pointing: bool, dt: f32) {
+    let trigger = analog(h.trigger, h.buttons, bxr.abi.BTN_TRIGGER)
+    if pointing { trigger = 1.0 }
+    let squeeze = analog(h.squeeze, h.buttons, bxr.abi.BTN_SQUEEZE)
+    let menu = if (h.buttons & bxr.abi.BTN_SECONDARY) != 0 { 1.0 } else { 0.0 }
+    let select = trigger
+    let grab = squeeze
+    let edge = EDGE_TRIGGER
+    s.palm_to_face = joints && faces(s.shape, f.head.pos, s.palm_to_face)
+    match s.source {
+        .Hand => {
+            edge = EDGE_HAND
+            select = pinch_value(mut m, std.f32.max(s.shape.pinch, trigger), pointing, dt)
+            // The headset keeps a pinch at the face for its own menu.
+            if s.menu.held && !s.select.held { select = std.f32.min(select, NEARLY) }
+            let grasp = std.f32.max(s.shape.grasp, squeeze)
+            if grasp < EDGE_HAND.off {
+                m.grasp_spent = false
+            } else if s.grab.held && m.grab_is_pinch {
+                m.grasp_spent = true
+            }
+            if m.grasp_spent { grasp = std.f32.min(grasp, NEARLY) }
+            grab = if !s.grab.held { std.f32.max(select, grasp) } else if m.grab_is_pinch { select } else { grasp }
+            let asks = s.palm_to_face && (s.menu.held || straight(s.shape.curl))
+            m.menu_dwell = std.f32.clamp(m.menu_dwell + (if joints && asks { dt } else { -2.0 * dt }), 0.0, MENU_DWELL)
+            menu = std.f32.max(menu, m.menu_dwell / MENU_DWELL)
+            if m.had_pointer || pointing { edge = EDGE_DIGITAL }
+        }
+        .Pointer => {
+            edge = EDGE_DIGITAL
+            grab = select
+        }
+        .Mouse => {
+            edge = EDGE_DIGITAL
+            grab = std.f32.max(select, squeeze)
+            if (f.desktop.keys & bxr.abi.KEY_Q) != 0 { menu = 1.0 }
+        }
+        _ => {}
+    }
+    if s.grab.held && s.grab.doubt == 0.0 { m.letting_go = Motion { linear: s.velocity, angular: s.spin } }
+    s.select.step(select, edge, dt)
+    s.grab.step(grab, edge, dt)
+    if s.grab.down { m.grab_is_pinch = select >= edge.on }
+    s.menu.step(menu, EDGE_MENU, dt)
+    s.stick = dead_zone(h.stick)
+}
+
+/// How closed this hand's pinch counts as. A headset with gaze-and-pinch reports each pinch twice,
+/// as joints and, a moment later, as a pointer. Once it has done so, only the pointer selects:
+/// otherwise a pinch would fire along the hand's ray before the gaze arrived.
+priv fn pinch_value(mut m: Memory, pinch: f32, pointing: bool, dt: f32) -> f32 {
+    if pointing {
+        m.by_pointer = true
+        m.answered = true
+        return 1.0
+    }
+    if pinch < EDGE_HAND.off {
+        m.answered = false
+        m.waited = 0.0
+    } else if pinch >= EDGE_HAND.on {
+        m.waited += dt
+        if !m.answered && m.waited > POINTER_WAIT { m.by_pointer = false }
+    }
+    if m.had_pointer { return 0.0 }
+    if m.by_pointer || m.answered { std.f32.min(pinch, NEARLY) } else { pinch }
+}
+
+/// Some devices only set the button's bit.
+priv fn analog(value: f32, buttons: u32, bit: u32) -> f32 {
+    if value == 0.0 && (buttons & bit) != 0 { 1.0 } else { value }
+}
+
+/// Holds the ray still through the start of a pinch, so it selects what was aimed at.
+priv fn pin_aim(mut s: HandState, mut m: Memory, dt: f32) {
+    if (s.select.down || s.grab.down) && m.pin == 0.0 {
+        let before = m.history.aim_before(PIN_REWIND)
+        m.pinned = if before.forward().dot(s.aim.forward()) > PIN_LIMIT { before } else { s.aim }
+        m.pin = PIN_HOLD + PIN_EASE
+    }
+    if m.pin == 0.0 { return }
+    let hold = std.f32.min(m.pin / PIN_EASE, 1.0)
+    s.aim = Pose { pos: s.aim.pos.lerp(m.pinned.pos, hold), rot: s.aim.rot.nlerp(m.pinned.rot, hold) }
+    m.pin = std.f32.max(m.pin - dt, 0.0)
+}
+
+priv fn read_gesture(mut s: HandState, mut m: Memory, dt: f32) {
+    let now = s.shape.gesture
+    if now != m.gesture_next {
+        m.gesture_next = now
+        m.gesture_for = 0.0
+    } else {
+        m.gesture_for += dt
+    }
+    if m.gesture_for >= GESTURE_SETTLE { s.gesture = now }
+}
+
+priv fn faces(shape: HandShape, head: math.Vec3, already: bool) -> bool {
+    let cos = shape.palm_normal.dot(head.sub(shape.palm).normalize_or_zero())
+    cos > (if already { PALM_LEAVES } else { PALM_FACES })
+}
+
+/// A ray for a hand whose host gives none: from the shoulder through the index knuckle. The
+/// shoulder hardly moves, so the ray follows the arm and ignores the wrist and fingers.
+priv fn shoulder_ray(f: Frame, hand: u64) -> Pose {
+    let ahead = f.head.forward()
+    // Looking straight down, the top of the head points where the body faces.
+    if ahead.y.abs() > 0.9 {
+        let up = f.head.rot.mul_vec3(math.Vec3.Y)
+        ahead = if ahead.y < 0.0 { up } else { up.neg() }
+    }
+    let right = math.Vec3.new(-ahead.z, 0.0, ahead.x).normalize_or_zero()
+    let shoulder = f.head.pos.add(right.scale(side(hand) * SHOULDER_ACROSS)).sub(math.Vec3.new(0.0, SHOULDER_DOWN, 0.0))
+    let knuckle = f.joint_pos(hand, JOINT_INDEX_KNUCKLE)
+    Pose { pos: knuckle, rot: look_along(knuckle.sub(shoulder)) }
+}
+
+priv fn dead_zone(v: math.Vec2) -> math.Vec2 {
+    let n = std.f32.hypot(v.x, v.y)
+    if n <= STICK_DEAD { return math.Vec2.ZERO }
+    let k = std.f32.min((n - STICK_DEAD) / (1.0 - STICK_DEAD), 1.0) / n
+    math.Vec2.new(v.x * k, v.y * k)
+}
+
+priv fn Button.step(mut b: Button, value: f32, e: Edge, dt: f32) {
+    b.down = false
+    b.up = false
+    b.cancelled = false
+    b.value = value
+    if b.held { b.time += dt }
+    let agrees = if b.held { value >= e.off } else { value < e.on }
+    if agrees { b.doubt = 0.0; return }
+    if b.doubt < (if b.held { e.release } else { e.press }) { b.doubt += dt; return }
+    b.doubt = 0.0
+    b.held = !b.held
+    b.down = b.held
+    b.up = !b.held
+    if b.down { b.time = 0.0 }
+}
+
+/// Unseen, but not yet given up on.
+priv fn Button.wait(mut b: Button, dt: f32) {
+    b.down = false
+    b.up = false
+    b.cancelled = false
+    if b.held { b.time += dt }
+}
+
+priv fn Button.drop_from(mut b: Button, was: Button) {
+    b.time = was.time
+    b.up = was.held
+    b.cancelled = was.held
+}

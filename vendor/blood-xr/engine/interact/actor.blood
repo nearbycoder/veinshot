@@ -1,0 +1,147 @@
+/// One hand as the interactions see it: where it is, where it points and what it is pressing.
+/// Controllers, tracked hands and the mouse all become an `Actor`, so no feature asks which it has.
+namespace bxr.interact
+
+/// A press must reach this value, and a release must fall below the lower one, so a finger resting
+/// near one threshold can't chatter.
+const PRESS_AT: f32 = 0.6
+const RELEASE_AT: f32 = 0.35
+
+@derive(Copy)
+pub struct Button {
+    /// True on the frame the press began.
+    pub down: bool = false
+    pub held: bool = false
+    /// True on the frame the press ended.
+    pub up: bool = false
+    /// How far it is pressed, 0 to 1.
+    pub value: f32 = 0.0
+}
+
+/// The next frame of a button from its raw value.
+pub fn Button.step(b: Button, value: f32) -> Button {
+    let held = if b.held { value > RELEASE_AT } else { value >= PRESS_AT }
+    Button { down: held && !b.held, held, up: b.held && !held, value }
+}
+
+@derive(Copy)
+pub struct Actor {
+    /// 0 left, 1 right.
+    pub hand: u32 = 0
+    /// One of `bxr.abi.HAND_*`.
+    pub kind: u32 = 0
+    /// False while the hand is not tracked. Its poses and buttons then keep their last values.
+    pub active: bool = false
+    pub grip: bxr.input.Pose = bxr.input.Pose.IDENTITY
+    pub aim: bxr.input.Pose = bxr.input.Pose.IDENTITY
+    /// Where near grabs are measured from: between thumb and index, or the palm of a controller.
+    pub pinch: math.Vec3 = math.Vec3.ZERO
+    /// What pokes: the index fingertip, or the front of a controller.
+    pub tip: math.Vec3 = math.Vec3.ZERO
+    pub select: Button = Button {}
+    pub grab: Button = Button {}
+    pub linear_vel: math.Vec3 = math.Vec3.ZERO
+    pub angular_vel: math.Vec3 = math.Vec3.ZERO
+    /// +X right, +Y pushed forward.
+    pub stick: math.Vec2 = math.Vec2.ZERO
+}
+
+pub fn Actor.new(hand: u32) -> Actor { Actor { hand } }
+
+/// The next frame of an actor from the raw hand record. A pinch both selects and grabs, because a
+/// tracked hand has no squeeze button.
+pub fn Actor.from_hand(prev: Actor, h: bxr.input.Hand) -> Actor {
+    let has_grip = (h.tracked & bxr.abi.TRACKED_GRIP) != 0
+    let has_aim = (h.tracked & bxr.abi.TRACKED_AIM) != 0
+    if h.kind == bxr.abi.HAND_NONE || !(has_grip || has_aim) {
+        // Losing sight of a hand is not letting go, so held buttons wait for it to come back.
+        let a = prev
+        a.active = false
+        a.select.down = false
+        a.select.up = false
+        a.grab.down = false
+        a.grab.up = false
+        a.linear_vel = math.Vec3.ZERO
+        a.angular_vel = math.Vec3.ZERO
+        a.stick = math.Vec2.ZERO
+        return a
+    }
+    let grip = if has_grip { h.grip } else { h.aim }
+    let aim = if has_aim { h.aim } else { h.grip }
+    let pinching = h.kind == bxr.abi.HAND_TRACKED_HAND
+    Actor {
+        hand: prev.hand
+        kind: h.kind
+        active: true
+        grip
+        aim
+        pinch: if pinching { aim.pos } else { grip.pos }
+        tip: aim.pos
+        select: prev.select.step(h.trigger)
+        grab: prev.grab.step(if pinching { std.f32.max(h.trigger, h.squeeze) } else { h.squeeze })
+        linear_vel: h.linear_vel
+        angular_vel: h.angular_vel
+        // WebXR and OpenGL-style gamepads report forward as negative.
+        stick: math.Vec2.new(h.stick.x, -h.stick.y)
+    }
+}
+
+/// Both hands from a [`bxr.input.Tracker`], which steadies aim, rides out lost tracking and gives a
+/// mouse, a gaze and a pinch the same buttons. This is what an experience should use; update the
+/// tracker first.
+pub fn actors(t: bxr.input.Tracker, f: bxr.input.Frame) -> [Actor; 2] {
+    [from_state(t.hands[0], f, 0), from_state(t.hands[1], f, 1)]
+}
+
+priv fn from_state(s: bxr.input.HandState, f: bxr.input.Frame, hand: u64) -> Actor {
+    let bare = s.source == .Hand
+    Actor {
+        hand: hand.to_u32()
+        kind: if s.source == .None {
+            bxr.abi.HAND_NONE
+        } else if bare || s.source == .Pointer {
+            bxr.abi.HAND_TRACKED_HAND
+        } else {
+            bxr.abi.HAND_CONTROLLER
+        }
+        active: s.live && s.tracked
+        grip: s.grip
+        aim: s.aim
+        pinch: s.pinch_point
+        tip: if bare && s.tracked && f.has_joints(hand) {
+            f.joint_pos(hand, bxr.input.JOINT_INDEX_TIP)
+        } else {
+            s.aim.pos
+        }
+        select: from_intent(s.select)
+        grab: from_intent(s.grab)
+        linear_vel: s.velocity
+        angular_vel: s.spin
+        stick: math.Vec2.new(s.stick.x, -s.stick.y)
+    }
+}
+
+priv fn from_intent(b: bxr.input.Button) -> Button {
+    Button { down: b.down, held: b.held, up: b.up, value: b.value }
+}
+
+/// Uses real fingertips for near grabs and pokes, when the joints are known.
+pub fn Actor.with_fingers(a: Actor, thumb_tip: math.Vec3, index_tip: math.Vec3) -> Actor {
+    Actor { pinch: thumb_tip.lerp(index_tip, 0.5), tip: index_tip, ..a }
+}
+
+// ── Pose arithmetic ────────────────────────────────────────────────────────────────────────────
+
+fn to_local(parent: bxr.input.Pose, p: math.Vec3) -> math.Vec3 {
+    parent.rot.conjugate().mul_vec3(p.sub(parent.pos))
+}
+
+/// The rotation from `a` to `b` as an axis scaled by its angle, the short way round.
+fn rotation_between(a: math.Quat, b: math.Quat) -> math.Vec3 {
+    let d = b.mul(a.conjugate())
+    if d.w < 0.0 { d = d.neg() }
+    let v = math.Vec3.new(d.x, d.y, d.z)
+    let s = v.length()
+    if s < 0.000001 { return v.scale(2.0) }
+    v.scale(2.0 * std.f32.atan2(s, d.w) / s)
+}

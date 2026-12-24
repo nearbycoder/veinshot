@@ -1,0 +1,11 @@
+/// The world an experience builds: entities, materials, environment, events and the frame loop.
+Package {
+    name: "bxr"
+    deps: [
+        Dep { name: "math", source: .Blood }
+        Dep { name: "bxr.abi", source: .Path { path: "../abi" } }
+        Dep { name: "bxr.geo", source: .Path { path: "../geo" } }
+        Dep { name: "bxr.input", source: .Path { path: "../input" } }
+    ]
+    caps: []
+}

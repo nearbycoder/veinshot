@@ -1,0 +1,281 @@
+/// Shapes made from a drawn line: turned, extruded, or run along a path.
+namespace bxr.geo
+
+/// Turns a profile about Y, for a vase, a goblet or a chess piece.
+///
+/// `x` is the distance from the axis and `y` the height. Outside is on the right as you follow the
+/// profile, so draw a solid from its bottom to its top. It is closed if both ends are on the axis,
+/// or if the last point repeats the first. Bends sharper than `crease` radians stay sharp.
+/// 2 * segments triangles for each step of the profile, half that for a step that touches the axis.
+pub fn lathe(profile: [math.Vec2], segments: u64 = 24, crease: f32 = 0.7) -> Mesh {
+    let m = Mesh.new()
+    let line = tidy(profile, false)
+    for i in 0..line.len() {
+        // On the axis means exactly on it, or the ends wouldn't close.
+        if line[i].x < 0.000001 { line[i].x = 0.0 }
+    }
+    let steps = if line.len() == 0 { 0u64 } else { line.len() - 1 }
+    if steps == 0 { return move m }
+    let loops = line[0] == line[steps]
+    let limit = std.f32.cos(crease)
+    let total: f32 = 0.0
+    for i in 0..steps { total += line[i].distance(line[i + 1]) }
+    let rings: Vec<Ring> = []
+    let along: f32 = 0.0
+    for i in 0..=steps {
+        let p = line[i]
+        let has_before = i > 0 || loops
+        let has_after = i < steps || loops
+        let before = if has_before { right_of(line, if i > 0 { i - 1 } else { steps - 1 }) } else { math.Vec2.ZERO }
+        let after = if has_after { right_of(line, if i < steps { i } else { 0 }) } else { math.Vec2.ZERO }
+        let v = along / total
+        if has_before && has_after && before.dot(after) <= limit {
+            if i > 0 { rings.push(Ring { r: p.x, y: p.y, nr: before.x, ny: before.y, v }) }
+            if i < steps { rings.push(Ring { r: p.x, y: p.y, nr: after.x, ny: after.y, v, cut: true }) }
+        } else {
+            let n = before.add(after).normalize_or_zero()
+            // A dome's top is level even though its last step still slopes a little.
+            if p.x == 0.0 && n.y.abs() > limit { n = math.Vec2.new(0.0, std.f32.signum(n.y)) }
+            rings.push(Ring { r: p.x, y: p.y, nr: n.x, ny: n.y, v })
+        }
+        if i < steps { along += p.distance(line[i + 1]) }
+    }
+    revolve(mut m, rings, std.num.max(segments, 3))
+    m
+}
+
+/// The unit normal on the right of step `i`.
+priv fn right_of(line: [math.Vec2], i: u64) -> math.Vec2 {
+    let d = line[i + 1].sub(line[i])
+    math.Vec2.new(d.y, -d.x).normalize_or_zero()
+}
+
+/// The points without repeats. With `loops`, the last doesn't repeat the first either.
+priv fn tidy(line: [math.Vec2], loops: bool) -> Vec<math.Vec2> {
+    let out: Vec<math.Vec2> = Vec.with_capacity(line.len)
+    for p in line {
+        if out.len() == 0 || p.distance_sq(out[out.len() - 1]) > 0.000000000001 { out.push(p) }
+    }
+    while loops && out.len() > 1 && out[0].distance_sq(out[out.len() - 1]) <= 0.000000000001 { out.truncate(out.len() - 1) }
+    out
+}
+
+/// Gives a flat outline thickness: a sign, a gear, a letter. The outline is on XY, may be concave,
+/// may wind either way and may repeat its first point at the end, but must not cross itself. `depth`
+/// is centred on Z. Sides that bend by less than `crease` radians are shaded as one curve.
+/// 4 * n - 4 triangles for n points.
+pub fn extrude(outline: [math.Vec2], depth: f32, crease: f32 = 0.7) -> Mesh {
+    let m = Mesh.new()
+    let line = tidy(outline, true)
+    let n = line.len()
+    if n < 3 { return move m }
+    if area(line) < 0.0 { line.reverse() }
+    let faces = triangulate(line)
+    let z = depth * 0.5
+    let lo = line[0]
+    let hi = line[0]
+    for p in line {
+        lo = lo.min(p)
+        hi = hi.max(p)
+    }
+    let size = hi.sub(lo).max(math.Vec2.splat(0.000001))
+    for p in line {
+        let uv = p.sub(lo).div(size)
+        let _ = m.vertex(p.extend(z), math.Vec3.Z, uv.x, uv.y)
+    }
+    for p in line {
+        let uv = p.sub(lo).div(size)
+        let _ = m.vertex(p.extend(-z), math.Vec3.NEG_Z, 1.0 - uv.x, uv.y)
+    }
+    let back = n.to_u32()
+    for t in 0..faces.len() / 3 {
+        let a = faces[t * 3]
+        let b = faces[t * 3 + 1]
+        let c = faces[t * 3 + 2]
+        m.triangle(a, b, c)
+        m.triangle(back + a, back + c, back + b)
+    }
+    let round: f32 = 0.0
+    for i in 0..n { round += line[i].distance(line[(i + 1) % n]) }
+    let limit = std.f32.cos(crease)
+    let along: f32 = 0.0
+    for i in 0..n {
+        let p = line[i]
+        let q = line[(i + 1) % n]
+        let here = side_of(line, i)
+        let before = side_of(line, (i + n - 1) % n)
+        let after = side_of(line, (i + 1) % n)
+        let np = (if here.dot(before) > limit { here.add(before).normalize_or_zero() } else { here }).extend(0.0)
+        let nq = (if here.dot(after) > limit { here.add(after).normalize_or_zero() } else { here }).extend(0.0)
+        let u = along / round
+        along += p.distance(q)
+        let w = along / round
+        let a = m.vertex(p.extend(-z), np, u, 0.0)
+        let b = m.vertex(q.extend(-z), nq, w, 0.0)
+        let c = m.vertex(q.extend(z), nq, w, 1.0)
+        let d = m.vertex(p.extend(z), np, u, 1.0)
+        m.triangle(a, b, c)
+        m.triangle(a, c, d)
+    }
+    m.weld(0.0)
+    m
+}
+
+/// The outward normal of side `i` of a counter-clockwise outline.
+priv fn side_of(line: [math.Vec2], i: u64) -> math.Vec2 {
+    let d = line[(i + 1) % line.len].sub(line[i])
+    math.Vec2.new(d.y, -d.x).normalize_or_zero()
+}
+
+/// The area inside an outline. Positive if it winds counter-clockwise.
+pub fn area(outline: [math.Vec2]) -> f32 {
+    let twice: f64 = 0.0
+    for i in 0..outline.len { twice += cross(outline[0], outline[i], outline[(i + 1) % outline.len]) }
+    (twice * 0.5).to_f32()
+}
+
+/// Twice the area of a triangle, positive if it winds counter-clockwise.
+priv fn cross(a: math.Vec2, b: math.Vec2, c: math.Vec2) -> f64 {
+    let ax = a.x.to_f64()
+    let ay = a.y.to_f64()
+    (b.x.to_f64() - ax) * (c.y.to_f64() - ay) - (b.y.to_f64() - ay) * (c.x.to_f64() - ax)
+}
+
+/// Fills a simple outline, concave or not, by clipping ears. Returns three indices into `outline` for
+/// each of n - 2 triangles, counter-clockwise whichever way the outline winds. Points part of the way
+/// along a straight side are used too, so the edges match whatever is built on the outline.
+pub fn triangulate(outline: [math.Vec2]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let left: Vec<u32> = Vec.from_fn(outline.len, { i => i.to_u32() })
+    if area(outline) < 0.0 { left.reverse() }
+    let at: u64 = 0
+    let tried: u64 = 0
+    while left.len() > 3 {
+        let n = left.len()
+        // A whole lap without an ear means the outline crosses itself. Clip something, and finish.
+        let forced = tried >= n
+        let i = at % n
+        if forced || is_ear(outline, left, i) {
+            out.push(left[(i + n - 1) % n])
+            out.push(left[i])
+            out.push(left[(i + 1) % n])
+            left.copy_within(i, i + 1, n - i - 1)
+            left.truncate(n - 1)
+            // Leave the new corner until later: clipping round a fan makes slivers.
+            at = i + 1
+            tried = 0
+        } else {
+            at = i + 1
+            tried += 1
+        }
+    }
+    if left.len() == 3 {
+        out.push(left[0])
+        out.push(left[1])
+        out.push(left[2])
+    }
+    out
+}
+
+/// True if the corner at `i` can be cut off: it sticks out, and holds no other point even on its rim.
+priv fn is_ear(points: [math.Vec2], left: [u32], i: u64) -> bool {
+    let n = left.len
+    let before = (i + n - 1) % n
+    let after = (i + 1) % n
+    let a = points[left[before].to_u64()]
+    let b = points[left[i].to_u64()]
+    let c = points[left[after].to_u64()]
+    if cross(a, b, c) <= 0.0 { return false }
+    for j in 0..n {
+        if j == before || j == i || j == after { continue }
+        let p = points[left[j].to_u64()]
+        // Two corners may touch, where a cut runs in to a hole and out again.
+        if p == a || p == b || p == c { continue }
+        if cross(a, b, p) >= 0.0 && cross(b, c, p) >= 0.0 && cross(c, a, p) >= 0.0 { return false }
+    }
+    true
+}
+
+/// A round tube along a path, with flat ends: a pipe, a cable, a handrail. It never twists more than
+/// the path makes it, and keeps its thickness round bends. If the last point repeats the first it
+/// joins up into a loop.
+///
+/// 2 * segments triangles for each step of the path, and 2 * segments - 4 for the ends. The path is in
+/// the mesh's own space, so nothing is centred. Shading is smooth, so give a tight bend a few points.
+pub fn tube(path: [math.Vec3], radius: f32, segments: u64 = 8) -> Mesh {
+    let m = Mesh.new()
+    let line: Vec<math.Vec3> = Vec.with_capacity(path.len)
+    for p in path {
+        if line.len() == 0 || p.distance_sq(line[line.len() - 1]) > 0.000000000001 { line.push(p) }
+    }
+    if line.len() < 2 { return move m }
+    let steps = line.len() - 1
+    let n = std.num.max(segments, 3)
+    let loops = steps > 2 && line[0].distance_sq(line[steps]) < 0.00000001
+    let total: f32 = 0.0
+    for i in 0..steps { total += line[i].distance(line[i + 1]) }
+
+    // Carry a sideways direction down the path, turning it only as far as each bend does.
+    let sides: Vec<math.Vec3> = Vec.with_capacity(steps)
+    let d = heading(line, 0)
+    let helper = if d.y.abs() < 0.9 { math.Vec3.Y } else { math.Vec3.X }
+    sides.push(helper.cross(d).normalize_or_zero())
+    for i in 1..steps { sides.push(carry(sides[i - 1], heading(line, i - 1), heading(line, i))) }
+    let twist: f32 = 0.0
+    if loops {
+        // A loop comes back turned. Spread the difference over its length.
+        let home = carry(sides[steps - 1], heading(line, steps - 1), d)
+        twist = std.f32.atan2(home.cross(sides[0]).dot(d), home.dot(sides[0]))
+    }
+
+    let around = circle(n)
+    let along: f32 = 0.0
+    for i in 0..=steps {
+        let before = if i > 0 { heading(line, i - 1) } else if loops { heading(line, steps - 1) } else { d }
+        let after = if i < steps { heading(line, i) } else if loops { d } else { before }
+        let middle = before.add(after).normalize_or_zero()
+        // A path that doubles straight back has no middle.
+        if middle == math.Vec3.ZERO { middle = after }
+        let side = if i < steps { carry(sides[i], after, middle) } else { carry(sides[i - 1], before, middle) }
+        let turned = twist * i.to_f32() / steps.to_f32()
+        let (s, c) = std.f32.sin_cos(turned)
+        let up = middle.cross(side)
+        let x = side.scale(c).add(up.scale(s))
+        let y = middle.cross(x)
+        // The joint is a slanted cut through both pipes, so it is longer across the bend.
+        let bend = after.sub(before).normalize_or_zero()
+        let stretch = 1.0 / std.f32.max(middle.dot(after), 0.5) - 1.0
+        for j in 0..=n {
+            let out = x.scale(around[j].x).add(y.scale(-around[j].y))
+            let p = line[i].add(out.add(bend.scale(out.dot(bend) * stretch)).scale(radius))
+            if loops && i == steps { p = m.position(j) }
+            let _ = m.vertex(p, out, j.to_f32() / n.to_f32(), along / total)
+        }
+        if i < steps { along += line[i].distance(line[i + 1]) }
+    }
+    grid(mut m, 0, n, steps)
+    if !loops {
+        end(mut m, 0, n, d.neg(), true)
+        end(mut m, steps * (n + 1), n, heading(line, steps - 1), false)
+    }
+    m
+}
+
+priv fn heading(line: [math.Vec3], i: u64) -> math.Vec3 { line[i + 1].sub(line[i]).normalize_or_zero() }
+
+/// Turns `side` by the smallest rotation that takes `from` to `to`, and keeps it square to `to`.
+priv fn carry(side: math.Vec3, from: math.Vec3, to: math.Vec3) -> math.Vec3 {
+    let s = math.Quat.from_rotation_arc(from, to).mul_vec3(side)
+    s.sub(to.scale(s.dot(to))).normalize_or_zero()
+}
+
+/// Closes a tube with a copy of the ring of vertices at `from`.
+priv fn end(mut m: Mesh, from: u64, segments: u64, n: math.Vec3, reversed: bool) {
+    let first = m.vertex_count().to_u32()
+    for j in 0..segments {
+        let (s, c) = std.f32.sin_cos(j.to_f32() / segments.to_f32() * std.f32.TAU)
+        let p = m.position(from + (if reversed { segments - 1 - j } else { j }))
+        let _ = m.vertex(p, n, 0.5 + 0.5 * c, 0.5 + 0.5 * s)
+    }
+    fill(mut m, first, segments.to_u32())
+}

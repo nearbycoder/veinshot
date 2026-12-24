@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>Play Veinshot • Blood XR</title>
+  <meta name="theme-color" content="#0b090b">
+  <meta name="description" content="Play Veinshot in your browser. Shoot, ricochet and solve all 36 chambers on desktop, mobile or a WebXR headset.">
+  <link rel="icon" href="../assets/icon.svg">
+  <link rel="apple-touch-icon" href="../assets/icon-192.png">
+  <link rel="manifest" href="../manifest.webmanifest">
+  <link rel="preload" as="font" href="../assets/fonts/barlow-condensed.woff2" type="font/woff2" crossorigin>
+  <link rel="preload" as="font" href="../assets/fonts/anton.woff2" type="font/woff2" crossorigin>
+  <link rel="preload" href="../veinshot.wasm" as="fetch" crossorigin>
+  <link rel="stylesheet" href="../base.css">
+  <link rel="stylesheet" href="game.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body data-mode="loading">
+  <main id="stage">
+    <canvas id="world" aria-label="Shooting gallery. Aim with your pointer, tap or hold to shoot. Escape to pause." tabindex="0"></canvas>
+    <div id="shade"></div>
+    <div id="hit"></div>
+    <div id="hud" hidden>
+      <div class="mission">
+        <span id="district" class="micro"></span>
+        <h1 id="title"></h1>
+        <div class="track"><span id="count"></span><span id="score"></span><span id="chain"></span></div>
+      </div>
+      <div class="objective">
+        <span id="hint"></span>
+        <div class="timing">
+          <span id="clock" hidden></span>
+          <span id="boss" hidden><i></i></span>
+          <span id="wards" hidden></span>
+        </div>
+      </div>
+      <div id="floating">
+        <span id="badge" hidden></span><span id="note" role="status" hidden></span>
+      </div>
+      <div class="cockpit">
+        <button id="cycle" aria-label="Switch weapon" data-act="cycle" title="Switch weapon (E)">
+          <span class="micro" id="gun"></span><span data-icon="swap"></span>
+        </button>
+        <button id="ammo" data-act="reload" title="Reload (R)">
+          <strong id="rounds"></strong><span id="capacity"></span>
+          <span id="reload" data-icon="reload"></span><kbd>R</kbd>
+        </button>
+        <div id="health" role="meter" aria-label="Health" aria-valuemin="0"></div>
+      </div>
+      <button id="focus" aria-label="Focus" data-act="focus" title="Slow time (Space)">
+        <span data-icon="focus"></span><b>Focus</b><kbd>Space</kbd>
+      </button>
+      <div id="sight" hidden><i></i><b></b></div>
+    </div>
+    <div id="menus" hidden></div>
+    <nav id="tools" aria-label="Game controls" hidden>
+      <button id="enter" aria-label="Enter VR" type="button" class="btn" hidden><span data-icon="vr"></span><span>Enter VR</span></button>
+      <button class="square" id="sound" aria-label="Mute sound" title="Mute sound (M)" data-icon="volume"></button>
+      <button class="square" id="screen" aria-label="Enter fullscreen" title="Fullscreen (F)" data-icon="full"></button>
+      <button class="square" id="pause" data-act="pause" aria-label="Pause game" title="Pause (Esc)" data-icon="pause" hidden></button>
+    </nav>
+    <div id="toast" role="status" hidden></div>
+    <div id="start">
+      <img src="../assets/icon.svg" width="68" height="68" alt="">
+      <h1>VEINSHOT</h1>
+      <p class="micro" id="loading">Opening the abbey</p>
+      <div id="loading-bar"></div>
+      <noscript>Veinshot needs JavaScript, WebAssembly and WebGL 2 to run.</noscript>
+    </div>
+  </main>
+  <input hidden id="restore" type="file" accept=".json,application/json">
+</body>
+</html>

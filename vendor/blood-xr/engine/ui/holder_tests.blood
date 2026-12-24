@@ -1,0 +1,481 @@
+namespace bxr.ui
+
+const HEAD: bxr.input.Pose = bxr.input.Pose { pos: math.Vec3 { x: 0.0, y: 1.6, z: 0.0 }, rot: math.Quat.IDENTITY }
+
+fn looking(yaw: f32) -> bxr.input.Pose { bxr.input.Pose { pos: HEAD.pos, rot: math.Quat.from_rotation_y(yaw) } }
+
+fn ray(from: math.Vec3, to: math.Vec3) -> Pull {
+    let dir = to.sub(from).normalize_or_zero()
+    Pull { pos: from, rot: math.Quat.from_rotation_arc(math.Vec3.NEG_Z, dir), dir }
+}
+
+fn grip(at: math.Vec3) -> Pull { Pull { pos: at } }
+
+fn at(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+
+/// A panel 1.5 m ahead that faces the head, about to be moved.
+fn panel_ahead() -> Drag {
+    let d = Drag.new()
+    let pos = at(0.0, 1.4, -1.5)
+    d.pose = bxr.input.Pose { pos, rot: facing(pos, HEAD.pos) }
+    d
+}
+
+const LOW: f32 = 0.2
+
+/// The same numbers from 0 to 1 for the same seed.
+struct Chance { state: u64 }
+
+@overflow(wrap)
+fn Chance.next(mut c: Chance) -> f32 {
+    c.state = c.state * 6364136223846793005 + 1442695040888963407
+    (c.state >> 40).to_f32() / 16777216.0
+}
+
+const WAIT: u64 = 120
+
+fn run(mut d: Drag, hands: [Pull; 2], head: bxr.input.Pose, n: u64) {
+    for _ in 0..n { d.step(hands, head, 0.0, LOW, DT) }
+}
+
+/// Where the point it was taken by is now.
+fn held(d: Drag, local: math.Vec3) -> math.Vec3 { d.pose.point(local.scale(d.size)) }
+
+test "what a ray takes hold of stays under the ray, and it turns to face the person" {
+    let d = panel_ahead()
+    let hand = at(0.25, 1.2, -0.3)
+    let grab = d.pose.point(at(0.05, -0.15, 0.0))
+    let local = d.pose.rot.conjugate().mul_vec3(grab.sub(d.pose.pos))
+    d.take(0, [ray(hand, grab), Pull {}], grab, true, HEAD)
+    for step in 1..=60u64 {
+        let k = step.to_f32() / 60.0
+        run(mut d, [ray(hand, grab.add(at(1.2 * k, 0.4 * k, 0.3 * k))), Pull {}], HEAD, 1)
+    }
+    let last = ray(hand, grab.add(at(1.2, 0.4, 0.3)))
+    run(mut d, [last, Pull {}], HEAD, WAIT)
+    let off = held(d, local).sub(hand)
+    assert off.sub(last.dir.scale(off.dot(last.dir))).length() < 0.004
+    assert (off.length() - grab.distance(hand)).abs() < 0.004
+    assert d.pose.rot.mul_vec3(math.Vec3.Z).dot(HEAD.pos.sub(d.pose.pos).normalize_or_zero()) > 0.999
+    // Level, whatever the hand did.
+    assert d.pose.rot.mul_vec3(math.Vec3.X).y.abs() < 0.001
+    assert d.changed
+}
+
+fn still(d: Drag, was: bxr.input.Pose) -> bool {
+    d.pose.pos.distance(was.pos) < 0.0005 && d.pose.rot.dot(was.rot).abs() > 0.99999
+}
+
+test "nothing jumps when a hand takes hold, lets go or is joined by another" {
+    let d = panel_ahead()
+    // Turned away on purpose earlier.
+    d.turn = 0.5
+    d.pose.rot = math.Quat.from_rotation_y(0.5).mul(d.pose.rot)
+    let a = d.pose.point(at(-0.1, -0.15, 0.0))
+    let b = d.pose.point(at(0.1, 0.1, 0.0))
+    let hands = [ray(at(-0.2, 1.2, -0.3), a), grip(b)]
+    let was = d.pose
+    d.take(0, hands, a, true, HEAD)
+    run(mut d, hands, HEAD, 20)
+    assert still(d, was)
+    d.take(1, hands, b, false, HEAD)
+    run(mut d, hands, HEAD, 20)
+    assert still(d, was) && (d.size - 1.0).abs() < 0.0001
+    d.let_go(0, hands, HEAD)
+    run(mut d, hands, HEAD, 20)
+    assert still(d, was)
+    d.let_go(1, hands, HEAD)
+    assert still(d, was) && !d.changed && !d.on()
+}
+
+fn shoved(k: f32, hand: math.Vec3, dir: math.Vec3) -> Pull { Pull { pos: hand.add(dir.scale(k)), dir } }
+
+test "pushing the hand along its ray sends it away, pulling brings it back, and walking does neither" {
+    let d = panel_ahead()
+    let hand = at(0.2, 1.4, -0.3)
+    let dir = d.pose.pos.sub(hand).normalize_or_zero()
+    let before = d.pose.pos.distance(hand)
+    d.take(0, [ray(hand, d.pose.pos), Pull {}], d.pose.pos, true, HEAD)
+    for i in 0..=30u64 { run(mut d, [shoved(0.01 * i.to_f32(), hand, dir), Pull {}], HEAD, 1) }
+    run(mut d, [shoved(0.3, hand, dir), Pull {}], HEAD, WAIT)
+    let far = d.pose.pos.distance(hand)
+    assert far > before * 2.0
+    for i in 0..=60u64 { run(mut d, [shoved(0.3 - 0.01 * i.to_f32(), hand, dir), Pull {}], HEAD, 1) }
+    run(mut d, [shoved(-0.3, hand, dir), Pull {}], HEAD, WAIT)
+    assert d.pose.pos.distance(hand) < before * 0.5
+    // The person steps forward with the hand held still against them.
+    let e = panel_ahead()
+    e.take(0, [ray(hand, e.pose.pos), Pull {}], e.pose.pos, true, HEAD)
+    for i in 0..=30u64 {
+        let step = at(0.0, 0.0, -0.01 * i.to_f32())
+        run(mut e, [shoved(0.0, hand.add(step), dir), Pull {}], bxr.input.Pose { pos: HEAD.pos.add(step), rot: HEAD.rot }, 1)
+    }
+    run(mut e, [shoved(0.0, hand.add(at(0.0, 0.0, -0.3)), dir), Pull {}], bxr.input.Pose { pos: at(0.0, 1.6, -0.3), rot: HEAD.rot }, WAIT)
+    assert (e.pose.pos.distance(hand.add(at(0.0, 0.0, -0.3))) - before).abs() < 0.01
+}
+
+test "the stick changes the distance and turns it, and near straight it is straight again" {
+    let d = panel_ahead()
+    let hand = at(0.2, 1.4, -0.3)
+    let p = ray(hand, d.pose.pos)
+    d.take(0, [p, Pull {}], d.pose.pos, true, HEAD)
+    p.stick = math.Vec2.new(0.0, -1.0)
+    let before = d.pose.pos.distance(hand)
+    run(mut d, [p, Pull {}], HEAD, 40)
+    assert d.pose.pos.distance(hand) > before * 1.5
+    p.stick = math.Vec2.new(1.0, 0.0)
+    run(mut d, [p, Pull {}], HEAD, 40)
+    p.stick = math.Vec2.ZERO
+    run(mut d, [p, Pull {}], HEAD, WAIT)
+    assert d.turn < -0.6
+    assert d.pose.rot.mul_vec3(math.Vec3.Z).dot(HEAD.pos.sub(d.pose.pos).normalize_or_zero()) < 0.85
+    p.stick = math.Vec2.new(-1.0, 0.0)
+    run(mut d, [p, Pull {}], HEAD, 38)
+    p.stick = math.Vec2.ZERO
+    run(mut d, [p, Pull {}], HEAD, WAIT)
+    assert d.turn == 0.0
+}
+
+test "a wrist turns it only when it clearly means to" {
+    for hard in [false, true] {
+        let d = panel_ahead()
+        let p = grip(d.pose.point(at(0.0, -0.15, 0.0)))
+        d.take(0, [p, Pull {}], p.pos, false, HEAD)
+        p.rot = math.Quat.from_rotation_y(if hard { 1.2 } else { 0.3 })
+        run(mut d, [p, Pull {}], HEAD, WAIT)
+        let faces = d.pose.rot.mul_vec3(math.Vec3.Z).dot(HEAD.pos.sub(d.pose.pos).normalize_or_zero())
+        assert if hard { faces < 0.8 && (d.turn - (1.2 - MEANT)).abs() < 0.05 } else { faces > 0.999 && d.turn == 0.0 }
+    }
+}
+
+test "carrying it round oneself keeps it facing" {
+    let d = panel_ahead()
+    let from = at(0.0, 1.3, -0.5)
+    d.pose.pos = from
+    d.take(0, [grip(from), Pull {}], from, false, HEAD)
+    for i in 0..=80u64 {
+        let q = math.Quat.from_rotation_y(i.to_f32() / 80.0 * 1.4)
+        let p = Pull { pos: HEAD.pos.add(q.mul_vec3(from.sub(HEAD.pos))), rot: q }
+        run(mut d, [p, Pull {}], looking(i.to_f32() / 80.0 * 1.4), 1)
+        assert d.turn.abs() < 0.12
+    }
+}
+
+test "two hands change the size, within limits, about the point between them" {
+    let d = panel_ahead()
+    let a = d.pose.point(at(-0.2, 0.0, 0.0))
+    let b = d.pose.point(at(0.2, 0.0, 0.0))
+    d.take(0, [grip(a), grip(b)], a, false, HEAD)
+    d.take(1, [grip(a), grip(b)], b, false, HEAD)
+    let mid = d.pose.pos
+    run(mut d, [grip(mid.add(a.sub(mid).scale(1.5))), grip(mid.add(b.sub(mid).scale(1.5)))], HEAD, WAIT)
+    assert (d.size - 1.5).abs() < 0.01 && d.pose.pos.distance(mid) < 0.003
+    run(mut d, [grip(mid.add(a.sub(mid).scale(4.0))), grip(mid.add(b.sub(mid).scale(4.0)))], HEAD, WAIT)
+    assert (d.size - LARGEST).abs() < 0.001
+    run(mut d, [grip(mid.add(a.sub(mid).scale(0.1))), grip(mid.add(b.sub(mid).scale(0.1)))], HEAD, WAIT)
+    assert (d.size - SMALLEST).abs() < 0.001
+}
+
+test "a corner changes the size and leaves the opposite corner where it was" {
+    let d = panel_ahead()
+    let top = at(-0.2, 0.15, 0.0)
+    let low = at(0.2, -0.2, 0.0)
+    let fixed = d.pose.point(top)
+    let hand = at(0.25, 1.2, -0.3)
+    d.take_corner(1, [Pull {}, ray(hand, d.pose.point(low))], d.pose.point(low), true, HEAD, top)
+    run(mut d, [Pull {}, ray(hand, d.pose.point(low))], HEAD, 30)
+    assert (d.size - 1.0).abs() < 0.001
+    let to = fixed.add(d.pose.point(low).sub(fixed).scale(1.6))
+    run(mut d, [Pull {}, ray(hand, to)], HEAD, WAIT)
+    assert (d.size - 1.6).abs() < 0.01 && d.pose.point(top.scale(d.size)).distance(fixed) < 0.002
+}
+
+test "it can't be left behind, inside the head or under the floor" (seed: u64) {
+    let rng = Chance { state: seed + 1 }
+    let d = panel_ahead()
+    let from = at(0.2, 1.2, -0.3)
+    d.take(0, [ray(from, d.pose.pos), Pull {}], d.pose.pos, true, HEAD)
+    for _ in 0..200u64 {
+        let p = Pull {
+            pos: at(rng.next() * 1.6 - 0.8, rng.next() * 2.0, rng.next() * 1.6 - 0.8)
+            dir: at(rng.next() * 2.0 - 1.0, rng.next() * 2.0 - 1.0, rng.next() * 2.0 - 1.0).normalize_or_zero()
+            stick: math.Vec2.new(0.0, rng.next() * 2.0 - 1.0)
+        }
+        run(mut d, [p, Pull {}], HEAD, 1 + (rng.next() * 12.0).to_u64())
+        let to = d.pose.pos.sub(HEAD.pos)
+        assert to.length() > CLOSEST - 0.001 && to.length() < FARTHEST * 1.3
+        assert d.pose.pos.y - LOW * d.size > 0.0
+        assert bxr.input.wrap_angle(bxr.input.heading_of(to)).abs() < BESIDE + 0.001
+    }
+}
+
+test "a trembling ray leaves it nearly still" (seed: u64) {
+    let rng = Chance { state: seed + 1 }
+    let d = panel_ahead()
+    let hand = at(0.2, 1.2, -0.3)
+    let to = d.pose.pos
+    d.take(0, [ray(hand, to), Pull {}], to, true, HEAD)
+    let worst: f32 = 0.0
+    let shake: f32 = 0.0
+    for i in 0..400u64 {
+        // A fifth of a degree at random, every frame.
+        let off = at((rng.next() - 0.5) * 0.008, (rng.next() - 0.5) * 0.008, 0.0)
+        let was = d.pose.pos
+        run(mut d, [ray(hand, to.add(off)), Pull {}], HEAD, 1)
+        if i > 50 { worst = std.f32.max(worst, d.pose.pos.distance(was)); shake = std.f32.max(shake, off.length()) }
+    }
+    assert worst < shake * 0.3
+}
+
+// ── The whole of it, with hands ────────────────────────────────────────────────────────────────
+
+struct Scene {
+    w: bxr.World
+    p: Panel
+    h: Holder
+    t: bxr.input.Tracker
+    f: bxr.input.Frame
+    /// What came of it, newest last.
+    news: Vec<News>
+}
+
+fn scene(space: Space) -> Scene {
+    let w = bxr.World.new()
+    let kit = Kit.new(mut w, Theme.blood())
+    let p = Panel.new(kit, PanelStyle { width: 0.3 })
+    let _ = p.title("Anything")
+    let _ = p.button("Go")
+    p.build(mut w, bxr.input.Pose.IDENTITY)
+    let h = Holder.new(mut w, kit, HolderStyle { width: 0.3, rise: 0.06, fold: true, close: true, space })
+    let input = Vec<f32>.filled(bxr.abi.IN_WORDS, 0.0)
+    let f = bxr.input.Frame.decode(input)
+    f.dt = DT
+    f.mode = bxr.abi.MODE_VR
+    f.head = HEAD
+    for i in 0..2u64 {
+        f.hands[i].kind = bxr.abi.HAND_CONTROLLER
+        f.hands[i].tracked = bxr.abi.TRACKED_GRIP | bxr.abi.TRACKED_AIM
+    }
+    let s = Scene { w, p, h, t: bxr.input.Tracker.new(), f, news: [] }
+    s.point(0, at(-0.3, 0.9, 0.0), at(-0.3, 0.0, -0.2))
+    s.point(1, at(0.3, 1.0, -0.1), at(0.3, 0.0, -0.2))
+    s.h.show(mut s.w, true)
+    s.h.bring(HEAD)
+    s.run(5)
+    s
+}
+
+fn Scene.point(mut s: Scene, i: u64, from: math.Vec3, to: math.Vec3) {
+    let p = bxr.input.Pose { pos: from, rot: math.Quat.from_rotation_arc(math.Vec3.NEG_Z, to.sub(from).normalize_or_zero()) }
+    s.f.hands[i].grip = p
+    s.f.hands[i].aim = p
+}
+
+fn Scene.run(mut s: Scene, n: u64) {
+    for _ in 0..n {
+        s.t.update(s.f)
+        s.w.begin()
+        if s.h.step(mut s.w, s.f, s.t, [true; 2]) is .Some(news) { s.news.push(news) }
+        s.h.stand(mut s.p)
+        s.p.update(mut s.w, DT, 0)
+    }
+}
+
+fn Scene.trigger(mut s: Scene, i: u64, on: bool) {
+    s.f.hands[i].trigger = if on { 1.0 } else { 0.0 }
+    s.f.hands[i].buttons = if on { bxr.abi.BTN_TRIGGER } else { 0 }
+}
+
+fn Scene.spot(s: Scene, id: Id) -> math.Vec3 { let r = s.h.bar.rect(id); s.h.bar.point(at(r.x, r.y, RAISE)) }
+
+fn Scene.last(s: Scene) -> Option<News> { if s.news.len() == 0 { .None } else { .Some(s.news[s.news.len() - 1]) } }
+
+const FROM: math.Vec3 = math.Vec3 { x: 0.25, y: 1.2, z: -0.2 }
+
+fn Scene.press(mut s: Scene, id: Id) {
+    let to = s.spot(id)
+    s.point(1, FROM, to)
+    s.run(20)
+    s.trigger(1, true)
+    s.run(3)
+    s.trigger(1, false)
+    s.run(3)
+}
+
+/// Drags it by the bar to somewhere near `by` from where it was.
+fn Scene.drag(mut s: Scene, by: math.Vec3) {
+    let to = s.spot(s.h.grip)
+    s.point(1, FROM, to)
+    s.run(20)
+    s.trigger(1, true)
+    s.run(2)
+    for i in 1..=30u64 { s.point(1, FROM, to.add(by.scale(i.to_f32() / 30.0))); s.run(1) }
+    s.run(60)
+    s.trigger(1, false)
+    s.run(3)
+}
+
+test "the bar takes a ray, a move pins it, and a tap does not" {
+    let s = scene(.World)
+    assert !s.h.caught(1)
+    let from = s.h.pose().pos
+    s.press(s.h.grip)
+    assert !s.h.pinned() && s.h.pose().pos.distance(from) < 0.0001
+    s.drag(at(0.5, 0.2, 0.0))
+    assert s.h.pinned() && s.last() is .Some(n) && n == News.Pinned
+    assert s.h.pose().pos.x > from.x + 0.3
+    assert s.h.caught(1)
+    s.point(1, FROM, at(0.3, 0.0, -0.2))
+    s.run(3)
+    assert !s.h.caught(1)
+    // The panel stands on the bar.
+    let low = s.p.pose().pos.y - s.p.extent().y * 0.5
+    assert low > s.h.bar.pose().pos.y && low < s.h.bar.pose().pos.y + 0.06
+}
+
+test "the pin button pins and lets it follow again from where it is" {
+    let s = scene(.World)
+    s.press(s.h.pin)
+    assert s.h.pinned() && s.last() is .Some(n) && n == News.Pinned
+    s.f.head = looking(1.5)
+    s.run(200)
+    let was = s.h.pose().pos
+    assert !s.h.in_view(s.f.head)
+    s.f.head = HEAD
+    s.press(s.h.pin)
+    assert !s.h.pinned() && s.last() is .Some(n) && n == News.Loosed
+    assert s.h.pose().pos.distance(was) < 0.001
+    // It waits for the hand that is on it.
+    s.f.head = looking(1.5)
+    s.run(100)
+    assert s.h.pose().pos.distance(was) < 0.001
+    s.point(1, FROM, at(0.3, 0.0, -0.2))
+    s.run(300)
+    assert s.h.in_view(s.f.head)
+    s.press(s.h.fold ?? s.h.pin)
+    assert s.last() is .Some(n) && n == News.Fold
+    s.press(s.h.close ?? s.h.pin)
+    assert s.last() is .Some(n) && n == News.Close
+}
+
+test "until it is pinned it ignores a glance and a step, and comes along for a turn" {
+    let s = scene(.World)
+    let was = s.h.pose().pos
+    s.f.head = looking(0.7)
+    s.run(200)
+    s.f.head = bxr.input.Pose { pos: at(0.25, 1.55, 0.2), rot: math.Quat.IDENTITY }
+    s.run(200)
+    assert s.h.pose().pos.distance(was) < 0.0001
+    // Looking over a shoulder for a moment isn't turning.
+    s.f.head = looking(1.6)
+    s.run(20)
+    s.f.head = HEAD
+    s.run(100)
+    assert s.h.pose().pos.distance(was) < 0.0001
+    s.f.head = looking(1.6)
+    let fastest: f32 = 0.0
+    for _ in 0..300u64 {
+        let p = s.h.pose().pos
+        s.run(1)
+        fastest = std.f32.max(fastest, s.h.pose().pos.distance(p))
+        assert s.h.pose().pos.distance(s.f.head.pos) > 0.5
+    }
+    assert s.h.in_view(s.f.head) && fastest < 0.05
+}
+
+/// What the experience does to a frame when its rig stands at `r`, for the head and hands of `room`.
+fn carried(room: bxr.input.Frame, r: bxr.input.Rig) -> bxr.input.Frame { let f = room; r.apply(mut f); f }
+
+const JOURNEY: [bxr.input.Rig; 4] = [
+    bxr.input.Rig { pos: math.Vec3 { x: 3.0, y: 0.0, z: -2.0 }, yaw: 0.0 },
+    bxr.input.Rig { pos: math.Vec3 { x: 3.0, y: 1.0, z: -2.0 }, yaw: 0.8 },
+    bxr.input.Rig { pos: math.Vec3 { x: -5.0, y: 0.5, z: 4.0 }, yaw: 3.0 },
+    bxr.input.Rig { pos: math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, yaw: -2.0 },
+]
+
+test "a pinned one stays in the world through teleports and turns, and a following one comes with them" {
+    for pin in [true, false] {
+        let s = scene(.World)
+        let room = s.f
+        if pin { s.h.pin_at(bxr.input.Pose { pos: at(0.4, 1.5, -1.0), rot: math.Quat.IDENTITY }) }
+        let world = s.h.pose()
+        for r in JOURNEY {
+            s.f = carried(room, r)
+            s.run(30)
+            let want = if pin { world } else { r.to_world(world) }
+            assert s.h.pose().pos.distance(want.pos) < 0.0005
+            assert s.h.pose().rot.dot(want.rot).abs() > 0.9999
+        }
+    }
+}
+
+test "one that lives in the room does the same when it is told of the rig" {
+    for pin in [true, false] {
+        let s = scene(.Room)
+        if pin { s.h.pin_at(bxr.input.Pose { pos: at(0.4, 1.5, -1.0), rot: math.Quat.IDENTITY }) }
+        let first = s.h.pose()
+        for r in JOURNEY {
+            s.h.ride(r)
+            s.run(30)
+            // The room is what the frame is in, so a pinned one is what moves here.
+            let world = r.to_world(s.h.pose())
+            assert if pin { world.pos.distance(first.pos) < 0.0005 } else { s.h.pose().pos.distance(first.pos) < 0.0005 }
+        }
+        // Dragged from there, it is pinned to the world again.
+        s.h.bring(s.f.head)
+        s.run(2)
+        s.drag(at(0.3, 0.1, 0.0))
+        assert s.h.pinned()
+        let pinned = JOURNEY[3].to_world(s.h.pose())
+        s.h.ride(JOURNEY[1])
+        s.run(3)
+        assert JOURNEY[1].to_world(s.h.pose()).pos.distance(pinned.pos) < 0.0005
+    }
+}
+
+test "a teleport while it is held brings it along without a jump" {
+    let s = scene(.World)
+    let room = s.f
+    let to = s.spot(s.h.grip)
+    s.point(1, FROM, to)
+    s.run(20)
+    s.trigger(1, true)
+    s.run(5)
+    assert s.h.dragging()
+    room = s.f
+    let was = s.h.pose()
+    let r = JOURNEY[2]
+    s.f = carried(room, r)
+    s.run(1)
+    assert s.h.pose().pos.distance(r.to_world(was).pos) < 0.002
+    s.trigger(1, false)
+    s.run(3)
+}
+
+test "a place that was kept is a place again, and nonsense is not" {
+    let s = scene(.World)
+    s.h.pin_at(bxr.input.Pose { pos: at(1.0, 1.2, -2.0), rot: math.Quat.from_rotation_y(0.4) }, 1.4)
+    let kept = s.h.place()
+    let again = scene(.World)
+    again.h.restore(kept, HEAD)
+    assert again.h.pinned() && again.h.size() == 1.4 && again.h.pose().pos.distance(at(1.0, 1.2, -2.0)) < 0.0001
+    let bad = scene(.World)
+    bad.h.restore(Place { pinned: true, pose: bxr.input.Pose { pos: math.Vec3.splat(std.f32.NAN), rot: math.Quat.IDENTITY }, size: 900.0, distance: -4.0 }, HEAD)
+    assert !bad.h.pinned() && bad.h.size() == LARGEST && bad.h.in_view(HEAD)
+}
+
+test "moving it, and leaving it, allocates nothing" {
+    let s = scene(.World)
+    s.drag(at(0.2, 0.0, 0.0))
+    s.drag(at(-0.2, 0.0, 0.0))
+    s.press(s.h.pin)
+    s.press(s.h.pin)
+    s.news.reserve(64)
+    let before = std.perf.heap_allocs()
+    s.run(30)
+    s.drag(at(0.3, 0.1, 0.0))
+    s.press(s.h.pin)
+    s.f.head = looking(1.5)
+    s.run(200)
+    assert std.perf.heap_allocs() == before
+}

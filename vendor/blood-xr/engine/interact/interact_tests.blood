@@ -1,0 +1,705 @@
+namespace bxr.interact
+
+const DT: f32 = 0.0111111
+
+fn near_to(a: math.Vec3, b: math.Vec3) -> bool { a.distance(b) < 0.0005 }
+
+fn pose(pos: math.Vec3, rot: math.Quat) -> bxr.input.Pose { bxr.input.Pose { pos, rot } }
+
+fn at(x: f32, y: f32, z: f32) -> bxr.input.Pose { pose(math.Vec3.new(x, y, z), math.Quat.IDENTITY) }
+
+/// A controller held at `p` and pointing the same way, with the button state carried from `prev`.
+fn hand(prev: Actor, p: bxr.input.Pose, grab: bool, select: bool) -> Actor {
+    Actor {
+        kind: bxr.abi.HAND_CONTROLLER, active: true, grip: p, aim: p, pinch: p.pos, tip: p.pos
+        grab: prev.grab.step(if grab { 1.0 } else { 0.0 })
+        select: prev.select.step(if select { 1.0 } else { 0.0 })
+        linear_vel: math.Vec3.ZERO, angular_vel: math.Vec3.ZERO, stick: math.Vec2.ZERO, ..prev
+    }
+}
+
+fn pushing(prev: Actor, p: bxr.input.Pose, x: f32, y: f32) -> Actor {
+    let a = hand(prev, p, false, false)
+    a.stick = math.Vec2.new(x, y)
+    a
+}
+
+struct Scene {
+    w: bxr.World
+    g: Grabber
+    cube: bxr.Entity
+    hands: [Actor; 2]
+}
+
+fn scene(cube_at: math.Vec3) -> Scene {
+    let w = bxr.World.new()
+    let look = Look.new(mut w)
+    let mesh = w.mesh(bxr.geo.cuboid(math.Vec3.splat(0.2)))
+    let paint = w.material(bxr.Material {})
+    let cube = w.spawn(mesh, paint, cube_at)
+    let g = Grabber.new(mut w, look)
+    g.add(w, Grabbable { entity: cube, shape: .Box { half: math.Vec3.splat(0.1) } })
+    Scene { w, g, cube, hands: [Actor.new(0), Actor.new(1)] }
+}
+
+fn grab_step(mut s: Scene, l: bxr.input.Pose, l_on: bool, r: bxr.input.Pose, r_on: bool) -> Grabs {
+    s.hands = [hand(s.hands[0], l, l_on, false), hand(s.hands[1], r, r_on, false)]
+    s.g.update(mut s.w, s.hands, math.Vec3.new(0.0, 1.6, 0.0), DT)
+}
+
+const AWAY: bxr.input.Pose = bxr.input.Pose { pos: math.Vec3 { x: -5.0, y: 1.0, z: 5.0 }, rot: math.Quat.IDENTITY }
+
+// ── Grabbing ───────────────────────────────────────────────────────────────────────────────────
+
+test "a held object keeps its place in the hand as the hand turns" {
+    let s = scene(math.Vec3.new(0.0, 1.0, -0.5))
+    let start = at(0.05, 1.0, -0.38)
+    let _ = grab_step(mut s, AWAY, false, start, false)
+    assert s.g.hovered(1) == .Some(s.cube)
+    let g = grab_step(mut s, AWAY, false, start, true)
+    assert g.grabbed[1] == .Some(s.cube)
+    assert near_to(s.w.pos(s.cube), math.Vec3.new(0.0, 1.0, -0.5))
+    // A quarter turn about +Y swings an offset of (-0.05, 0, -0.12) to (-0.12, 0, 0.05).
+    let turn = math.Quat.from_rotation_y(std.f32.HALF_PI)
+    let _ = grab_step(mut s, AWAY, false, pose(math.Vec3.new(1.0, 1.5, 0.0), turn), true)
+    assert near_to(s.w.pos(s.cube), math.Vec3.new(0.88, 1.5, 0.05))
+    assert s.w.rot(s.cube).dot(turn).abs() > 0.99999
+}
+
+test "two hands move, turn and scale an object, and letting one go doesn't disturb it" {
+    let s = scene(math.Vec3.new(0.0, 1.0, -0.5))
+    let l = at(-0.1, 1.0, -0.5)
+    let r = at(0.1, 1.0, -0.5)
+    let _ = grab_step(mut s, l, true, r, true)
+    let .Some(t) = s.g.target(s.cube) else { assert false; return }
+    assert t.hands == 2
+    // Twice as far apart, a quarter turn round, and carried half a metre up.
+    for i in 1..=30u64 {
+        let k = i.to_f32() / 30.0
+        let turn = math.Quat.from_rotation_y(k * std.f32.HALF_PI)
+        let mid = math.Vec3.new(0.0, 1.0 + 0.5 * k, -0.5)
+        let arm = turn.mul_vec3(math.Vec3.new(0.1 + 0.1 * k, 0.0, 0.0))
+        let _ = grab_step(mut s, pose(mid.sub(arm), turn), true, pose(mid.add(arm), turn), true)
+    }
+    let quarter = math.Quat.from_rotation_y(std.f32.HALF_PI)
+    assert near_to(s.w.scale(s.cube), math.Vec3.splat(2.0))
+    assert near_to(s.w.pos(s.cube), math.Vec3.new(0.0, 1.5, -0.5))
+    assert s.w.rot(s.cube).dot(quarter).abs() > 0.9999
+    // The hand that stays moves 0.1 m on the very frame the other lets go.
+    let left = pose(math.Vec3.new(0.0, 1.5, -0.3), quarter)
+    let g = grab_step(mut s, left, false, pose(math.Vec3.new(0.1, 1.5, -0.7), quarter), true)
+    assert g.released[0] is .None
+    assert near_to(s.w.pos(s.cube), math.Vec3.new(0.1, 1.5, -0.5))
+    assert near_to(s.w.scale(s.cube), math.Vec3.splat(2.0))
+    let _ = grab_step(mut s, AWAY, false, pose(math.Vec3.new(1.0, 1.5, -0.7), quarter), true)
+    assert near_to(s.w.pos(s.cube), math.Vec3.new(1.0, 1.5, -0.5))
+}
+
+test "an object held in both hands tumbles all the way round with them" {
+    let s = scene(math.Vec3.new(0.02, 1.05, -0.45))
+    let mid = math.Vec3.new(0.0, 1.0, -0.5)
+    let axis = math.Vec3.new(0.3, 0.8, 0.5).normalize_or_zero()
+    let arm = math.Vec3.new(0.1, 0.0, 0.0)
+    for i in 0..=100u64 {
+        let turn = math.Quat.from_axis_angle(axis, i.to_f32() * 0.05)
+        let reach = turn.mul_vec3(arm)
+        let _ = grab_step(mut s, pose(mid.sub(reach), turn), true, pose(mid.add(reach), turn), true)
+        assert s.w.pos(s.cube).distance(mid.add(turn.mul_vec3(math.Vec3.new(0.02, 0.05, 0.05)))) < 0.002
+        assert s.w.rot(s.cube).dot(turn).abs() > 0.9999
+    }
+}
+
+test "two hands can't scale past the limits" {
+    let s = scene(math.Vec3.new(0.0, 1.0, -0.5))
+    let _ = grab_step(mut s, at(-0.05, 1.0, -0.5), true, at(0.05, 1.0, -0.5), true)
+    let _ = grab_step(mut s, at(-0.8, 1.0, -0.5), true, at(0.8, 1.0, -0.5), true)
+    assert near_to(s.w.scale(s.cube), math.Vec3.splat(4.0))
+    let _ = grab_step(mut s, at(-0.001, 1.0, -0.5), true, at(0.001, 1.0, -0.5), true)
+    assert near_to(s.w.scale(s.cube), math.Vec3.splat(0.25))
+}
+
+test "a distant object starts where it is and glides to the hand" {
+    let s = scene(math.Vec3.new(0.0, 1.0, -4.0))
+    let here = at(0.0, 1.0, 0.0)
+    let _ = grab_step(mut s, AWAY, false, here, false)
+    let g = grab_step(mut s, AWAY, false, here, true)
+    assert g.grabbed[1] == .Some(s.cube)
+    let last = s.w.pos(s.cube).z
+    assert (last + 4.0).abs() < 0.001
+    let longest: f32 = 0.0
+    for _ in 0..45u64 {
+        let _ = grab_step(mut s, AWAY, false, here, true)
+        let z = s.w.pos(s.cube).z
+        assert z >= last - 0.0001
+        longest = std.f32.max(longest, z - last)
+        last = z
+    }
+    assert longest < 0.35
+    assert s.w.pos(s.cube).distance(here.pos) < 0.12
+}
+
+test "without the pull a distant object stays on the ray and the stick reels it in" {
+    let s = scene(math.Vec3.new(0.0, 1.0, -4.0))
+    s.g.pull = false
+    let here = at(0.0, 1.0, 0.0)
+    let _ = grab_step(mut s, AWAY, false, here, true)
+    let left = pose(here.pos, math.Quat.from_rotation_y(std.f32.HALF_PI))
+    let _ = grab_step(mut s, AWAY, false, left, true)
+    assert near_to(s.w.pos(s.cube), math.Vec3.new(-4.0, 1.0, 0.0))
+    for _ in 0..30u64 {
+        s.hands[1] = hand(s.hands[1], left, true, false)
+        s.hands[1].stick = math.Vec2.new(0.0, -1.0)
+        let _ = s.g.update(mut s.w, s.hands, math.Vec3.ZERO, DT)
+    }
+    let x = s.w.pos(s.cube).x
+    assert x > -3.0 && x < -0.35
+}
+
+test "a throw leaves with the hand's speed, and a teleport is not a throw" {
+    let s = scene(math.Vec3.new(0.0, 1.0, -0.5))
+    let x: f32 = 0.0
+    let shift: f32 = 0.0
+    let g = grab_step(mut s, AWAY, false, at(0.0, 1.0, -0.4), true)
+    for i in 0..20u64 {
+        x += 3.0 * DT
+        if i == 17 { s.g.jumped(); shift = 0.2 }
+        g = grab_step(mut s, AWAY, false, at(x + shift, 1.0, -0.4), true)
+    }
+    g = grab_step(mut s, AWAY, false, at(x + shift, 1.0, -0.4), false)
+    let .Some(t) = g.released[1] else { assert false; return }
+    assert t.entity == s.cube
+    assert t.linear_vel.distance(math.Vec3.new(3.0, 0.0, 0.0)) < 0.02
+    assert t.angular_vel.length() < 0.01
+}
+
+test "swinging a held object throws it along the arc" {
+    let s = scene(math.Vec3.new(0.0, 1.0, -0.5))
+    let g = grab_step(mut s, AWAY, false, at(0.0, 1.0, -0.4), true)
+    // The headset reports a hand turning in place; the object, 0.1 m ahead of it, moves sideways.
+    for _ in 0..8u64 {
+        s.hands[1] = hand(s.hands[1], at(0.0, 1.0, -0.4), true, false)
+        s.hands[1].angular_vel = math.Vec3.new(0.0, 10.0, 0.0)
+        s.hands[1].linear_vel = math.Vec3.new(0.0, 0.5, 0.0)
+        g = s.g.update(mut s.w, s.hands, math.Vec3.ZERO, DT)
+    }
+    g = grab_step(mut s, AWAY, false, at(0.0, 1.0, -0.4), false)
+    let .Some(t) = g.released[1] else { assert false; return }
+    // The first sample, on contact, was taken before the hand had moved.
+    assert t.linear_vel.distance(math.Vec3.new(-1.0, 0.5, 0.0)) < 0.01
+    assert t.angular_vel.distance(math.Vec3.new(0.0, 10.0, 0.0)) < 0.01
+}
+
+test "a reported object is left for physics to move" {
+    let s = scene(math.Vec3.new(0.0, 1.0, -0.5))
+    s.g.remove(s.cube)
+    s.g.add(s.w, Grabbable { entity: s.cube, shape: .Sphere { radius: 0.1 }, moves: false })
+    let _ = grab_step(mut s, AWAY, false, at(0.0, 1.0, -0.4), true)
+    let _ = grab_step(mut s, AWAY, false, at(0.0, 2.0, -0.4), true)
+    assert near_to(s.w.pos(s.cube), math.Vec3.new(0.0, 1.0, -0.5))
+    let .Some(t) = s.g.target(s.cube) else { assert false; return }
+    assert near_to(t.pose.pos, math.Vec3.new(0.0, 2.0, -0.5))
+    assert t.hands == 1
+    let _ = grab_step(mut s, AWAY, false, at(0.0, 2.0, -0.4), false)
+    assert s.g.target(s.cube) is .None
+}
+
+test "a hand lost for a moment keeps hold, and lost for longer drops without throwing" {
+    let s = scene(math.Vec3.new(0.0, 1.0, -0.5))
+    for i in 0..10u64 { let _ = grab_step(mut s, AWAY, false, at(i.to_f32() * 0.05, 1.0, -0.4), true) }
+    let g = Grabs { grabbed: [.None; 2], released: [.None; 2] }
+    s.hands[1].active = false
+    for _ in 0..20u64 {
+        g = s.g.update(mut s.w, s.hands, math.Vec3.ZERO, DT)
+        assert g.released[1] is .None
+    }
+    assert s.g.held(1) == .Some(s.cube)
+    let thrown: Option<Thrown> = .None
+    for _ in 0..30u64 {
+        g = s.g.update(mut s.w, s.hands, math.Vec3.ZERO, DT)
+        if !(g.released[1] is .None) { thrown = g.released[1] }
+    }
+    let .Some(t) = thrown else { assert false; return }
+    assert t.linear_vel == math.Vec3.ZERO
+    assert s.g.held(1) is .None
+}
+
+test "despawning one object doesn't make a hand drop or swap another" {
+    let s = scene(math.Vec3.new(0.0, 1.0, -0.5))
+    let mesh = s.w.mesh(bxr.geo.cuboid(math.Vec3.splat(0.2)))
+    let paint = s.w.material(bxr.Material {})
+    let other = s.w.spawn(mesh, paint, math.Vec3.new(1.0, 1.0, -0.5))
+    s.g.add(s.w, Grabbable { entity: other, shape: .Box { half: math.Vec3.splat(0.1) } })
+    let _ = grab_step(mut s, at(0.0, 1.0, -0.4), true, at(1.0, 1.0, -0.4), true)
+    s.w.despawn(s.cube)
+    let _ = grab_step(mut s, at(0.0, 1.0, -0.4), true, at(1.0, 2.0, -0.4), true)
+    assert s.g.held(0) is .None
+    assert s.g.held(1) == .Some(other)
+    assert near_to(s.w.pos(other), math.Vec3.new(1.0, 2.0, -0.5))
+}
+
+// ── Pointing ───────────────────────────────────────────────────────────────────────────────────
+
+fn panel(id: u32, x: f32) -> PointTarget {
+    PointTarget { id, shape: .Rect { half: math.Vec2.new(0.3, 0.3) }, at: at(x, 1.0, -2.0) }
+}
+
+test "every enter has one leave and every press one release" {
+    let w = bxr.World.new()
+    let look = Look.new(mut w)
+    let p = Pointer.new(mut w, look)
+    p.set(panel(1, -0.4))
+    p.set(panel(2, 0.4))
+    let hands = [Actor.new(0), Actor.new(1)]
+    let over: Option<u32> = .None
+    let pressed: Option<u32> = .None
+    let enters: u32 = 0
+    let presses: u32 = 0
+    for i in 0..2000u64 {
+        // Sweeps across both panels and off them, pressing, losing the hand and losing a panel.
+        let yaw = std.f32.sin(i.to_f32() * 0.05) * 0.5
+        let ray = pose(math.Vec3.new(0.0, 1.0, 0.0), math.Quat.from_rotation_y(yaw))
+        hands[1] = hand(hands[1], ray, false, i % 37 < 15)
+        hands[1].active = i % 101 < 90
+        if i % 150 == 70 { p.remove(1) }
+        if i % 150 == 120 { p.set(panel(1, -0.4)) }
+        let r = p.update(mut w, hands, math.Vec3.ZERO)[1]
+        if !(r.left is .None) { assert r.left == over; over = .None }
+        if !(r.entered is .None) { assert over is .None; over = r.entered; enters += 1 }
+        assert r.over == over
+        if !(r.released is .None) { assert r.released == pressed; pressed = .None }
+        if !(r.pressed is .None) { assert pressed is .None; pressed = r.pressed; presses += 1 }
+        assert r.dragging == pressed
+    }
+    assert enters > 10 && presses > 5
+}
+
+test "a drag follows the panel past its edge, and only a release on it is a click" {
+    let w = bxr.World.new()
+    let look = Look.new(mut w)
+    let p = Pointer.new(mut w, look)
+    p.set(panel(1, 0.0))
+    let from = math.Vec3.new(0.0, 1.0, 0.0)
+    let hands = [Actor.new(0), hand(Actor.new(1), pose(from, math.Quat.IDENTITY), false, true)]
+    assert p.update(mut w, hands, from)[1].pressed == .Some(1)
+    let aside = pose(from, math.Quat.from_rotation_y(-0.4636476))
+    hands[1] = hand(hands[1], aside, false, true)
+    let r = p.update(mut w, hands, from)[1]
+    assert r.dragging == .Some(1)
+    assert near_to(r.local, math.Vec3.new(1.0, 0.0, 0.0))
+    hands[1] = hand(hands[1], aside, false, false)
+    r = p.update(mut w, hands, from)[1]
+    assert r.released == .Some(1) && r.clicked is .None
+    hands[1] = hand(hands[1], aside, false, false)
+    assert p.update(mut w, hands, from)[1].left == .Some(1)
+}
+
+test "the reticle looks the same size near and far, and hides over nothing" {
+    let w = bxr.World.new()
+    let look = Look.new(mut w)
+    let p = Pointer.new(mut w, look)
+    let eye = math.Vec3.new(0.0, 1.0, 0.0)
+    let hands = [Actor.new(0), hand(Actor.new(1), pose(eye, math.Quat.IDENTITY), false, false)]
+    p.set(PointTarget { id: 1, shape: .Sphere { radius: 0.5 }, at: at(0.0, 1.0, -1.5) })
+    let _ = p.update(mut w, hands, eye)
+    let near = w.scale(p.beams[1].reticle).x
+    p.place(1, at(0.0, 1.0, -8.5))
+    let _ = p.update(mut w, hands, eye)
+    assert (w.scale(p.beams[1].reticle).x / near - 8.0).abs() < 0.001
+    assert p.beams[1].shown
+    p.remove(1)
+    let _ = p.update(mut w, hands, eye)
+    assert !p.beams[1].shown
+}
+
+test "a panel can't be pointed at from behind and a turned box can" {
+    let back = pose(math.Vec3.ZERO, math.Quat.from_rotation_y(std.f32.PI))
+    let ahead = math.Vec3.NEG_Z
+    let from = math.Vec3.new(0.0, 0.0, 2.0)
+    let one = math.Vec3.ONE
+    assert Shape.Rect { half: math.Vec2.ONE }.raycast(back, one, from, ahead) is .None
+    let turned = pose(math.Vec3.ZERO, math.Quat.from_rotation_y(std.f32.PI / 4.0))
+    let t = Shape.Box { half: one }.raycast(turned, one, from, ahead) ?? 0.0
+    assert (t - (2.0 - 1.4142135)).abs() < 0.0001
+}
+
+// ── Poking ─────────────────────────────────────────────────────────────────────────────────────
+
+struct Finger {
+    w: bxr.World
+    p: Poke
+    hands: [Actor; 2]
+    presses: u32
+    releases: u32
+}
+
+/// One button at the origin with 10 mm of travel, facing +Z.
+fn finger() -> Finger {
+    let p = Poke.new()
+    p.set(PokeButton { id: 9, at: at(0.0, 0.0, 0.0), half: math.Vec2.new(0.02, 0.02), travel: 0.010 })
+    Finger { w: bxr.World.new(), p, hands: [Actor.new(0), Actor.new(1)], presses: 0, releases: 0 }
+}
+
+fn touch(mut f: Finger, x: f32, z: f32) {
+    f.hands[1] = hand(f.hands[1], at(x, 0.0, z), false, false)
+    let r = f.p.update(mut f.w, f.hands)
+    if r.pressed[1] == .Some(9) { f.presses += 1 }
+    if r.released[1] == .Some(9) { f.releases += 1 }
+}
+
+test "a poke from the front presses once and sinks with the finger" {
+    let f = finger()
+    touch(mut f, 0.0, 0.03)
+    touch(mut f, 0.0, -0.004)
+    assert (f.p.depth(9) - 0.004).abs() < 0.00001
+    assert f.presses == 0
+    touch(mut f, 0.0, -0.008)
+    assert f.presses == 1
+    touch(mut f, 0.0, -0.03)
+    assert (f.p.depth(9) - 0.010).abs() < 0.00001
+    touch(mut f, 0.0, 0.03)
+    assert f.presses == 1 && f.releases == 1
+    assert f.p.depth(9) == 0.0
+}
+
+test "a poke from behind or from the side does nothing" {
+    let f = finger()
+    // Up from behind, out through the front, and back in: only the last part is a press.
+    for z in [-0.05f32, -0.02, -0.009, -0.001, 0.02] { touch(mut f, 0.0, z) }
+    assert f.presses == 0
+    touch(mut f, 0.0, -0.009)
+    assert f.presses == 1
+    let g = finger()
+    touch(mut g, 0.05, 0.02)
+    touch(mut g, 0.05, -0.009)
+    touch(mut g, 0.0, -0.009)
+    assert g.presses == 0
+}
+
+test "trembling on the firing point or the surface doesn't repeat" {
+    let f = finger()
+    touch(mut f, 0.0, 0.02)
+    for i in 0..60u64 { touch(mut f, 0.0, if i % 2 == 0 { -0.0085 } else { -0.0055 }) }
+    assert f.presses == 1 && f.releases == 0
+    let g = finger()
+    for i in 0..60u64 { touch(mut g, 0.0, if i % 2 == 0 { 0.002 } else { -0.002 }) }
+    assert g.presses == 0
+}
+
+test "a fast jab is caught between frames, and a tracking leap or a turn is not a jab" {
+    let f = finger()
+    touch(mut f, 0.0, 0.08)
+    touch(mut f, 0.0, -0.06)
+    assert f.presses == 1
+    let g = finger()
+    touch(mut g, 0.0, 0.5)
+    touch(mut g, 0.0, -0.05)
+    assert g.presses == 0
+    let h = finger()
+    touch(mut h, 0.0, 0.08)
+    h.p.jumped()
+    touch(mut h, 0.0, -0.06)
+    touch(mut h, 0.0, -0.05)
+    assert h.presses == 0
+}
+
+// ── The rig ────────────────────────────────────────────────────────────────────────────────────
+
+fn tracked_frame(head: bxr.input.Pose, right: bxr.input.Pose) -> bxr.input.Frame {
+    let b: Vec<f32> = Vec.filled(bxr.abi.IN_WORDS, 0.0)
+    let f = bxr.input.Frame.decode(b)
+    f.view_count = 1
+    f.head = head
+    let view = head.rot.conjugate().to_mat4().mul(math.Mat4.from_translation(head.pos.neg()))
+    let proj = math.Mat4.perspective_rh_no(1.2, 1.0, 0.1, 100.0)
+    f.views = [bxr.input.View { view, proj }; 2]
+    f.hands[1].kind = bxr.abi.HAND_CONTROLLER
+    f.hands[1].tracked = bxr.abi.TRACKED_GRIP | bxr.abi.TRACKED_AIM
+    f.hands[1].grip = right
+    f.hands[1].aim = right
+    f.hands[1].linear_vel = math.Vec3.NEG_Z
+    f
+}
+
+test "snap turning leaves the head where it was in the world" {
+    let head = at(0.7, 1.6, -0.4)
+    let rig = bxr.input.Rig { pos: math.Vec3.new(3.0, 0.5, 2.0), yaw: 0.8 }
+    let turn = Turn {}
+    let before = rig.to_world(head)
+    let right = turn.step(mut rig, 1.0, before.pos, DT)
+    assert (right + std.f32.PI / 6.0).abs() < 0.0001
+    // Held over, it doesn't turn again until the stick comes back.
+    assert turn.step(mut rig, 1.0, before.pos, DT) == 0.0
+    assert turn.step(mut rig, 0.5, before.pos, DT) == 0.0
+    assert turn.step(mut rig, 0.9, before.pos, DT) == 0.0
+    let _ = turn.step(mut rig, 0.0, before.pos, DT)
+    assert turn.step(mut rig, -1.0, before.pos, DT) > 0.5
+    let _ = turn.step(mut rig, 0.0, before.pos, DT)
+    let _ = turn.step(mut rig, 1.0, before.pos, DT)
+    let after = rig.to_world(head)
+    assert near_to(after.pos, before.pos)
+    assert (bxr.input.wrap_angle(bxr.input.heading(after) - bxr.input.heading(before)) + std.f32.PI / 6.0).abs() < 0.0001
+}
+
+test "a rigged frame reaches the host's buffer and the culling as world space" {
+    let rig = bxr.input.Rig { pos: math.Vec3.new(10.0, 2.0, -3.0), yaw: std.f32.HALF_PI }
+    let head = pose(math.Vec3.new(0.3, 1.6, 0.2), math.Quat.from_euler(.Yxz, 0.4, -0.3, 0.1))
+    let f = tracked_frame(head, at(0.2, 1.2, -0.3))
+    let room = f
+    rig.apply(mut f)
+    // A quarter turn left: the room's -Z is the world's -X.
+    assert near_to(f.hands[1].grip.pos, math.Vec3.new(9.7, 3.2, -3.2))
+    assert near_to(f.hands[1].linear_vel, math.Vec3.NEG_X)
+    let seen = f.head.point(math.Vec3.new(0.1, 0.2, -3.0))
+    assert near_to(f.views[0].view.transform_point3(seen), math.Vec3.new(0.1, 0.2, -3.0))
+    assert near_to(rig.to_room(f.head).pos, head.pos)
+    let p = math.Vec3.new(1.0, 2.0, 3.0)
+    assert near_to(rig.view_to_room(f.views[0].view).transform_point3(p), room.views[0].view.transform_point3(p))
+
+    let input: Vec<f32> = Vec.filled(bxr.abi.IN_WORDS, 0.0)
+    bxr.input.write_views(f, mut input)
+    let back = bxr.input.Frame.decode(input)
+    assert back.views[1].view == f.views[1].view
+    assert back.head.pos == f.head.pos && back.head.rot == f.head.rot
+
+    // Something in front of the player in the world, far outside what the room's view sees.
+    let w = bxr.World.new()
+    let mesh = w.mesh(bxr.geo.cuboid(math.Vec3.splat(0.1)))
+    let paint = w.material(bxr.Material {})
+    let _ = w.spawn(mesh, paint, seen)
+    assert drawn(mut w, f)[0] == 1
+    assert drawn(mut w, room)[0] == 0
+}
+
+/// Instances drawn and events sent.
+fn drawn(mut w: bxr.World, f: bxr.input.Frame) -> [u32; 2] {
+    let out: Vec<u32> = Vec.filled(bxr.abi.OUT_WORDS, 0)
+    let inst: Vec<f32> = Vec.filled(bxr.abi.INSTANCE_STRIDE * 128, 0.0)
+    let draws: Vec<u32> = Vec.filled(bxr.abi.DRAW_STRIDE * 16, 0)
+    let events: Vec<u32> = Vec.filled(bxr.abi.EVENT_STRIDE * 32, 0)
+    let env: Vec<f32> = Vec.filled(bxr.abi.ENV_WORDS, 0.0)
+    w.finish(f, mut out, mut inst, mut draws, mut events, mut env)
+    [out[bxr.abi.OUT_INSTANCES], out[bxr.abi.OUT_EVENTS]]
+}
+
+test "heading holds steady when looking straight down" {
+    let yaw: f32 = 1.1
+    for i in 0..=20u64 {
+        let pitch = -std.f32.HALF_PI + (i.to_f32() - 10.0) * 0.02
+        let p = pose(math.Vec3.ZERO, math.Quat.from_euler(.Yxz, yaw, pitch, 0.0))
+        assert (bxr.input.heading(p) - yaw).abs() < 0.001
+    }
+}
+
+// ── Moving about ───────────────────────────────────────────────────────────────────────────────
+
+test "a teleport arc lands where the equations of motion say" {
+    let floor = [Ground { center: math.Vec3.ZERO, half: math.Vec2.splat(20.0) }]
+    // Thrown level from 1.225 m it falls for half a second, so 6 m/s carries it 3 m.
+    let flat = cast_arc(floor, [], math.Vec3.new(1.0, 1.225, 0.0), math.Vec3.new(0.0, 0.0, -6.0), 9.8)
+    assert flat.valid
+    assert near_to(flat.point, math.Vec3.new(1.0, 0.0, -3.0))
+    assert (flat.time - 0.5).abs() < 0.0001
+    // From the ground at 45 degrees the range is v squared over g.
+    let v = 7.0 * std.f32.sqrt(0.5)
+    let up = cast_arc(floor, [], math.Vec3.ZERO, math.Vec3.new(v, v, 0.0), 9.8)
+    assert near_to(up.point, math.Vec3.new(5.0, 0.0, 0.0))
+}
+
+test "arcs stop at walls, closed ground and higher floors" {
+    let from = math.Vec3.new(0.0, 1.225, 0.0)
+    let vel = math.Vec3.new(0.0, 0.0, -6.0)
+    let floor = Ground { center: math.Vec3.ZERO, half: math.Vec2.splat(20.0) }
+    let wall = math.Aabb.new(math.Vec3.new(-1.0, 0.0, -1.7), math.Vec3.new(1.0, 3.0, -1.5))
+    let hit = cast_arc([floor], [wall], from, vel, 9.8)
+    assert !hit.valid
+    assert (hit.point.z + 1.5).abs() < 0.001
+    let beyond = math.Aabb.new(math.Vec3.new(-1.0, 0.0, -4.0), math.Vec3.new(1.0, 3.0, -3.5))
+    assert cast_arc([floor], [beyond], from, vel, 9.8).valid
+    // A closed step 0.784 m up is reached after 0.3 s.
+    let step = Ground { center: math.Vec3.new(0.0, 0.784, -2.0), half: math.Vec2.splat(1.0), open: false }
+    let low = cast_arc([floor, step], [], from, vel, 9.8)
+    assert !low.valid
+    assert near_to(low.point, math.Vec3.new(0.0, 0.784, -1.8))
+    // Falling short of the floor's edge is not a landing.
+    assert !cast_arc([Ground { center: math.Vec3.ZERO, half: math.Vec2.splat(2.0) }], [], from, vel, 9.8).valid
+}
+
+test "pushing, twisting and letting go lands the player there, facing the marker" {
+    let w = bxr.World.new()
+    let look = Look.new(mut w)
+    let l = Locomotion.new(mut w, look)
+    l.teleport.speed = 6.0
+    l.teleport.ground.push(Ground { center: math.Vec3.ZERO, half: math.Vec2.splat(20.0) })
+    let rig = bxr.input.Rig { pos: math.Vec3.new(1.0, 0.0, 1.0), yaw: 0.3 }
+    let room_head = at(0.5, 1.6, 0.25)
+    let head = rig.to_world(room_head)
+    let ray = at(0.0, 1.225, 0.0)
+    let hands = [Actor.new(0), pushing(Actor.new(1), ray, 0.0, 1.0)]
+    let m = l.sticks(mut w, mut rig, hands, head, DT)
+    assert !m.jumped
+    assert (l.teleport.facing() - bxr.input.heading(head)).abs() < 0.0001
+    // Twisted hard right: the marker turns, and the player doesn't.
+    hands[1] = pushing(hands[1], ray, 1.0, 0.0)
+    m = l.sticks(mut w, mut rig, hands, head, DT)
+    assert m.turned == 0.0
+    let facing = l.teleport.facing()
+    assert facing < bxr.input.heading(head) - 1.0
+    hands[1] = pushing(hands[1], ray, 0.0, 0.1)
+    m = l.sticks(mut w, mut rig, hands, head, DT)
+    assert m.jumped
+    assert near_to(m.landed ?? math.Vec3.ZERO, math.Vec3.new(0.0, 0.0, -3.0))
+    let now = rig.to_world(room_head)
+    assert near_to(now.pos, math.Vec3.new(0.0, 1.6, -3.0))
+    assert (bxr.input.heading(now) - facing).abs() < 0.0001
+    assert l.teleport.aiming() is .None
+    // Squeezing calls it off, and a stick still held over must not then turn the player.
+    let head2 = rig.to_world(room_head)
+    hands[1] = pushing(hands[1], ray, 0.0, 1.0)
+    let _ = l.sticks(mut w, mut rig, hands, head2, DT)
+    hands[1] = hand(hands[1], ray, true, false)
+    hands[1].stick = math.Vec2.new(1.0, 0.0)
+    for _ in 0..2u64 {
+        m = l.sticks(mut w, mut rig, hands, head2, DT)
+        assert !m.jumped && l.teleport.aiming() is .None
+    }
+}
+
+test "the world stays in the hands that pull it" {
+    let rig = bxr.input.Rig { pos: math.Vec3.new(2.0, 0.0, 0.0), yaw: 0.5 }
+    let g = WorldGrab {}
+    let open = [false; 2]
+    let l = [math.Vec3.new(-0.3, 1.0, -0.4), math.Vec3.new(-0.1, 1.2, -0.7)]
+    let r = [math.Vec3.new(0.3, 1.0, -0.4), math.Vec3.new(0.35, 1.1, -0.2)]
+    let hands = [hand(Actor.new(0), AWAY, true, false), hand(Actor.new(1), AWAY, true, false)]
+    g.step(mut rig, hands, [l[0], r[0]], open)
+    let across = rig.point_to_world(r[0]).sub(rig.point_to_world(l[0]))
+    let mid = rig.point_to_world(l[0].lerp(r[0], 0.5))
+    hands = [hand(hands[0], AWAY, true, false), hand(hands[1], AWAY, true, false)]
+    g.step(mut rig, hands, [l[1], r[1]], open)
+    let now = rig.point_to_world(r[1]).sub(rig.point_to_world(l[1]))
+    assert (bxr.input.heading_of(now) - bxr.input.heading_of(across)).abs() < 0.0001
+    let still = rig.point_to_world(l[1].lerp(r[1], 0.5))
+    assert near_to(math.Vec3.new(still.x, mid.y, still.z), mid)
+    assert rig.pos.y == 0.0
+}
+
+// ── Input and cues ─────────────────────────────────────────────────────────────────────────────
+
+test "raw values become buttons that don't chatter, and a lost hand keeps its grip" {
+    let raw = tracked_frame(AWAY, at(0.1, 1.0, -0.2)).hands[1]
+    let a = Actor.new(1)
+    let downs: u32 = 0
+    for v in [0.0f32, 0.59, 0.61, 0.55, 0.61, 0.4, 0.61] {
+        raw.squeeze = v
+        a = Actor.from_hand(a, raw)
+        if a.grab.down { downs += 1 }
+        assert !a.grab.up
+    }
+    assert downs == 1 && a.grab.held && !a.select.held
+    let gone = raw
+    gone.tracked = 0
+    a = Actor.from_hand(a, gone)
+    assert !a.active && a.grab.held && !a.grab.up
+    raw.squeeze = 0.1
+    a = Actor.from_hand(a, raw)
+    assert a.active && a.grab.up
+    raw.kind = bxr.abi.HAND_TRACKED_HAND
+    raw.trigger = 0.9
+    raw.stick = math.Vec2.new(0.0, -1.0)
+    a = Actor.from_hand(a, raw)
+    assert a.grab.down && a.select.down
+    assert a.stick.y == 1.0
+}
+
+test "a tracked hand grabs, throws, and drops what it holds when it is lost for good" {
+    for lost in [false, true] {
+        let s = scene(math.Vec3.new(0.0, 1.0, -0.5))
+        let t = bxr.input.Tracker.new()
+        let thrown: Option<Thrown> = .None
+        for i in 0..90u64 {
+            let f = tracked_frame(at(0.0, 1.6, 0.0), at(0.0, 1.0, -0.4))
+            f.dt = DT
+            f.hands[1].squeeze = if i > 5 && (lost || i < 20) { 1.0 } else { 0.0 }
+            if lost && i >= 20 { f.hands[1].kind = bxr.abi.HAND_NONE; f.hands[1].tracked = 0 }
+            t.update(f)
+            let g = s.g.update(mut s.w, actors(t, f), f.head.pos, DT)
+            if g.released[1] is .Some(it) {
+                assert thrown.is_none()
+                thrown = .Some(it)
+                // A short loss is ridden out before anything is dropped.
+                assert !lost || i > 40
+            }
+        }
+        let .Some(it) = thrown else { assert false; return }
+        assert it.entity == s.cube
+        assert (it.linear_vel.length() > 0.5) == !lost
+        assert s.g.held(1).is_none()
+    }
+}
+
+test "cues are sent once and can be turned off" {
+    let sent: [u32; 2] = [0; 2]
+    for k in 0..2u64 {
+        let s = scene(math.Vec3.new(0.0, 1.0, -0.5))
+        if k == 1 { s.g.cues = Cues.OFF }
+        for _ in 0..5u64 { let _ = grab_step(mut s, AWAY, false, at(0.0, 1.0, -0.4), false) }
+        for _ in 0..5u64 { let _ = grab_step(mut s, AWAY, false, at(0.0, 1.0, -0.4), true) }
+        sent[k] = drawn(mut s.w, tracked_frame(AWAY, AWAY))[1]
+    }
+    // A sound and a buzz for the hover, and again for the grab.
+    assert sent[0] == 4
+    assert sent[1] == 0
+}
+
+test "a warm frame of everything allocates nothing" {
+    let s = scene(math.Vec3.new(0.0, 1.0, -0.5))
+    let look = s.g.look
+    let p = Pointer.new(mut s.w, look)
+    p.set(panel(1, 0.0))
+    let k = Poke.new()
+    k.set(PokeButton { id: 9, at: at(0.0, 1.0, -0.3), half: math.Vec2.splat(0.05) })
+    let l = Locomotion.new(mut s.w, look)
+    l.teleport.ground.push(Ground { center: math.Vec3.ZERO, half: math.Vec2.splat(20.0) })
+    l.teleport.walls.push(math.Aabb.new(math.Vec3.new(3.0, 0.0, 3.0), math.Vec3.new(4.0, 3.0, 4.0)))
+    let rig = bxr.input.Rig {}
+    let head = at(0.0, 1.6, 0.0)
+    let f = tracked_frame(head, AWAY)
+    let out: Vec<u32> = Vec.filled(bxr.abi.OUT_WORDS, 0)
+    let inst: Vec<f32> = Vec.filled(bxr.abi.INSTANCE_STRIDE * 128, 0.0)
+    let draws: Vec<u32> = Vec.filled(bxr.abi.DRAW_STRIDE * 16, 0)
+    let events: Vec<u32> = Vec.filled(bxr.abi.EVENT_STRIDE * 32, 0)
+    let env: Vec<f32> = Vec.filled(bxr.abi.ENV_WORDS, 0.0)
+    let before: u64 = 0
+    for i in 0..240u64 {
+        // The first half covers every branch once, and the second half is measured.
+        if i == 120 { before = std.perf.heap_allocs() }
+        let t = i % 120
+        let on = t > 20 && t < 60
+        s.w.begin()
+        let _ = grab_step(mut s, at(-0.1, 1.0, -0.4), on && t > 30, at(0.1, 1.0, -0.2 - t.to_f32() * 0.003), on)
+        s.hands[0].stick = math.Vec2.new(if t > 100 { 1.0 } else { 0.0 }, if t > 60 && t < 90 { 1.0 } else { 0.0 })
+        s.hands[1].stick = s.hands[0].stick
+        s.hands[1].select = s.hands[1].select.step(if on { 1.0 } else { 0.0 })
+        let _ = p.update(mut s.w, s.hands, head.pos)
+        let _ = k.update(mut s.w, s.hands)
+        let _ = l.sticks(mut s.w, mut rig, s.hands, head, DT)
+        // Cues wait in the world until a frame is sent.
+        s.w.finish(f, mut out, mut inst, mut draws, mut events, mut env)
+    }
+    assert std.perf.heap_allocs() == before
+    assert rig.yaw != 0.0
+}
+
+test "the person's choices reach the way they move, once they have made one" {
+    let w = bxr.World.new()
+    let look = Look.new(mut w)
+    let l = Locomotion.new(mut w, look)
+    l.settings.movement = .Teleport
+    let own = l.settings
+    l.choose(bxr.input.Choices { walk_speed: 3.0 })
+    assert l.settings == own
+    l.choose(bxr.input.Choices { moved: true, movement: 1, turning: 2, walk_speed: 3.0, darken: true, run_by_hand: false })
+    assert l.settings == Settings { movement: .Walk, turning: .Smooth, walk_speed: 3.0, darken: true, run_by_hand: false }
+    l.choose(bxr.input.Choices { moved: true, movement: 2, turning: 1, walk_speed: 3.0 })
+    assert l.settings.movement == .Teleport && l.settings.turning == .Snap45
+}

@@ -1,0 +1,32 @@
+/// The small sounds and buzzes that confirm an interaction. All of them pass through here, so they
+/// stay subtle, agree with each other and can be turned off.
+namespace bxr.interact
+
+@derive(Copy, Eq)
+pub enum Cue { Hover, Grab, Release, Press, Lift, Turn, Land, Refuse }
+
+@derive(Copy)
+pub struct Cues {
+    pub sound: bool = true
+    pub haptic: bool = true
+    /// Scales every sound.
+    pub gain: f32 = 1.0
+}
+
+pub const Cues.OFF: Cues = Cues { sound: false, haptic: false, gain: 0.0 }
+
+pub fn Cues.play(c: Cues, mut w: bxr.World, cue: Cue, hand: u32, at: math.Vec3) {
+    // Sound, gain, pitch, strength, milliseconds. A gain or strength of 0 is silent.
+    let (sound, gain, pitch, strength, ms): (u32, f32, f32, f32, f32) = match cue {
+        .Hover => (bxr.abi.SND_HOVER, 0.12, 1.0, 0.12, 8.0),
+        .Grab => (bxr.abi.SND_GRAB, 0.35, 1.0, 0.45, 18.0),
+        .Release => (bxr.abi.SND_DROP, 0.2, 1.0, 0.2, 10.0),
+        .Press => (bxr.abi.SND_CLICK, 0.4, 1.0, 0.5, 14.0),
+        .Lift => (bxr.abi.SND_CLICK, 0.15, 1.3, 0.15, 8.0),
+        .Turn => (bxr.abi.SND_HOVER, 0.15, 0.8, 0.2, 10.0),
+        .Land => (bxr.abi.SND_WHOOSH, 0.3, 1.0, 0.4, 24.0),
+        .Refuse => (bxr.abi.SND_FAIL, 0.15, 1.0, 0.25, 30.0),
+    }
+    if c.sound && gain * c.gain > 0.0 { w.sound(sound, at, gain * c.gain, pitch) }
+    if c.haptic { w.haptic(hand, strength, ms) }
+}

@@ -1,0 +1,16 @@
+# Blood XR
+
+Selected source from [Blood XR](https://github.com/nearbycoder/blood-xr/tree/5dfcc100f41668ed5d7a519832dc43625283fdbc),
+pinned so Blood can resolve local workspace packages. MIT, copyright Josh Hamilton.
+This distribution includes the ABI, geo, input, interaction, UI and world packages, the
+WebGL 2 renderer, host core, WebXR session/input/quality helpers and B612 glyph atlas.
+See [the font license](assets/font/OFL.txt). The game exports, compiler bootstrap and
+Android compiler wrapper are adapted from the same revision.
+
+## Local changes
+
+* [host/core.js](host/core.js) exposes a refresh operation so extensions that grow WASM memory can rebind the frame views immediately.
+* [host/gl/shaders.js](host/gl/shaders.js) adds the surface treatments, panorama, water and lighting used by Veinshot.
+* The font license uses LF line endings. The selected Blood engine packages are unchanged.
+
+The [native host](../../native) and [replay tests](../../docs/native.md) live alongside the engine. The Khronos and OS adapters use the frame contract already defined in Blood XR.

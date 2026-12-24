@@ -1,0 +1,74 @@
+/// Solids from pictures that a test can work out.
+namespace bxr.geo
+
+const WHOLE: math.Vec4 = math.Vec4 { x: 0.0, y: 0.0, z: 1.0, w: 1.0 }
+
+fn drawn(wide: u64, high: u64, strength: f32, inside: |f32, f32| -> f32, near: |f32, f32| -> f32) -> Mesh {
+    let a: Vec<u8> = []
+    let b: Vec<u8> = []
+    for y in 0..high { for x in 0..wide {
+        let u = x.to_f32() - (wide - 1).to_f32() * 0.5
+        let v = y.to_f32() - (high - 1).to_f32() * 0.5
+        let edge = x == 0 || y == 0 || x == wide - 1 || y == high - 1
+        a.push(if edge { 0u8 } else { (std.f32.clamp(inside(u, v) + 0.5, 0.0, 1.0) * 255.0).to_u8() })
+        b.push((std.f32.clamp(near(u, v), 0.0, 1.0) * 255.0).to_u8())
+    } }
+    inflate(Relief { wide, high, inside: a, near: b, strength, front: WHOLE, back: WHOLE })
+}
+
+fn closed(m: Mesh) -> bool {
+    let c = Mesh { verts: m.verts.clone(), indices: m.indices.clone() }
+    c.weld_positions(0.000001)
+    c.is_watertight()
+}
+
+test "a disc becomes a ball" {
+    let m = drawn(64, 64, 0.0, |u, v| 25.0 - std.f32.hypot(u, v), |_, _| 0.5)
+    assert closed(m)
+    let b = m.bounds()
+    let size = b.max.sub(b.min)
+    assert (size.x - 1.0).abs() < 0.03 && (size.y - 1.0).abs() < 0.03
+    // Flattened a little on purpose: 0.72 of a ball in front and 0.6 behind.
+    assert (b.max.z - 0.36).abs() < 0.02 && (b.min.z + 0.3).abs() < 0.02
+    // A ball squashed so has this volume.
+    let whole = 4.0 / 3.0 * 3.14159 * 0.125 * 0.66
+    assert (m.volume() / whole - 1.0).abs() < 0.05
+    for i in 0..m.vertex_count() {
+        assert (m.normal(i).length() - 1.0).abs() < 0.001
+        assert m.normal(i).dot(m.position(i)) > 0.0
+    }
+}
+
+test "holes stay open and thin parts stay round" {
+    let m = drawn(80, 80, 0.0, |u, v| 5.0 - (std.f32.hypot(u, v) - 28.0).abs(), |_, _| 0.5)
+    assert closed(m)
+    let through = Bvh.build(m).raycast(math.Ray { origin: math.Vec3.new(0.0, 0.0, 2.0), dir: math.Vec3.NEG_Z })
+    assert through is .None
+    let b = m.bounds()
+    // A strip ten cells wide comes out about as thick as it is wide.
+    assert b.max.z - b.min.z > 0.1 && b.max.z - b.min.z < 0.2
+}
+
+test "what is nearer stands out, and leaves no hollow behind" {
+    let flat = drawn(64, 64, 0.0, |u, v| 25.0 - std.f32.hypot(u, v), |_, _| 0.5)
+    let nosed = drawn(64, 64, 1.0, |u, v| 25.0 - std.f32.hypot(u, v), |u, v| if std.f32.hypot(u, v) < 6.0 { 1.0 } else { 0.3 })
+    assert closed(nosed)
+    assert nosed.bounds().max.z > flat.bounds().max.z + 0.1
+    let back = Bvh.build(nosed).raycast(math.Ray { origin: math.Vec3.new(0.0, 0.0, -2.0), dir: math.Vec3.Z })
+    let .Some(hit) = back else { assert false; return }
+    assert hit.t < 1.75
+}
+
+test "any outline closes" (seed: u64) {
+    let s = (seed % 100000).to_u32()
+    let m = drawn(40, 30, 0.7, |u, v| simplex2(s, u * 0.11, v * 0.11) * 3.0, |u, v| simplex2(s + 1, u * 0.07, v * 0.07) * 0.5 + 0.5)
+    if m.triangle_count() == 0 { return }
+    assert closed(m)
+    assert m.volume() > 0.0
+}
+
+test "nothing in, nothing out" {
+    assert drawn(20, 20, 0.5, |_, _| -1.0, |_, _| 0.5).triangle_count() == 0
+    let short = inflate(Relief { wide: 20, high: 20, inside: [], near: [], strength: 0.0, front: WHOLE, back: WHOLE })
+    assert short.triangle_count() == 0
+}

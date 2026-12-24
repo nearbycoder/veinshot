@@ -1,0 +1,121 @@
+/// Rays against entities, for pointing and shooting.
+namespace bxr
+
+@derive(Copy)
+pub struct Hit {
+    pub entity: Entity
+    /// Metres along the ray.
+    pub distance: f32
+}
+
+/// The nearest visible entity a ray meets within `max` metres. Meshes are tested as boxes that turn
+/// and stretch with the entity; one the host loaded from a file is tested as its bounding sphere.
+/// Boxes around the ray's origin don't count, so a room doesn't swallow every ray inside it. Leave
+/// entities out with [`World.set_pickable`]. Sees moves made this frame.
+pub fn World.pick(w: World, origin: math.Vec3, dir: math.Vec3, max: f32) -> Option<Hit> {
+    let d = dir.normalize_or_zero()
+    if d.length_sq() < 0.5 { return .None }
+    let best = Hit { entity: Entity { slot: NONE, gen: 0 }, distance: max }
+    let family = w.links.len() != 0
+    // Slots whose scale was lent out this frame have an old `reach`.
+    let from = w.rescaled.first.to_u64()
+    let to = from + w.rescaled.count.to_u64()
+    let i: u64 = 0
+    while i < w.used {
+        let bits = if i + 4 > from && i < to { 15u32 } else { near_ray(w.pos, w.reach, i, origin, d, best.distance) }
+        while bits != 0 {
+            let at = i + (bits.trailing_zeros() & 3).to_u64()
+            bits = bits & (bits - 1)
+            // Children come later: the arrays only learn where they are at the end of a frame.
+            if w.reach[at] == UNSEEN || (family && (w.state[at] & CHILD) != 0) { continue }
+            strike(w, at, origin, d, mut best)
+        }
+        i += 4
+    }
+    for l in w.links {
+        let at = l.slot.to_u64()
+        if visible(w, at) { strike(w, at, origin, d, mut best) }
+    }
+    if best.entity.gen == 0 { .None } else { .Some(best) }
+}
+
+pub fn World.pickable(w: World, e: Entity) -> bool { (w.state[slot(w, e)] & UNPICKABLE) == 0 }
+
+/// Corners of the box a mesh fills, before an entity's scale. For one the host loaded, the box
+/// around its bounding sphere; until that arrives, an empty one.
+pub fn World.mesh_bounds(w: World, id: MeshId) -> (math.Vec3, math.Vec3) {
+    let m = w.meshes[id.raw.to_u64()]
+    if m.remote { (math.Vec3.splat(-m.radius), math.Vec3.splat(m.radius)) } else { (m.lo, m.hi) }
+}
+
+/// True if neither the entity nor anything above it is hidden, and it has something to show.
+priv fn visible(w: World, i: u64) -> bool {
+    if w.groups[w.group[i].to_u64()].triangles == 0 { return false }
+    let at = i
+    while (w.state[at] & SHOWN) != 0 {
+        if !child(w, at) { return true }
+        at = w.links[link(w, at)].parent.to_u64()
+    }
+    false
+}
+
+/// Which of four slots' spheres the ray could meet before `max`.
+@inline(always)
+priv fn near_ray(pos: [math.Vec3], reach: [f32], i: u64, o: math.Vec3, d: math.Vec3, max: f32) -> u32 {
+    let a = pos[i]
+    let b = pos[i + 1]
+    let c = pos[i + 2]
+    let e = pos[i + 3]
+    let x = std.simd.f32x4.from_array([a.x, b.x, c.x, e.x]).sub(std.simd.f32x4.splat(o.x))
+    let y = std.simd.f32x4.from_array([a.y, b.y, c.y, e.y]).sub(std.simd.f32x4.splat(o.y))
+    let z = std.simd.f32x4.from_array([a.z, b.z, c.z, e.z]).sub(std.simd.f32x4.splat(o.z))
+    let r = std.simd.f32x4.load_slice(reach, i)
+    let along = x.mul(std.simd.f32x4.splat(d.x)).add(y.mul(std.simd.f32x4.splat(d.y))).add(z.mul(std.simd.f32x4.splat(d.z)))
+    let away = x.mul(x).add(y.mul(y)).add(z.mul(z)).sub(along.mul(along))
+    let close = (away <= r.mul(r).mul(std.simd.f32x4.splat(1.0001)).add(std.simd.f32x4.splat(0.000001))).bitmask()
+    let ahead = (along.add(r) >= std.simd.f32x4.splat(0.0)).bitmask()
+    let soon = (along.sub(r) <= std.simd.f32x4.splat(max)).bitmask()
+    close & ahead & soon
+}
+
+/// Tests one entity's own shape and keeps it if it is the nearest so far.
+priv fn strike(w: World, i: u64, o: math.Vec3, d: math.Vec3, mut best: Hit) {
+    if (w.state[i] & UNPICKABLE) != 0 { return }
+    let at = place_of(w, i)
+    let mesh = w.meshes[w.groups[w.group[i].to_u64()].mesh.to_u64()]
+    let t: f32 = 0.0
+    if mesh.remote {
+        let to = at.pos.sub(o)
+        let r = stretch(mesh.radius, at.scale)
+        let along = to.dot(d)
+        let inside = r * r - (to.length_sq() - along * along)
+        if inside < 0.0 { return }
+        t = along - std.f32.sqrt(inside)
+    } else {
+        let back = at.rot.conjugate()
+        t = enter_box(turn(back, o.sub(at.pos)), turn(back, d), mesh.lo.mul(at.scale), mesh.hi.mul(at.scale))
+    }
+    if t > 0.0 && t < best.distance { best = Hit { entity: Entity { slot: i.to_u32(), gen: w.gen[i] }, distance: t } }
+}
+
+/// Distance to where a ray enters a box, or -1 if it misses or starts inside.
+priv fn enter_box(o: math.Vec3, d: math.Vec3, a: math.Vec3, b: math.Vec3) -> f32 {
+    let enter: f32 = -1.0
+    let leave: f32 = std.f32.INFINITY
+    let hit = slab(o.x, d.x, a.x, b.x, mut enter, mut leave)
+        && slab(o.y, d.y, a.y, b.y, mut enter, mut leave)
+        && slab(o.z, d.z, a.z, b.z, mut enter, mut leave)
+    if hit && enter <= leave { enter } else { -1.0 }
+}
+
+priv fn slab(o: f32, d: f32, a: f32, b: f32, mut enter: f32, mut leave: f32) -> bool {
+    let lo = if a < b { a } else { b }
+    let hi = if a < b { b } else { a }
+    if d.abs() < 0.0000001 { return o >= lo && o <= hi }
+    let t0 = (lo - o) / d
+    let t1 = (hi - o) / d
+    enter = larger(enter, if t0 < t1 { t0 } else { t1 })
+    let out = if t0 < t1 { t1 } else { t0 }
+    if out < leave { leave = out }
+    true
+}

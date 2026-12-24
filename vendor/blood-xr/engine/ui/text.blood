@@ -1,0 +1,396 @@
+/// Text laid out as one entity per glyph. Lengths here are capital heights until they reach the world.
+namespace bxr.ui
+
+/// Smallest capital height, in degrees of view, for text a person must read. A Quest 3 shows about
+/// 25 pixels per degree, so this is 15 pixels: letters hold their shape, but reading takes effort.
+pub const MIN_DEGREES: f32 = 0.6
+/// Capital height for text that should be comfortable to read, about 20 pixels on a Quest 3.
+/// At 0.6 m it is 8.4 mm; at 2 m, 28 mm.
+pub const COMFORT_DEGREES: f32 = 0.8
+
+/// The size in metres that covers `degrees` of view from `distance` metres away.
+pub fn size_for_angle(distance: f32, degrees: f32) -> f32 {
+    2.0 * distance * std.f32.tan(degrees * std.f32.PI / 360.0)
+}
+
+@derive(Copy, Eq)
+pub enum Align { Left, Center, Right }
+
+/// What sits at the height of the pose given to a text.
+@derive(Copy, Eq)
+pub enum Anchor {
+    /// The first line's baseline.
+    Baseline
+    /// The top of the first line's capitals.
+    Top
+    /// Halfway between the top capitals and the last baseline.
+    Middle
+}
+
+@derive(Copy)
+pub struct TextStyle {
+    /// Capital height in metres.
+    pub size: f32 = 0.02
+    /// 0xRRGGBB as seen.
+    pub color: u32 = 0xf4f1ea
+    pub align: Align = .Left
+    pub anchor: Anchor = .Baseline
+    /// Longest line in metres; 0 never wraps.
+    pub wrap: f32 = 0.0
+    /// Baseline to baseline, in capital heights.
+    pub line_height: f32 = 1.9
+}
+
+/// One glyph: its atlas cell and the middle of its quad, in metres from the text's origin.
+@derive(Copy)
+pub struct Glyph { pub cell: u32, pub x: f32, pub y: f32 }
+
+/// The size of laid-out text, in metres. `height` runs from the first line's capitals to the last
+/// baseline.
+@derive(Copy)
+pub struct Block { pub width: f32, pub height: f32, pub lines: u32 }
+
+// ── Characters ─────────────────────────────────────────────────────────────────────────────────
+
+@derive(Copy)
+priv struct Char { code: u32, bytes: u64 }
+
+const BAD: u32 = 0xfffd
+const NONE: u32 = 0xffff_ffff
+
+/// The codepoint at `i`. Damaged UTF-8 gives U+FFFD and moves on one byte.
+priv fn char_at(s: [u8], i: u64) -> Char {
+    let a = s[i].to_u32()
+    if a < 0x80 { return Char { code: a, bytes: 1 } }
+    let more: u64 = if a >= 0xf0 && a < 0xf5 { 3 } else if a >= 0xe0 { 2 } else { 1 }
+    if a < 0xc2 || a >= 0xf5 || i + more >= s.len() { return Char { code: BAD, bytes: 1 } }
+    let code = a & (0x3fu32 >> more.to_u32())
+    for k in 1..=more {
+        let b = s[i + k].to_u32()
+        if (b & 0xc0) != 0x80 { return Char { code: BAD, bytes: 1 } }
+        code = (code << 6) | (b & 0x3f)
+    }
+    Char { code, bytes: more + 1 }
+}
+
+priv fn is_space(code: u32) -> bool { code == 32 || code == 9 }
+
+/// Characters that take no room: carriage return, soft hyphen, zero-width marks and the emoji
+/// style selectors that follow symbols such as a pause sign.
+priv fn is_silent(code: u32) -> bool {
+    code == 13 || code == 0xad || (code >= 0x200b && code <= 0x200f) || code == 0xfe0e || code == 0xfe0f
+}
+
+/// The atlas cell that draws a codepoint.
+pub fn cell_of(code: u32) -> u32 {
+    if code >= bxr.ui.font.ASCII_FIRST && code <= bxr.ui.font.ASCII_LAST { return code - bxr.ui.font.ASCII_FIRST }
+    let i = find(bxr.ui.font.CODES, code)
+    if i == NONE { bxr.ui.font.FALLBACK } else { bxr.ui.font.ASCII_LAST - bxr.ui.font.ASCII_FIRST + 1 + i }
+}
+
+/// What two neighbouring cells add to the space between them.
+priv fn kern(left: u32, right: u32) -> f32 {
+    if left == NONE { return 0.0 }
+    let i = find(bxr.ui.font.KERN_PAIRS, left * 256 + right)
+    if i == NONE { 0.0 } else { bxr.ui.font.KERN_BY[i.to_u64()] }
+}
+
+priv fn find(sorted: [u32], x: u32) -> u32 {
+    let lo: u64 = 0
+    let hi = sorted.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if sorted[mid] < x { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < sorted.len() && sorted[lo] == x { lo.to_u32() } else { NONE }
+}
+
+// ── Layout ─────────────────────────────────────────────────────────────────────────────────────
+
+/// A line holds the bytes up to `end`; the next one starts at `next`.
+@derive(Copy)
+priv struct Line { end: u64, next: u64, width: f32 }
+
+priv fn line_at(s: [u8], start: u64, limit: f32) -> Line {
+    let x: f32 = 0.0
+    let last = NONE
+    let spaced = false
+    // Where the line would end if the word being read doesn't fit.
+    let fits = Line { end: start, next: start, width: 0.0 }
+    let i = start
+    while i < s.len() {
+        let c = char_at(s, i)
+        let after = i + c.bytes
+        if c.code == 10 { return Line { end: i, next: after, width: x } }
+        if is_silent(c.code) { i = after; continue }
+        if is_space(c.code) || c.code == 0xa0 {
+            if is_space(c.code) {
+                if !spaced { fits = Line { end: i, next: after, width: x } } else { fits.next = after }
+                spaced = true
+            }
+            x += bxr.ui.font.SPACE
+            last = NONE
+            i = after
+            continue
+        }
+        spaced = false
+        let cell = cell_of(c.code)
+        let wide = kern(last, cell) + bxr.ui.font.ADVANCE[cell.to_u64()]
+        if x + wide > limit && x > 0.0 {
+            if fits.width > 0.0 { return fits }
+            // One word longer than the line: break it here.
+            return Line { end: i, next: i, width: x }
+        }
+        x += wide
+        i = after
+        // A line may end after a dash inside a word, but not after a minus sign.
+        if last != NONE && (c.code == 45 || c.code == 0x2013 || c.code == 0x2014) {
+            fits = Line { end: i, next: i, width: x }
+        }
+        last = cell
+    }
+    Line { end: i, next: i, width: x }
+}
+
+/// Where the line that starts at byte `from` ends and where the next one starts, for whoever keeps long
+/// text as lines and shows a few of them. It breaks where [`layout`] would. After the last line, `next` is
+/// the length of `s`.
+pub fn break_line(s: [u8], from: u64, size: f32, wrap: f32) -> LineBreak {
+    let line = line_at(s, from, wrap / size + 0.001)
+    LineBreak { end: line.end, next: line.next }
+}
+
+@derive(Copy)
+pub struct LineBreak { pub end: u64, pub next: u64 }
+
+/// Lays `s` out into `out`, replacing what was there, and returns its size.
+pub fn layout(s: [u8], style: TextStyle, mut out: Vec<Glyph>) -> Block {
+    out.clear()
+    // Room for rounding, so text wrapped at its own measured width stays on one line.
+    let limit = if style.wrap > 0.0 { style.wrap / style.size + 0.001 } else { std.f32.INFINITY }
+    let widest: f32 = 0.0
+    let lines: u32 = 0
+    let start: u64 = 0
+    while start < s.len() {
+        let line = line_at(s, start, limit)
+        let x = match style.align {
+            .Left => 0.0
+            .Center => line.width * -0.5
+            .Right => -line.width
+        }
+        let base = lines.to_f32() * -style.line_height
+        let last = NONE
+        let i = start
+        while i < line.end {
+            let c = char_at(s, i)
+            i += c.bytes
+            if is_silent(c.code) { continue }
+            if is_space(c.code) || c.code == 0xa0 {
+                x += bxr.ui.font.SPACE
+                last = NONE
+                continue
+            }
+            let cell = cell_of(c.code)
+            let at = cell.to_u64()
+            x += kern(last, cell)
+            out.push(Glyph {
+                cell
+                x: (x + bxr.ui.font.CENTER_X[at]) * style.size
+                y: (base + bxr.ui.font.CENTER_Y[at]) * style.size
+            })
+            x += bxr.ui.font.ADVANCE[at]
+            last = cell
+        }
+        widest = std.f32.max(widest, line.width)
+        lines += 1
+        start = line.next
+    }
+    if lines == 0 { return Block { width: 0.0, height: 0.0, lines: 0 } }
+    let height = 1.0 + (lines - 1).to_f32() * style.line_height
+    let lift = match style.anchor {
+        .Baseline => 0.0
+        .Top => -1.0
+        .Middle => height * 0.5 - 1.0
+    }
+    if lift != 0.0 {
+        for g in mut out { g.y += lift * style.size }
+    }
+    Block { width: widest * style.size, height: height * style.size, lines }
+}
+
+/// Width in metres of `s` on one line, at a capital height of `size`.
+pub fn measure(s: str, size: f32) -> f32 {
+    let bytes: [u8] = s
+    let start: u64 = 0
+    let widest: f32 = 0.0
+    while start < bytes.len() {
+        let line = line_at(bytes, start, std.f32.INFINITY)
+        widest = std.f32.max(widest, line.width)
+        start = line.next
+    }
+    widest * size
+}
+
+// ── In the world ───────────────────────────────────────────────────────────────────────────────
+
+/// A piece of text in the world. It reads from its pose's +Z side. Nothing backs it, so over a
+/// bright room seen through cameras, put words that matter on a [`Panel`] instead.
+///
+/// ```blood
+/// let score = bxr.ui.Text.new(mut w, kit, "Score 0", pose, bxr.ui.TextStyle { size: 0.03 })
+/// score.set_int(mut w, "Score ", g.points)
+/// score.face(mut w, f.head.pos)
+/// ```
+pub struct Text {
+    pub block: Block
+    priv pen: Pen
+    priv style: TextStyle
+    priv pose: bxr.input.Pose
+    /// Times its size in `style`; see `place_at`.
+    priv zoom: f32
+    priv shown: bool
+    priv bytes: Vec<u8>
+    priv next: Vec<u8>
+    priv glyphs: Vec<Glyph>
+    /// At least as many as `glyphs`; the rest wait, hidden, for longer text.
+    priv entities: Vec<bxr.Entity>
+}
+
+pub fn Text.new(mut w: bxr.World, kit: Kit, s: str, pose: bxr.input.Pose, style: TextStyle) -> Text {
+    let t = Text {
+        block: Block { width: 0.0, height: 0.0, lines: 0 }
+        pen: kit.pen, style, pose, zoom: 1.0, shown: true, bytes: [], next: [], glyphs: [], entities: []
+    }
+    t.set(mut w, s)
+    t
+}
+
+/// Changes the words. Nothing allocates unless the text is longer than it has ever been, and the
+/// same words again cost only a comparison.
+pub fn Text.set(mut t: Text, mut w: bxr.World, s: str) {
+    let bytes: [u8] = s
+    t.next.clear()
+    for i in 0..bytes.len() { t.next.push(bytes[i]) }
+    t.commit(mut w)
+}
+
+/// Shows `prefix` and then a whole number, without building a string.
+pub fn Text.set_int(mut t: Text, mut w: bxr.World, prefix: str, n: i64) {
+    let bytes: [u8] = prefix
+    t.next.clear()
+    for i in 0..bytes.len() { t.next.push(bytes[i]) }
+    if n < 0 { t.next.push(45) }
+    let digits: [u8; 20] = [0; 20]
+    let count: u64 = 0
+    let rest = n
+    loop {
+        // Digits are taken from the signed value, because the smallest one has no positive twin.
+        digits[count] = ((rest % 10).abs() + 48).to_u8()
+        count += 1
+        rest = rest / 10
+        if rest == 0 { break }
+    }
+    while count > 0 {
+        count -= 1
+        t.next.push(digits[count])
+    }
+    t.commit(mut w)
+}
+
+priv fn Text.commit(mut t: Text, mut w: bxr.World) {
+    let same = t.next.len() == t.bytes.len()
+    if same {
+        for i in 0..t.next.len() {
+            if t.next[i] != t.bytes[i] { same = false; break }
+        }
+    }
+    if same { return }
+    t.bytes.clear()
+    for i in 0..t.next.len() { t.bytes.push(t.next[i]) }
+    t.relay(mut w)
+}
+
+priv fn Text.relay(mut t: Text, mut w: bxr.World) {
+    let before = t.glyphs.len()
+    t.block = layout(t.bytes, t.style, mut t.glyphs)
+    let tint = t.pen.tint(t.style.color)
+    let side = t.side()
+    for i in 0..t.glyphs.len() {
+        if i == t.entities.len() {
+            t.entities.push(w.spawn(t.pen.quad, t.pen.material, t.pose.pos))
+        }
+        let e = t.entities[i]
+        w.set_param(e, t.glyphs[i].cell.to_f32())
+        w.set_scale(e, side)
+        w.set_color(e, tint)
+        w.set_shown(e, t.shown)
+    }
+    for i in t.glyphs.len()..std.num.max(before, t.glyphs.len()) { w.set_shown(t.entities[i], false) }
+    t.pin(mut w)
+}
+
+/// How large a glyph's square is.
+priv fn Text.side(t: Text) -> math.Vec3 { math.Vec3.splat(bxr.ui.font.CELL * t.style.size * t.zoom) }
+
+priv fn Text.pin(t: Text, mut w: bxr.World) {
+    let right = t.pose.rot.mul_vec3(math.Vec3.X).scale(t.zoom)
+    let up = t.pose.rot.mul_vec3(math.Vec3.Y).scale(t.zoom)
+    for i in 0..t.glyphs.len() {
+        let g = t.glyphs[i]
+        w.set_pos(t.entities[i], t.pose.pos.add(right.scale(g.x)).add(up.scale(g.y)))
+        w.set_rot(t.entities[i], t.pose.rot)
+    }
+}
+
+pub fn Text.place(mut t: Text, mut w: bxr.World, pose: bxr.input.Pose) {
+    t.pose = pose
+    t.pin(mut w)
+}
+
+/// [`Text.place`], drawn `zoom` times as large as its style says. The lines break where they did.
+pub fn Text.place_at(mut t: Text, mut w: bxr.World, pose: bxr.input.Pose, zoom: f32) {
+    if t.zoom != zoom {
+        t.zoom = zoom
+        let side = t.side()
+        for i in 0..t.glyphs.len() { w.set_scale(t.entities[i], side) }
+    }
+    t.place(mut w, pose)
+}
+
+/// Turns the text to face a point, usually the head. Call it every frame for a billboard. The text
+/// stays level however the head tilts.
+pub fn Text.face(mut t: Text, mut w: bxr.World, eye: math.Vec3) {
+    t.pose.rot = facing(t.pose.pos, eye)
+    t.pin(mut w)
+}
+
+pub fn Text.set_style(mut t: Text, mut w: bxr.World, style: TextStyle) {
+    t.style = style
+    t.relay(mut w)
+}
+
+/// 0xRRGGBB as seen.
+pub fn Text.set_color(mut t: Text, mut w: bxr.World, color: u32) {
+    if t.style.color == color { return }
+    t.style.color = color
+    let tint = t.pen.tint(color)
+    for i in 0..t.glyphs.len() { w.set_color(t.entities[i], tint) }
+}
+
+pub fn Text.show(mut t: Text, mut w: bxr.World, shown: bool) {
+    if t.shown == shown { return }
+    t.shown = shown
+    for i in 0..t.glyphs.len() { w.set_shown(t.entities[i], shown) }
+}
+
+pub fn Text.despawn(move t: Text, mut w: bxr.World) {
+    for e in t.entities { w.despawn(e) }
+}
+
+/// The level rotation that points +Z from `at` towards `eye`.
+pub fn facing(at: math.Vec3, eye: math.Vec3) -> math.Quat {
+    let d = eye.sub(at)
+    let flat = std.f32.hypot(d.x, d.z)
+    if flat < 0.0001 && d.y.abs() < 0.0001 { return math.Quat.IDENTITY }
+    math.Quat.from_rotation_y(std.f32.atan2(d.x, d.z)).mul(math.Quat.from_rotation_x(-std.f32.atan2(d.y, flat)))
+}

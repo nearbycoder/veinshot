@@ -1,0 +1,157 @@
+/// Versioned, bounded integer records travel unchanged between Web Storage and
+/// the native host. Campaign credit is derived from the contiguous star record.
+namespace veinshot
+
+const SAVE_WORDS: u64 = 128
+const SAVE_MAGIC: u32 = 0x56530101
+const CAMPAIGN: u64 = 0
+const ARCADE: u64 = 1
+const ENDLESS: u64 = 2
+const DAILY: u64 = 3
+const OPT_SKILL: u64 = 0
+const OPT_HEIGHT: u64 = 1
+const OPT_TRAVEL: u64 = 2
+const OPT_TURN: u64 = 3
+const OPT_HAND: u64 = 4
+const OPT_AIM: u64 = 5
+const OPT_FLASH: u64 = 6
+const OPT_PALETTE: u64 = 7
+const OPT_RELOAD: u64 = 8
+const OPT_MOTION: u64 = 9
+const OPT_AUDIO: u64 = 10
+const OPT_MUSIC: u64 = 11
+const OPT_SIZE: u64 = 12
+const OPT_BEAM: u64 = 13
+const OPT_CONTRACT: u64 = 14
+const OPT_PERF: u64 = 15
+const OPT_VIGNETTE: u64 = 16
+const OPTIONS: u64 = 17
+
+fn choices(i: u64) -> u64 {
+    match i {
+        0 | 2 | 3 | 5 | 15 => 3
+        10 | 11 => 11
+        14 => 4
+        _ => 2
+    }
+}
+
+struct Profile {
+    levels: [u64; 36] = [0u64; 36]
+    relics: [u64; 36] = [0u64; 36]
+    ranks: [u64; 8] = [0u64; 8]
+    options: [u64; 17] = [1u64,0,0,0,0,1,0,0,1,0,8,4,0,1,0,0,1]
+    records: [u64; 4] = [0u64; 4]
+    day: u64 = 0
+    best_wave: u64 = 0
+    badges: u64 = 0
+    coins: u64 = 0
+    gun: u64 = 0
+    revision: u64 = 1
+}
+
+fn Profile.cleared(p: Profile) -> u64 {
+    for i in 0..ROOMS { if p.levels[i] == 0 { return i } }
+    ROOMS
+}
+
+fn Profile.stars(p: Profile) -> u64 {
+    let n = 0u64
+    for i in 0..ROOMS { n += p.levels[i] }
+    n
+}
+
+fn Profile.cups(p: Profile) -> u64 {
+    let n = 0u64
+    for i in 0..ROOMS { n += p.relics[i] }
+    n
+}
+
+fn Profile.has(p: Profile, id: u64) -> bool { (p.badges & (1u64 << id)) != 0 }
+
+fn Profile.earn(mut p: Profile, id: u64) -> bool {
+    if p.has(id) { return false }
+    p.badges |= 1u64 << id
+    p.coins += 2
+    p.revision += 1
+    true
+}
+
+fn Profile.available(p: Profile, id: u64) -> bool { id < WEAPONS && p.cleared() >= weapon(id).unlock }
+
+fn Profile.price(p: Profile, id: u64) -> u64 { if p.ranks[id] == 0 { 5 } else { 9 } }
+
+fn Profile.buy(mut p: Profile, id: u64) -> bool {
+    if !p.available(id) || p.ranks[id] >= 2 || p.coins < p.price(id) { return false }
+    p.coins -= p.price(id)
+    p.ranks[id] += 1
+    if p.ranks[id] == 2 { let _ = p.earn(10) }
+    p.revision += 1
+    true
+}
+
+fn Profile.encode(p: Profile, mut out: [u32]) {
+    if out.len() < SAVE_WORDS { return }
+    for i in 0..SAVE_WORDS { out[i] = 0 }
+    out[0] = SAVE_MAGIC
+    out[1] = p.gun.to_u32()
+    out[2] = p.coins.to_u32()
+    out[3] = p.badges.to_u32()
+    out[4] = p.day.to_u32()
+    out[5] = p.best_wave.to_u32()
+    for i in 0..4u64 { out[6+i] = p.records[i].to_u32() }
+    for i in 0..WEAPONS { out[10+i] = p.ranks[i].to_u32() }
+    for i in 0..OPTIONS { out[18+i] = p.options[i].to_u32() }
+    for i in 0..ROOMS {
+        out[40+i] = p.levels[i].to_u32()
+        out[76+i] = p.relics[i].to_u32()
+    }
+}
+
+fn Profile.decode(data: [u32]) -> Profile {
+    let p = Profile {}
+    if data.len() != SAVE_WORDS || data[0] != SAVE_MAGIC { return p }
+    p.coins = std.num.min(data[2].to_u64(),1000000u64)
+    p.badges = data[3].to_u64() & 65535
+    p.day = data[4].to_u64()
+    p.best_wave = data[5].to_u64()
+    for i in 0..4u64 { p.records[i] = data[6+i].to_u64() }
+    for i in 0..WEAPONS { p.ranks[i] = std.num.min(data[10+i].to_u64(),2u64) }
+    for i in 0..OPTIONS {
+        let val = data[18+i].to_u64()
+        if val < choices(i) { p.options[i] = val }
+    }
+    for i in 0..ROOMS {
+        p.levels[i] = std.num.min(3u64,data[40+i].to_u64())
+        p.relics[i] = std.num.min(1u64,data[76+i].to_u64())
+    }
+    let gun = data[1].to_u64()
+    if p.available(gun) { p.gun = gun }
+    p
+}
+
+/// Day is UTC days since 1970. Hashing the day and the room index separately
+/// keeps the course stable even when player actions consume cosmetic randomness.
+@overflow(wrap)
+fn mix(x: u64) -> u64 {
+    let s = (x ^ (x >> 16)) * 0x7feb352d
+    s = (s ^ (s >> 15)) * 0x846ca68b
+    s ^ (s >> 16)
+}
+
+fn chance(seed: u64) -> f32 { (mix(seed) % 10000).to_f32() * 0.0001 }
+
+fn course(mode: u64, wave: u64, seed: u64) -> u64 {
+    let roll = mix(seed * 43 + wave * 79 + 1)
+    if mode == ARCADE {
+        if wave == 5 { return (roll % 6) * 6 + 5 }
+        return wave * 6 + roll % 5
+    }
+    if mode == DAILY {
+        if wave == 4 { return (roll % 6) * 6 + 5 }
+        return ((wave + seed % 6) % 6) * 6 + roll % 5
+    }
+    // One district per block of six, with no repeated encounter within the block.
+    if wave % 6 == 5 { return (wave / 6 % 6) * 6 + 5 }
+    (wave / 6 % 6) * 6 + (wave % 6 + mix(seed + wave / 6) % 5) % 5
+}

@@ -1,0 +1,253 @@
+/// Veinshot. The host owns time, poses, sound playback and storage. Everything
+/// from interpreting intent through emitting the draw list lives in Blood.
+namespace veinshot
+
+pub const WANTS: u32 = bxr.abi.WANT_VR | bxr.abi.WANT_HANDS | bxr.abi.WANT_NO_MENU
+
+pub struct Game {
+    run: Run
+    profile: Profile = Profile {}
+    art: Art
+    hall: Hall = Hall {}
+    puppets: Vec<Puppet> = []
+    rails: Vec<bxr.Entity> = []
+    gun: Gun = Gun {}
+    effects: Effects
+    desk: Lectern = Lectern {}
+    tracker: bxr.input.Tracker
+    loco: bxr.interact.Locomotion
+    last_room: u64 = 0
+    last_contrast: u64 = NONE
+    last_mode: u32 = 99
+    last_height: u64 = NONE
+    last_state: u64 = NONE
+    buttons: [u32; 2] = [0u32; 2]
+    trigger: bool = false
+    buffered: bool = false
+    pressed: bxr.input.Pose = bxr.input.Pose.IDENTITY
+    recenter: bool = false
+    primary: u64 = 1
+    time: f32 = 0.0
+}
+
+pub fn setup(mut w: bxr.World) -> Game {
+    w.env = atmosphere(0)
+    let art = Art.new(mut w)
+    let effects = Effects.new(mut w,art)
+    let look = bxr.interact.Look.new(mut w)
+    let loco = bxr.interact.Locomotion.new(mut w,look)
+    loco.teleport.ground.push(bxr.interact.Ground { center: ORIGIN, half: xy(2.16,1.76) })
+    loco.run.on = false
+    loco.on_page = true
+    loco.hint.on = false
+    Game { run: Run.new(),art,effects,tracker: bxr.input.Tracker.new(),loco }
+}
+
+fn Game.build(mut g: Game, mut w: bxr.World) {
+    let r = g.run.room
+    let contrast = g.profile.options[OPT_PALETTE]
+    if g.last_room == g.run.serial && g.last_contrast == contrast { return }
+    g.last_room = g.run.serial
+    g.last_contrast = contrast
+    g.hall.rebuild(mut w,g.art,r/6)
+    while g.puppets.len() > 0 {
+        let item = g.puppets.pop() ?? break
+        item.dispose(mut w)
+    }
+    for e in g.rails { w.despawn(e) }
+    g.rails.clear()
+    for p in g.run.arena.pieces {
+        g.puppets.push(Puppet.new(mut w,g.art,p,r,contrast != 0))
+        if p.rate != 0.0 && !p.enemy() {
+            let center = p.home.add(v(0.0,if p.kind == HEART { -0.76 } else { 0.0 },-0.16))
+            let e = g.art.put(mut w,ROOT,BOX,METAL,STEEL,center)
+            let half = p.travel.scale(1.12)
+            line(mut w,e,center.sub(half),center.add(half),0.078)
+            g.rails.push(e)
+        }
+    }
+    g.effects.reset(mut w)
+}
+
+fn Game.locate(mut g: Game, mut w: bxr.World, f: bxr.input.Frame) {
+    let seat = g.profile.options[OPT_HEIGHT]
+    if g.last_mode != f.mode || g.last_height != seat || g.recenter {
+        g.recenter = false
+        g.desk.state = NONE
+        g.last_mode = f.mode
+        g.last_height = seat
+        if f.mode == bxr.abi.MODE_FLAT { w.rig = bxr.input.Rig {} }
+        else {
+            let dy = if seat == 0 { 1.55 - w.rig.to_room(f.head).pos.y } else { 0.0f32 }
+            w.rig.stand(f.head,v(0.0,clamp(dy,-0.58,0.95),0.0),0.0)
+        }
+    }
+    let motion = g.profile.options[OPT_TRAVEL]
+    let way: f32 = if motion == 0 { 3.0 } else if motion == 1 { 2.0 } else { 0.0 }
+    g.loco.settings = bxr.interact.Settings.from_numbers(way,g.profile.options[OPT_TURN].to_f32(),1.26,
+        g.profile.options[OPT_VIGNETTE].to_f32(),0.0)
+    if g.run.state == PLAY {
+        let jumped = g.loco.step(mut w,g.tracker,f)
+        if jumped.jumped { g.run.arena.release(true) }
+    }
+}
+
+fn Game.intent(mut g: Game, mut w: bxr.World, f: bxr.input.Frame, acts: [bxr.interact.Actor; 2]) {
+    let flat = f.mode == bxr.abi.MODE_FLAT
+    let pref = if flat { 1u64 } else { 1 - g.profile.options[OPT_HAND] }
+    let main = if acts[pref].active || !acts[1-pref].active { pref } else { 1-pref }
+    g.primary = main
+    let who = acts[main]
+    if g.run.state != PLAY { g.trigger = false; g.buffered = false; return }
+    for i in 0..2u64 {
+        let act = acts[i]
+        if !act.active || g.loco.busy[i] { continue }
+        let press = f.hands[i].buttons & ~g.buttons[i]
+        if g.tracker.hands[i].menu.down { g.run.command(mut g.profile,HALT,0); return }
+        if press & bxr.abi.BTN_PRIMARY != 0 {
+            if i == main { g.run.reload() } else { g.run.activate(mut g.profile) }
+        }
+        if press & bxr.abi.BTN_STICK != 0 { g.run.command(mut g.profile,CYCLE,0) }
+        if (act.grab.down || act.select.down) && g.run.arena.grab(i,act.aim.pos,act.aim.forward()) {
+            g.buffered = false
+            g.run.began = true
+            g.run.arena.latch = true
+            g.run.charge = 0.0
+            w.haptic(i.to_u32(),0.31,46.0)
+        } else if act.grab.down && !act.select.held && act.kind == bxr.abi.HAND_CONTROLLER && !flat {
+            if i == main { g.run.reload() } else { g.run.activate(mut g.profile) }
+        }
+        if i != main && act.select.down && !g.run.arena.latch { g.run.activate(mut g.profile) }
+    }
+    if g.run.arena.grabbed != NONE {
+        let owner = g.run.arena.owner
+        let hand = acts[owner]
+        if !hand.active || g.loco.busy[owner] { g.run.arena.release(true) }
+        else {
+            g.run.arena.drag(hand.aim.pos,hand.aim.forward(),f.dt)
+            if !hand.grab.held && !hand.select.held { g.run.arena.release(false) }
+        }
+    }
+    if g.run.arena.latch {
+        if !(acts[0].grab.held || acts[1].grab.held || acts[0].select.held || acts[1].select.held) {
+            g.run.arena.latch = false
+        }
+        return
+    }
+    if !who.active || g.loco.busy[main] { g.trigger = false; g.buffered = false; g.run.charge = 0.0; return }
+    if who.select.down { g.trigger = true }
+    if g.run.gun == PIKE {
+        if g.trigger && who.select.held && g.run.ready <= 0.0 && g.run.reloading <= 0.0 {
+            let rate = if g.run.rank >= 1 { 2.66f32 } else { 1.33f32 }
+            g.run.charge = std.f32.min(1.0,g.run.charge + f.dt*rate)
+        }
+        if who.select.up && g.trigger && !g.tracker.hands[main].select.cancelled {
+            g.run.fire(mut g.profile,who.aim.pos,who.aim.forward())
+        }
+    } else {
+        // A tap just before the cylinder locks should count at its original
+        // position even when it begins and ends between browser paint frames.
+        if who.select.down && g.run.ready > 0.0 && g.run.ready <= 0.139 && g.run.reloading == 0.0 {
+            g.buffered = true
+            g.pressed = who.aim
+        }
+        if g.buffered && g.run.ready <= 0.0 {
+            g.buffered = false
+            g.run.fire(mut g.profile,g.pressed.pos,g.pressed.forward())
+        } else if who.select.held && g.trigger {
+            g.run.fire(mut g.profile,who.aim.pos,who.aim.forward())
+        }
+    }
+    if !who.select.held { g.trigger = false }
+}
+
+fn Game.pointer(mut g: Game, mut w: bxr.World, acts: [bxr.interact.Actor; 2], flat: bool) {
+    g.run.aimed = EMPTY
+    w.set_shown(g.effects.reflected,false)
+    for i in 0..2u64 {
+        let hand = acts[i]
+        let ray = g.effects.ray[i]
+        let dot = g.effects.cross[i]
+        let selected = g.desk.aim[i]
+        if !flat && hand.active && (g.run.state != PLAY || (selected.over && g.run.arena.grabbed == NONE)) {
+            let tip = if selected.over { selected.point } else { hand.aim.point(v(0.0,0.0,-2.0)) }
+            let color = if selected.key != NONE { AQUA } else { RED }
+            line(mut w,ray,hand.aim.pos,tip,0.0042)
+            w.set_color(ray,ink(color,186))
+            w.set_shown(dot,true)
+            w.set_pos(dot,tip)
+            w.set_scale(dot,size(0.022))
+            w.set_color(dot,ink(color))
+            continue
+        }
+        let holding = g.run.arena.owner == i
+        let visible = hand.active && g.run.state == PLAY && !g.loco.busy[i] && (g.primary == i || holding)
+        w.set_shown(dot,visible && !flat)
+        w.set_shown(ray,false)
+        if !visible { continue }
+        let origin = hand.aim.pos
+        let dir = hand.aim.forward()
+        let hit = g.run.arena.cast(origin,dir,g.run.aim_margin(g.profile))
+        if i == g.primary && hit.any() {
+            g.run.aimed = if hit.bolt { 22 } else { g.run.arena.pieces[hit.id].kind }
+        }
+        let at = if holding { g.run.arena.pieces[g.run.arena.grabbed].pos }
+                 else if hit.any() { hit.pos } else { origin.add(dir.scale(10.0)) }
+        let color: u32 = if holding { GOLD } else if hit.any() { AQUA } else { RED }
+        w.set_pos(dot,at.sub(dir.scale(0.02)))
+        w.set_scale(dot,size(0.007*at.sub(origin).length()))
+        let start = if i == g.primary { g.gun.muzzle } else { origin }
+        if holding || (!flat && g.profile.options[OPT_BEAM] != 0) {
+            line(mut w,ray,start,at,if holding { 0.019 } else { 0.005 })
+            w.set_color(ray,ink(color,163))
+        }
+        if !holding && hit.any() && !hit.bolt && g.run.arena.pieces[hit.id].kind == MIRROR {
+            let out = reflect(dir,hit.normal)
+            let next = g.run.arena.cast(at,out,g.run.aim_margin(g.profile),hit.id)
+            let end = if next.any() { next.pos } else { at.add(out.scale(8.0)) }
+            line(mut w,g.effects.reflected,at,end,0.017)
+            w.set_color(g.effects.reflected,ink(if next.any() { AQUA } else { BLUE }))
+        }
+    }
+}
+
+pub fn update(mut g: Game, mut w: bxr.World, f: bxr.input.Frame) {
+    let flat = f.mode == bxr.abi.MODE_FLAT
+    let dt = clamp(f.dt,0.0,0.075)
+    let still = g.profile.options[OPT_MOTION] != 0
+    g.time += dt
+    g.tracker.update(f)
+    if g.last_room != g.run.serial || g.last_state != g.run.state { g.trigger = false; g.buffered = false }
+    let actors = bxr.interact.actors(g.tracker,f)
+    // Controller poses are predicted by the runtime. Filtering that pose a
+    // second time loses fast flick shots. Keep Blood XR's filter for pinches.
+    for i in 0..2u64 {
+        if f.hands[i].kind == bxr.abi.HAND_CONTROLLER && f.hands[i].tracked & bxr.abi.TRACKED_AIM != 0 {
+            actors[i].aim = f.hands[i].aim
+        }
+    }
+    if g.run.state != VIEWER {
+        g.locate(mut w,f)
+        if f.menu_open && g.run.state == PLAY { g.run.command(mut g.profile,HALT,0) }
+        g.run.tick(mut g.profile,dt,f.head.pos)
+        if !g.controls(mut w,f,actors) { g.intent(mut w,f,actors) }
+        else { g.trigger = false; g.buffered = false }
+        g.build(mut w)
+        g.hall.step(mut w,g.time,dt,still)
+        for i in 0..2u64 { g.buttons[i] = f.hands[i].buttons }
+        for i in 0..g.puppets.len() {
+            g.puppets[i].step(mut w,g.run.arena.pieces[i],g.run,g.time,g.profile.options[OPT_PALETTE] != 0,still)
+        }
+    } else {
+        w.env.sky_horizon = v(0.016,0.007,0.011)
+        w.env.sky_top = v(0.008,0.006,0.009)
+        w.env.sky_ground = v(0.004,0.003,0.005)
+        w.env.sun_color = v(2.95,2.73,2.49)
+    }
+    let hand = actors[g.primary]
+    g.gun.show(mut w,g.art,g.run,g.profile,f.head,hand.aim,flat,g.profile.options[OPT_HAND]==1,hand.active,g.time,f.views[0].proj)
+    g.effects.step(mut w,g.art,g.run,g.profile,g.gun,g.primary,dt)
+    g.pointer(mut w,actors,flat)
+    g.run.arena.cues.clear()
+    g.last_state = g.run.state
+}

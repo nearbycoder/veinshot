@@ -1,0 +1,65 @@
+namespace bxr.geo
+
+/// One number for each triangle, the same however its three corners are rotated, sorted.
+fn fingerprint(m: Mesh) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for t in 0..m.triangle_count() {
+        let sum: u64 = 0
+        for k in 0..3u64 {
+            // Each corner is mixed with the next, so turning a triangle over changes it.
+            sum = sum.wrapping_add(corner_hash(m, m.indices[t * 3 + k], m.indices[t * 3 + (k + 1) % 3]))
+        }
+        out.push(sum)
+    }
+    out.sort()
+    out
+}
+
+fn corner_hash(m: Mesh, a: u32, b: u32) -> u64 {
+    let h: u32 = 0
+    for v in [a, b] {
+        for k in 0..bxr.abi.VERTEX_STRIDE {
+            h = hash2(h, m.verts[v.to_u64() * bxr.abi.VERTEX_STRIDE + k].to_bits().to_i32(), 0)
+        }
+    }
+    h.to_u64()
+}
+
+/// Reorders a mesh, checks it is still the same one, and returns its cost before and after.
+fn improve(mut m: Mesh) -> (f32, f32) needs { std.test.Asserts } {
+    let was = fingerprint(m)
+    let vertices = m.vertex_count()
+    let before = m.acmr()
+    m.optimize()
+    assert fingerprint(m) == was
+    assert m.vertex_count() == vertices
+    (before, m.acmr())
+}
+
+test "reordering keeps every triangle and spares the vertex shader" {
+    let ball = improve(mut sphere(1.0, 64, 32))
+    assert ball.0 > 0.99 && ball.1 < 0.71
+    let small = improve(mut sphere(1.0))
+    assert small.0 > 1.1 && small.1 < 0.73
+    let land = improve(mut terrain(40.0, 64, { x, z => fbm2(7, x * 0.1, z * 0.1) * 2.0 }))
+    assert land.0 > 0.99 && land.1 < 0.71
+    let box = improve(mut rounded_box(math.Vec3.ONE, 0.1))
+    assert box.1 <= box.0
+}
+
+test "the cost of a mesh is counted like a GPU's cache" {
+    // Two triangles that share an edge need four runs.
+    assert quad(1.0, 1.0).acmr() == 2.0
+    // With nothing remembered but the last vertex, only one of the six is spared.
+    assert quad(1.0, 1.0).acmr(1) == 3.0
+    assert Mesh.new().acmr() == 0.0
+}
+
+test "an empty mesh and a lone vertex can be reordered" {
+    let m = Mesh.new()
+    m.optimize()
+    assert m.vertex_count() == 0
+    let _ = m.vertex(math.Vec3.ZERO, math.Vec3.Y, 0.0, 0.0)
+    m.optimize()
+    assert m.vertex_count() == 0
+}

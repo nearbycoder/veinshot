@@ -1,0 +1,12 @@
+/// Text and panels in space.
+Package {
+    name: "bxr.ui"
+    deps: [
+        Dep { name: "math", source: .Blood }
+        Dep { name: "bxr.abi", source: .Path { path: "../abi" } }
+        Dep { name: "bxr.geo", source: .Path { path: "../geo" } }
+        Dep { name: "bxr.input", source: .Path { path: "../input" } }
+        Dep { name: "bxr", source: .Path { path: "../world" } }
+    ]
+    caps: []
+}

@@ -1,0 +1,581 @@
+/// The Blood XR host contract, version 1.
+///
+/// Every number that crosses between an experience and its host is named here and mirrored in
+/// `host/abi.js`; `tests/unit/abi.test.mjs` fails if the two drift. The contract knows nothing
+/// about browsers: today's host is WebXR, and an OpenXR host fills the same buffers.
+///
+/// Units are metres, seconds and radians. Space is right-handed: +X right, +Y up, -Z forward.
+/// Poses are 7 floats, position xyz then quaternion xyzw. Matrices are column-major. Projection
+/// matrices use OpenGL depth (-1..1); a [0, 1] host converts at its own edge.
+namespace bxr.abi
+
+pub const VERSION: u32 = 1
+
+// ── Config, written once by `bxr_boot` (u32 words) ─────────────────────────────────────────────
+pub const CFG_WORDS: u64 = 16
+pub const CFG_VERSION: u64 = 0
+pub const CFG_MAX_INSTANCES: u64 = 1
+pub const CFG_MAX_DRAWS: u64 = 2
+pub const CFG_MAX_EVENTS: u64 = 3
+/// Bitset of `WANT_*`.
+pub const CFG_WANTS: u64 = 4
+/// Refresh rate the experience was tuned for, in Hz. 0 lets the host choose.
+pub const CFG_TARGET_HZ: u64 = 5
+
+pub const WANT_VR: u32 = 1
+pub const WANT_AR: u32 = 2
+pub const WANT_HANDS: u32 = 4
+pub const WANT_PLANES: u32 = 8
+pub const WANT_DEPTH: u32 = 16
+pub const WANT_LIGHT: u32 = 32
+pub const WANT_ANCHORS: u32 = 64
+/// About the menu that the host puts in every headset session: leave it out, put its button on the right
+/// hand, or let the world run on while it is open. Otherwise the world stands still meanwhile.
+pub const WANT_NO_MENU: u32 = 128
+pub const WANT_MENU_RIGHT: u32 = 256
+pub const WANT_RUN_ON: u32 = 512
+
+// ── Frame input, written by the host every frame (f32 words) ───────────────────────────────────
+// Poses go in relative to the room's floor. `bxr_frame` rewrites `IN_HEAD` and the view matrices in
+// `IN_VIEWS` to where the player stands in the world: draw and listen from those afterwards.
+pub const IN_WORDS: u64 = 1024
+pub const IN_TIME: u64 = 0
+pub const IN_DT: u64 = 1
+/// 1 on a flat screen, 2 in a headset.
+pub const IN_VIEW_COUNT: u64 = 2
+/// One of `MODE_*`.
+pub const IN_MODE: u64 = 3
+/// One of `DEVICE_*`. For tuning only: branch on what an input reports, never on this.
+pub const IN_DEVICE: u64 = 4
+pub const IN_REFRESH_HZ: u64 = 5
+/// How the display mixes with the room, one of `BLEND_*`.
+pub const IN_BLEND: u64 = 6
+/// The beat of the music being heard now. It counts on past the loop, is negative before the start,
+/// and is `NO_BEAT` when nothing plays.
+pub const IN_BEAT: u64 = 7
+/// Head pose, 7 floats.
+pub const IN_HEAD: u64 = 8
+/// Per view: 16 floats of view matrix, then 16 of projection.
+pub const IN_VIEWS: u64 = 16
+pub const VIEW_STRIDE: u64 = 32
+/// Left hand, then right hand.
+pub const IN_HANDS: u64 = 80
+pub const HAND_STRIDE: u64 = 232
+/// Two transient pointers (gaze-and-pinch or screen taps): one of `POINTER_*`, then a 7-float pose.
+pub const IN_POINTERS: u64 = 544
+pub const POINTER_STRIDE: u64 = 8
+/// Desktop fallback, see `DESK_*`.
+pub const IN_DESKTOP: u64 = 560
+/// Estimated real-world light: valid flag, direction xyz the light travels (like `ENV_SUN_DIR`), colour rgb, ambient rgb.
+pub const IN_LIGHT: u64 = 576
+/// Detected plane count, then `MAX_PLANES` records from `IN_PLANES`.
+pub const IN_PLANE_COUNT: u64 = 592
+pub const IN_PLANES: u64 = 600
+/// Pose (7), half extent x, half extent z, label, id, pad.
+pub const PLANE_STRIDE: u64 = 12
+pub const MAX_PLANES: u64 = 32
+
+/// About the room a person waits in while a world is on its way: `WAIT_*`. Only the host's menu, which draws
+/// it, is told.
+pub const IN_WAIT: u64 = 984
+/// What the host's menu needs to know, and no world does: `MENU_*`.
+pub const IN_MENU: u64 = 996
+/// 1 while the headset's menu is open over an experience. No time passes for it then, unless it asked for
+/// `WANT_RUN_ON`. A game opens its own pause here, so as not to go straight on when the menu closes.
+pub const IN_MENU_OPEN: u64 = 1007
+/// What the person chose in the menu: `CHOICE_*`. The same in every world on a site.
+pub const IN_CHOICES: u64 = 1008
+
+/// Offsets in `IN_CHOICES`. 1 once anything about moving has been chosen. Until then a world does as it
+/// usually does.
+pub const CHOICE_MOVED: u64 = 0
+/// 0 walk and teleport, 1 walk only, 2 teleport only.
+pub const CHOICE_MOVEMENT: u64 = 1
+/// 2 smoothly, which is usual, 0 in steps of 30 degrees, 1 of 45.
+pub const CHOICE_TURNING: u64 = 2
+/// Metres per second with the stick pushed all the way.
+pub const CHOICE_WALK_SPEED: u64 = 3
+/// 1 darkens the edges of the view while walking. Turning never does.
+pub const CHOICE_DARKEN: u64 = 4
+/// 1 lets swinging arms run.
+pub const CHOICE_RUN_BY_HAND: u64 = 5
+/// One of `QUALITY_*`. The host does the picture; a world may draw fewer or more things.
+pub const CHOICE_QUALITY: u64 = 6
+/// 0 to 1. The host does it.
+pub const CHOICE_VOLUME: u64 = 7
+/// How large the person left the menu, times its usual size. No world needs it.
+pub const CHOICE_MENU_SIZE: u64 = 8
+pub const CHOICE_WORDS: u64 = 9
+
+pub const QUALITY_AUTO: u32 = 0
+pub const QUALITY_SMOOTH: u32 = 1
+pub const QUALITY_BALANCED: u32 = 2
+pub const QUALITY_SHARP: u32 = 3
+
+/// Offsets in `IN_MENU`. Bitset of `MENU_*`.
+pub const MENU_STATE: u64 = 0
+/// Frames a second, measured, or 0.
+pub const MENU_FPS: u64 = 1
+/// Where the room stands in the world, as of the last frame: x, y, z and the turn about y.
+pub const MENU_RIG: u64 = 2
+
+/// There is a world to go back to, and one that leads to all the others.
+pub const MENU_BACK: u32 = 1
+pub const MENU_HOME: u32 = 2
+/// The picture levels this headset can carry.
+pub const MENU_SMOOTH: u32 = 4
+pub const MENU_BALANCED: u32 = 8
+pub const MENU_SHARP: u32 = 16
+/// The person has never seen the menu.
+pub const MENU_NEW: u32 = 32
+/// The world doesn't want one, or wants its button on the right hand.
+pub const MENU_AWAY: u32 = 64
+pub const MENU_RIGHT: u32 = 128
+/// Another world is on its way.
+pub const MENU_LEAVING: u32 = 256
+/// Set for one frame: close, or open.
+pub const MENU_CLOSE: u32 = 512
+pub const MENU_OPEN: u32 = 1024
+/// Things in this world can be changed by hand, and whether that is on now.
+pub const MENU_EDITS: u32 = 2048
+pub const MENU_EDITING: u32 = 4096
+/// The world runs on while the menu is open.
+pub const MENU_RUNS: u32 = 8192
+/// Something in this world has been changed by hand, so there is something to put back.
+pub const MENU_CHANGED: u32 = 16384
+/// The build of this world that can be changed is on its way, or couldn't be had.
+pub const MENU_FETCHING: u32 = 32768
+pub const MENU_NO_EDITS: u32 = 65536
+/// This headset can show the person their own room, and does so now, with the world put away.
+pub const MENU_SEES: u32 = 131072
+pub const MENU_ROOM: u32 = 262144
+/// The browser wants one more press before it goes from the world to the room, or back.
+pub const MENU_AGAIN: u32 = 524288
+/// The left controller reports its ☰ button.
+pub const MENU_BUTTON: u32 = 1048576
+/// Set for one frame: a headset session has begun, so say near the hand what ☰ does.
+pub const MENU_ARRIVED: u32 = 2097152
+/// What was asked for can't open in the headset, so the session is about to end.
+pub const MENU_OUTSIDE: u32 = 4194304
+/// Worlds of the person's own can be made and opened here.
+pub const MENU_WORLDS: u32 = 8388608
+
+/// Offsets in `IN_WAIT`. What is going on: `WAIT_NONE` when there is no waiting, or one of those after it.
+pub const WAIT_PHASE: u64 = 0
+/// How dark it is around the person, 0 to 1. At 1 nothing of any world shows.
+pub const WAIT_DARK: u64 = 1
+/// Megabytes that have come, and how many there will be, or 0 if nobody knows.
+pub const WAIT_HAVE: u64 = 2
+pub const WAIT_OF: u64 = 3
+/// 1 if there is a world to return to.
+pub const WAIT_RETURN: u64 = 4
+/// Seconds since it was asked for.
+pub const WAIT_AGE: u64 = 5
+/// Counts the times its words were changed. They come through `bxr_restore`, under the keys `wait.name`,
+/// `wait.from` and `wait.why`.
+pub const WAIT_WORDS: u64 = 6
+
+pub const WAIT_NONE: u32 = 0
+/// Asking for it, its server is making it, it is downloading, it is being set up, and its surfaces are being
+/// made. The last is that it couldn't be opened.
+pub const WAIT_FINDING: u32 = 1
+pub const WAIT_BUILDING: u32 = 2
+pub const WAIT_LOADING: u32 = 3
+pub const WAIT_SETTING_UP: u32 = 4
+pub const WAIT_SURFACES: u32 = 5
+pub const WAIT_FAILED: u32 = 6
+/// All is ready, and the room goes before the world shows.
+pub const WAIT_OPENING: u32 = 7
+
+pub const MODE_FLAT: u32 = 0
+pub const MODE_VR: u32 = 1
+pub const MODE_AR: u32 = 2
+
+/// The room is hidden: VR, or a flat page.
+pub const BLEND_OPAQUE: u32 = 0
+/// Drawn over camera passthrough using alpha: Quest, Galaxy XR.
+pub const BLEND_ALPHA: u32 = 1
+/// Light added to the real world through clear lenses: XREAL Aura. Black is invisible and nothing
+/// can darken the room, so dark surfaces and shadows vanish.
+pub const BLEND_ADDITIVE: u32 = 2
+
+pub const POINTER_NONE: u32 = 0
+/// Active, but the device does not say which hand.
+pub const POINTER_ANY: u32 = 1
+pub const POINTER_LEFT: u32 = 2
+pub const POINTER_RIGHT: u32 = 3
+
+pub const DEVICE_UNKNOWN: u32 = 0
+pub const DEVICE_DESKTOP: u32 = 1
+pub const DEVICE_QUEST: u32 = 2
+pub const DEVICE_ANDROID_XR: u32 = 3
+pub const DEVICE_PHONE: u32 = 4
+
+/// Offsets inside one hand record.
+pub const HAND_KIND: u64 = 0
+/// Bitset of `TRACKED_*`.
+pub const HAND_TRACKED: u64 = 1
+/// Bitsets of `BTN_*`, stored as whole numbers.
+pub const HAND_BUTTONS: u64 = 2
+pub const HAND_TOUCHES: u64 = 3
+pub const HAND_TRIGGER: u64 = 4
+pub const HAND_SQUEEZE: u64 = 5
+/// Right is positive, and so is pulling back, as WebXR reports it.
+pub const HAND_STICK_X: u64 = 6
+pub const HAND_STICK_Y: u64 = 7
+pub const HAND_GRIP: u64 = 8
+pub const HAND_AIM: u64 = 16
+pub const HAND_LINEAR_VEL: u64 = 24
+pub const HAND_ANGULAR_VEL: u64 = 28
+/// 25 WebXR-order joints: pose (7) then radius.
+pub const HAND_JOINTS: u64 = 32
+pub const JOINT_STRIDE: u64 = 8
+pub const JOINT_COUNT: u64 = 25
+
+pub const HAND_NONE: u32 = 0
+pub const HAND_CONTROLLER: u32 = 1
+pub const HAND_TRACKED_HAND: u32 = 2
+
+pub const TRACKED_GRIP: u32 = 1
+pub const TRACKED_AIM: u32 = 2
+pub const TRACKED_JOINTS: u32 = 4
+
+pub const BTN_TRIGGER: u32 = 1
+pub const BTN_SQUEEZE: u32 = 2
+pub const BTN_STICK: u32 = 4
+/// A on the right controller, X on the left.
+pub const BTN_PRIMARY: u32 = 8
+/// B on the right controller, Y on the left.
+pub const BTN_SECONDARY: u32 = 16
+/// ☰ on the left controller, where the browser reports it. The headset's menu takes it, so a world only sees it
+/// on a page that has no menu.
+pub const BTN_MENU: u32 = 32
+
+/// Desktop: cursor in -1..1, bitsets, wheel, WASD-style move axes and look deltas in radians.
+pub const DESK_X: u64 = 0
+pub const DESK_Y: u64 = 1
+pub const DESK_BUTTONS: u64 = 2
+pub const DESK_WHEEL: u64 = 3
+pub const DESK_MOVE_X: u64 = 4
+pub const DESK_MOVE_Z: u64 = 5
+pub const DESK_KEYS: u64 = 6
+pub const DESK_LOOK_X: u64 = 7
+pub const DESK_LOOK_Y: u64 = 8
+
+pub const KEY_SPACE: u32 = 1
+pub const KEY_SHIFT: u32 = 2
+pub const KEY_E: u32 = 4
+pub const KEY_Q: u32 = 8
+pub const KEY_R: u32 = 16
+pub const KEY_ESCAPE: u32 = 32
+pub const KEY_ENTER: u32 = 64
+pub const KEY_P: u32 = 128
+
+// ── Frame output header (u32 words) ────────────────────────────────────────────────────────────
+pub const OUT_WORDS: u64 = 32
+pub const OUT_DRAWS: u64 = 0
+pub const OUT_INSTANCES: u64 = 1
+pub const OUT_EVENTS: u64 = 2
+/// Bumped when a mesh is added or changed. The host then re-reads mesh revisions.
+pub const OUT_MESH_REV: u64 = 3
+pub const OUT_MESH_COUNT: u64 = 4
+/// Bumped when a material changes. The host then re-reads the whole table.
+pub const OUT_MATERIAL_REV: u64 = 5
+pub const OUT_MATERIAL_COUNT: u64 = 6
+pub const OUT_ENTITIES: u64 = 8
+pub const OUT_CULLED: u64 = 9
+pub const OUT_TRIANGLES: u64 = 10
+pub const OUT_BODIES: u64 = 11
+/// f32 bits: metres along the aim ray to what it points at, 0 for nothing. On a flat page the host
+/// uses it to keep the ray under the cursor.
+pub const OUT_POINTED: u64 = 12
+/// 1 when the experience walks the player itself. On a flat page the keys then only fill
+/// `DESK_MOVE_X` and `DESK_MOVE_Z`, and the host leaves the head where it is.
+pub const OUT_WALKS: u64 = 13
+/// Only builds that can be edited write these two. A number that moves whenever what a person has
+/// changed in the world does, so that the host knows to save it.
+pub const OUT_CHANGES: u64 = 14
+/// Bit 0 is set while things are being changed by hand. The bits above count what the editor has to say.
+pub const OUT_EDITING: u64 = 15
+/// Bumped when a streamed mesh changes, which may be every frame. The host then re-reads the
+/// revisions of streamed meshes only.
+pub const OUT_STREAM_REV: u64 = 16
+/// 1 while a model waits to be made. The host then asks for the operation `work` between frames.
+pub const OUT_BUILDING: u64 = 17
+/// The menu's own: bitset of `HOLDS_*`.
+pub const OUT_HOLDS: u64 = 24
+
+/// It has the left hand, or the right one, and the left or the right pointer. The world doesn't see those.
+pub const HOLDS_HAND: u32 = 1
+pub const HOLDS_POINTER: u32 = 4
+pub const HOLDS_OPEN: u32 = 16
+
+// ── Instances (f32 words): one per visible object ──────────────────────────────────────────────
+pub const INSTANCE_STRIDE: u64 = 12
+/// Position xyz.
+pub const INST_POS: u64 = 0
+/// RGBA8 tint, bit-cast; multiplies the material colour. Red is the low byte.
+pub const INST_COLOR: u64 = 3
+/// Quaternion xyzw.
+pub const INST_ROT: u64 = 4
+/// Scale xyz.
+pub const INST_SCALE: u64 = 8
+/// One free number for the material (glow, phase, wear).
+pub const INST_PARAM: u64 = 11
+
+// ── Draws (u32 words): one instanced call each, already in submit order ────────────────────────
+pub const DRAW_STRIDE: u64 = 4
+pub const DRAW_MESH: u64 = 0
+pub const DRAW_MATERIAL: u64 = 1
+pub const DRAW_FIRST: u64 = 2
+pub const DRAW_COUNT: u64 = 3
+
+// ── Materials (f32 words) ──────────────────────────────────────────────────────────────────────
+pub const MATERIAL_STRIDE: u64 = 16
+pub const MAX_MATERIALS: u64 = 128
+/// One of `SHADE_*`.
+pub const MAT_SHADE: u64 = 0
+/// Bitset of `MATF_*`.
+pub const MAT_FLAGS: u64 = 1
+/// Texture id as a whole number; 0 is none.
+pub const MAT_TEXTURE: u64 = 2
+pub const MAT_ROUGHNESS: u64 = 3
+/// Linear RGB, then opacity.
+pub const MAT_COLOR: u64 = 4
+pub const MAT_EMISSIVE: u64 = 8
+pub const MAT_METALLIC: u64 = 11
+/// Four numbers whose meaning belongs to the shading model.
+pub const MAT_PARAMS: u64 = 12
+
+/// With a texture, params x = 1 shows its colours exactly, whatever the exposure: a screen.
+pub const SHADE_UNLIT: u32 = 0
+pub const SHADE_LIT: u32 = 1
+/// Emissive with a view-angle rim; the instance param scales its brightness. Params: rim strength,
+/// rim sharpness, and how fast it fades where it turns away from the eye. Fading and `MATF_ADDITIVE`
+/// make a sphere a soft light without an edge.
+pub const SHADE_GLOW: u32 = 2
+/// Signed-distance glyphs from `TEX_FONT`. The mesh is a unit quad and the instance param is the
+/// glyph's cell, counted left to right then down a 16 by 16 atlas.
+pub const SHADE_TEXT: u32 = 3
+/// A floor grid that fades with distance. Params: cell size, line width, fade start, fade end.
+pub const SHADE_GRID: u32 = 4
+/// Clear, coloured liquid. A vertex's u says how thick it is there, in any unit. The colour is what is
+/// left of white light after one unit of it, and the emissive colour is what the liquid itself gives
+/// back where it is thick. It mirrors its texture, a picture of everything around one place folded
+/// from an octahedron onto a square, and that shows through it where it is thin. The picture holds
+/// light l as l / (l + m), where m is metallic, so it has room for lamps. It turns with the mesh.
+/// Params: that place, from the mesh's own origin, then how far off its surroundings are, or 0 for
+/// far away. Without a texture it mirrors the sky.
+pub const SHADE_LIQUID: u32 = 6
+/// Veined stone, plaster or metal that was lit beforehand and is polished. Its texture is a room
+/// picture, see below, whose left half holds the light that falls on it. The colour is the ground and
+/// the emissive colour is its veins. Params: metres across which the veins repeat, the width and height
+/// of a slab (0 for none, so without joints), then the room it mirrors, or 0. A rougher one mirrors
+/// less. The pattern belongs to the mesh, and the instance param moves it along.
+pub const SHADE_STONE: u32 = 8
+/// Dark, still liquid that mirrors a room. The colour is what it is where it is deep, and the emissive
+/// colour is what comes back from just under its surface. Params: how much its surface stirs, metres
+/// across which that repeats, how strongly it mirrors at a slant, then the room. With `MATF_BLEND` it is
+/// a ring on such liquid instead: a flat quad, 0 to 1 in uv, that the ring crosses as the instance param
+/// goes 0 to 1. A param below 0 keeps it whole, for water that is drawn before what is mirrored in it.
+pub const SHADE_WATER: u32 = 9
+/// Light in the air. The mesh is a unit quad that turns to face the eye around its own Y axis. An
+/// instance starts at its position and runs along +Y; its scale is its width at the start, its length
+/// and its width at the end. Params: shares of the length over which it appears and disappears, how
+/// streaky it is, and metres from the eye at which it is gone. Use it with `MATF_ADDITIVE`.
+pub const SHADE_BEAM: u32 = 10
+/// Something thin enough for light to come through: a leaf, cloth, alabaster. The colour is what one
+/// thickness leaves of white light, and the emissive colour is the light behind it. Params: metres
+/// across which its pattern repeats, its thickness, how much that varies, then the room that lights it
+/// from around, or 0 for the sky. A room needs a room picture as texture. The metallic number is how
+/// much shade it stands in: at 1 the sun doesn't reach it.
+pub const SHADE_THIN: u32 = 11
+/// Letters of metal let into a surface: `SHADE_TEXT` with an edge that catches the light. The colour is
+/// the metal, params x is how deep the edge looks, 0 to 1.
+pub const SHADE_INLAY: u32 = 12
+/// Lit, with an uneven, wet skin that is worked out from the place on the mesh, and veins of emissive
+/// light in it. Params: how deep the unevenness is, how many bumps to a metre, how wide the veins are
+/// from 0 for none, and how fast all of it flows. The instance param is a clock: the skin flows with
+/// it, and each whole number sends a swell of light through the veins, away from the eye.
+pub const SHADE_WET: u32 = 20
+/// An organ that can be cut, twice, without a mesh or a material of its own. What lies past a plane
+/// isn't drawn, and the cut shows a modelled inside. Params: which organ (see `demos/viscera/organs.blood`),
+/// how strong the light along its edges is, and how much it glows. The instance tint is a plane in the
+/// mesh's own space, not a colour: normal xyz and distance, each from -1 to 1 as a byte, and a last byte
+/// of 255 for none. The param is 0, or a second plane as three bytes, lowest first: its normal folded onto
+/// an octahedron, and its distance. The second colour is `emissive`, mixed in by the mesh's u; its v is how
+/// much light reaches there. Needs `MATF_TWO_SIDED` and a uniform scale.
+pub const SHADE_FLESH: u32 = 60
+/// Glazed tile that floods with blood. The mesh's uv is metres along the surface, and `emissive` is where
+/// the lamp hangs in the world. Params: the size of a tile, 1 for a floor, 0 for a wall of bricks
+/// or -1 for one of squares, how far out the lamps on the wall are, and how bright. The instance param is how high the blood stands, from 0 to
+/// below 1, plus whole ticks of a clock at 50 a second.
+pub const SHADE_TILE: u32 = 61
+/// A splash of blood on a unit quad, to be blended. The tint is a seed, how far it runs down, how dry it
+/// is and its opacity; the param is its age in seconds, or below 0 for a puff of spray.
+pub const SHADE_SPLASH: u32 = 62
+/// A steel blade along -Z, with blood on it. The param is how much, from 0 to below 1, plus whole ticks of
+/// a clock at 50 a second. The mesh's u runs from the back, 0, to the edge, 1.
+pub const SHADE_STEEL: u32 = 63
+/// Blood in the air. With params x at 0 the mesh is a drop. At 1 it is a unit tube along +Z that joins two
+/// of them: the scale is its radius at each end and its length, and the tint is how it leaves one end and
+/// arrives at the other, two slopes each, from -1 to 1 as bytes.
+pub const SHADE_BLOOD: u32 = 64
+
+/// A surface of a model made by `bxr.model`: lit, darkened where the rest of the model shuts out light,
+/// with a clear coat and a pattern drawn by the shade. The first texture coordinate is how much light
+/// gets there (1 for all), the second the axis that a pattern runs along (0 for y, 1 for x, 2 for z).
+/// The params are the strength of the clear coat, the pattern, its size in metres and its strength.
+/// The emissive colour is the pattern's second one.
+pub const SHADE_MADE: u32 = 70
+
+/// Baked light and wear from bxr.model.finish_surface. Params are chips, rust, grime, wetness.
+/// Emissive holds scratches, plate pitch and stripe pitch. Texture is a bxr-room picture.
+pub const SHADE_WORN: u32 = 80
+
+// A room picture is twice as wide as tall. The left half is a light map. The right half is everything
+// seen from the middle of a room, its directions folded from an octahedron onto a square. Both hold
+// light l as l / (1 + 0.98 l), so there is room for a lamp and for what is nearly dark.
+/// The font atlas the host loads itself. Loaded textures start at `TEX_USER`.
+pub const TEX_FONT: u32 = 1
+pub const TEX_USER: u32 = 2
+/// Pictures from here on are the host's, for what it draws over a world, and stay when that goes.
+pub const TEX_OVERLAY: u32 = 1024
+/// The cards of somebody's own worlds in the menu, and the picture of the one they are on the way to.
+pub const TEX_CARDS: u32 = 1025
+pub const TEX_AHEAD: u32 = 1026
+/// How bright white is in those, since the renderer's curve is undone in them: 0.8 / (1 - 0.8).
+pub const OVERLAY_PEAK: f32 = 4.0
+
+pub const MATF_BLEND: u32 = 1
+pub const MATF_ADDITIVE: u32 = 2
+pub const MATF_TWO_SIDED: u32 = 4
+pub const MATF_NO_DEPTH_WRITE: u32 = 8
+/// Turns a unit tube along +Z, from 0 to 1, into a tapering arc, so a vine, a cable or a tentacle made
+/// of instances is smooth at every joint. The instance scale is then its radius at the start, its radius
+/// at the end and its length, and the param is how far it bends towards +Y over that length, in radians.
+pub const MATF_TUBE: u32 = 16
+/// The mesh holds two shapes. Its indices use the first half of its vertices, and the second half says,
+/// in the same order, where each of those is when the instance param is 1. A param of 0 is the first
+/// shape, one half is halfway, and it may run a little past either end. Not with `MATF_TUBE`.
+pub const MATF_MORPH: u32 = 32
+/// `SHADE_LIT` only. The params are a plane in the world: a unit normal, then its distance from the
+/// origin along it. What lies past the plane isn't drawn. For a closed mesh, the inside that this opens
+/// up is shaded as the flat face of the cut, in the emissive colour, which then doesn't glow.
+pub const MATF_CUT: u32 = 64
+/// The instance param is a radius in metres that every edge is rounded with, whatever the scale, so
+/// one mesh serves every box and another every rod, capsule and disc. The mesh must be made for it, as
+/// `bxr.geo.soft_box` and `bxr.geo.soft_rod` are: its corners sit on the edge of a unit cube, and its
+/// normals say which way the rounding swells. Half the smallest side is the most a radius can be.
+pub const MATF_ROUND: u32 = 4096
+
+// ── Environment (f32 words), written every frame ───────────────────────────────────────────────
+// The host paints the sky from this block by itself, except in AR, where the room is the sky.
+pub const ENV_WORDS: u64 = 96
+/// Direction the sunlight travels, unit length.
+pub const ENV_SUN_DIR: u64 = 0
+pub const ENV_EXPOSURE: u64 = 3
+pub const ENV_SUN_COLOR: u64 = 4
+/// Fog starts here, in metres; 0 turns it off.
+pub const ENV_FOG_START: u64 = 7
+pub const ENV_SKY_TOP: u64 = 8
+pub const ENV_FOG_END: u64 = 11
+pub const ENV_SKY_HORIZON: u64 = 12
+pub const ENV_SKY_GROUND: u64 = 16
+/// One small light that moves, for shades from `SHADE_STONE` on: its place, how far it reaches in metres
+/// (0 is off), and its colour.
+pub const ENV_LAMP: u64 = 20
+pub const ENV_LAMP_REACH: u64 = 23
+pub const ENV_LAMP_COLOR: u64 = 24
+/// Boxes that polished surfaces mirror. A record is the middle, a pad, half the size, a pad. Materials
+/// count them from 1.
+pub const ENV_ROOMS: u64 = 32
+pub const ROOM_STRIDE: u64 = 8
+pub const MAX_ROOMS: u64 = 8
+
+// ── Vertices (f32 words): position, normal, uv; indices are u32 ────────────────────────────────
+pub const VERTEX_STRIDE: u64 = 8
+/// `bxr_mesh_info` words: vertices, indices, revision, then the most vertices and indices a streamed
+/// mesh will ever have. Those are 0 for an ordinary mesh, which changes rarely.
+pub const MESH_INFO_WORDS: u64 = 5
+pub const MESH_VERTEX_ROOM: u64 = 3
+pub const MESH_INDEX_ROOM: u64 = 4
+
+// ── Events (u32 words; floats are bit-cast) ────────────────────────────────────────────────────
+pub const EVENT_STRIDE: u64 = 8
+pub const EV_KIND: u64 = 0
+/// sound id, gain, pitch, x, y, z
+pub const EVENT_SOUND: u32 = 1
+/// hand (0 left, 1 right), strength 0..1, milliseconds
+pub const EVENT_HAPTIC: u32 = 2
+/// text id: open the experience at that URL, keeping the session when the browser can
+pub const EVENT_NAVIGATE: u32 = 3
+/// leave the immersive session
+pub const EVENT_EXIT: u32 = 4
+/// text id
+pub const EVENT_LOG: u32 = 5
+/// text id for a URL, one of `LOAD_*`, the id to fill. The host answers with `bxr_loaded`.
+pub const EVENT_LOAD: u32 = 6
+/// text id for a key, text id for a value: keep it on this device. The host hands every saved
+/// pair back through `bxr_restore` before the first frame. Keys that start with `bxr.` belong to the
+/// person and not to one experience: the host keeps them once for the whole site.
+pub const EVENT_SAVE: u32 = 7
+
+/// beats a minute (f32, 0 stops), seed, volume 0..1 (f32): play the generated track for that seed.
+/// `IN_BEAT` follows it.
+pub const EVENT_MUSIC: u32 = 8
+
+/// text id for a URL, beats a minute (f32), seconds into the file where beat 0 falls (f32), volume
+/// 0..1 (f32), beat to start from (f32): play a song from a file in place of any other music, once.
+/// `IN_BEAT` follows it. `EVENT_MUSIC` with 0 stops it.
+pub const EVENT_SONG: u32 = 9
+/// 0..1 (f32): how loud the music that is playing should be, without starting it again.
+pub const EVENT_VOLUME: u32 = 14
+/// Puts the world away and shows the person their own room, or with 0 brings the world back.
+pub const EVENT_ROOM: u32 = 15
+
+/// one of `CHOICE_*`, value (f32): the person chose this. It comes back in `IN_CHOICES`.
+pub const EVENT_CHOOSE: u32 = 10
+/// go back to the world the person came from
+pub const EVENT_BACK: u32 = 11
+/// go to the world that leads to all the others
+pub const EVENT_HOME: u32 = 12
+/// 1 or 0: turn changing things by hand on or off. 2 puts everything back as the world made it.
+pub const EVENT_EDIT: u32 = 13
+
+/// The waiting room's own: one of `WAIT_STAY` and `WAIT_AGAIN`.
+pub const EVENT_WAIT: u32 = 20
+/// a = text id of a url, b = `SOON_*`. Somebody seems about to go there, so the host may get it ready.
+pub const EVENT_SOON: u32 = 21
+/// Return to the world the person was in, or try to open the other one again.
+pub const WAIT_STAY: u32 = 0
+pub const WAIT_AGAIN: u32 = 1
+
+pub const SOON_LINK: u32 = 0
+pub const SOON_BACK: u32 = 1
+pub const SOON_HOME: u32 = 2
+
+pub const NO_BEAT: f32 = -1000.0
+
+pub const LOAD_MESH: u32 = 0
+pub const LOAD_TEXTURE: u32 = 1
+pub const LOAD_SOUND: u32 = 2
+/// A mesh that live editing fills in: the host fetches it and hands it to `bxr_command` as bytes. A page
+/// without live editing leaves it empty.
+pub const LOAD_FIGURE: u32 = 3
+
+/// Built-in synthesized sounds, so an experience can be heard without shipping audio files.
+pub const SND_CLICK: u32 = 1
+pub const SND_HOVER: u32 = 2
+pub const SND_GRAB: u32 = 3
+pub const SND_DROP: u32 = 4
+pub const SND_IMPACT: u32 = 5
+pub const SND_SLICE: u32 = 6
+pub const SND_SHOOT: u32 = 7
+pub const SND_BURST: u32 = 8
+pub const SND_CHIME: u32 = 9
+pub const SND_FAIL: u32 = 10
+pub const SND_WHOOSH: u32 = 11
+pub const SND_BEAT: u32 = 12
+/// Loaded sounds start here.
+pub const SND_USER: u32 = 64

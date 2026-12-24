@@ -1,0 +1,130 @@
+/// Where the play space stands in the world. The headset reports poses relative to the room; the
+/// rig is what carries the player elsewhere.
+namespace bxr.input
+
+@derive(Copy, Eq)
+pub struct Rig {
+    /// World position of the play space's floor origin.
+    pub pos: math.Vec3 = math.Vec3.ZERO
+    /// Turn about +Y in radians, counter-clockwise seen from above.
+    pub yaw: f32 = 0.0
+}
+
+pub fn Rig.rot(r: Rig) -> math.Quat { math.Quat.from_rotation_y(r.yaw) }
+
+pub fn Rig.point_to_world(r: Rig, p: math.Vec3) -> math.Vec3 { r.pos.add(r.rot().mul_vec3(p)) }
+pub fn Rig.point_to_room(r: Rig, p: math.Vec3) -> math.Vec3 { r.rot().conjugate().mul_vec3(p.sub(r.pos)) }
+
+/// A tracked pose in world space.
+pub fn Rig.to_world(r: Rig, p: Pose) -> Pose {
+    Pose { pos: r.pos, rot: r.rot() }.compose(p)
+}
+
+/// A world pose as the headset would have tracked it.
+pub fn Rig.to_room(r: Rig, p: Pose) -> Pose {
+    Pose { pos: r.pos, rot: r.rot() }.relative(p)
+}
+
+/// A view matrix of the room as one of the world.
+pub fn Rig.view_to_world(r: Rig, view: math.Mat4) -> math.Mat4 {
+    view.mul(r.rot().conjugate().to_mat4().mul(math.Mat4.from_translation(r.pos.neg())))
+}
+
+/// A view matrix of the world as one of the room.
+pub fn Rig.view_to_room(r: Rig, view: math.Mat4) -> math.Mat4 {
+    view.mul(math.Mat4.from_rotation_translation(r.rot(), r.pos))
+}
+
+/// Rewrites a decoded frame so everything in it is in world space. The host's exports do this once
+/// per frame, before the experience sees the frame.
+pub fn Rig.apply(r: Rig, mut f: Frame) {
+    f.rig = r
+    if r.pos == math.Vec3.ZERO && r.yaw == 0.0 { return }
+    let q = r.rot()
+    f.head = r.to_world(f.head)
+    for i in 0..2u64 {
+        f.views[i].view = r.view_to_world(f.views[i].view)
+        f.pointers[i].pose = r.to_world(f.pointers[i].pose)
+        if f.has_joints(i) {
+            for j in 0..bxr.abi.JOINT_COUNT {
+                let joint = r.to_world(f.joint(i, j))
+                put_pose(mut f.joint_words, joint_word(i, j), joint)
+            }
+        }
+        let h = f.hands[i]
+        h.grip = r.to_world(h.grip)
+        h.aim = r.to_world(h.aim)
+        h.linear_vel = q.mul_vec3(h.linear_vel)
+        h.angular_vel = q.mul_vec3(h.angular_vel)
+        f.hands[i] = h
+    }
+    for i in 0..f.plane_count {
+        let plane = r.to_world(f.plane(i).pose)
+        put_pose(mut f.plane_words, i * bxr.abi.PLANE_STRIDE, plane)
+    }
+    f.light.dir = q.mul_vec3(f.light.dir)
+}
+
+/// A pose that was in `from`'s world, carried along to where the same point of the room now is.
+pub fn Rig.carry(to: Rig, from: Rig, p: Pose) -> Pose { to.to_world(from.to_room(p)) }
+
+priv fn put_pose(mut out: [f32], at: u64, p: Pose) {
+    out[at] = p.pos.x
+    out[at + 1] = p.pos.y
+    out[at + 2] = p.pos.z
+    out[at + 3] = p.rot.x
+    out[at + 4] = p.rot.y
+    out[at + 5] = p.rot.z
+    out[at + 6] = p.rot.w
+}
+
+/// Writes a frame's head and view matrices back into a host input buffer, for a host that draws
+/// and listens from that buffer.
+pub fn write_views(f: Frame, mut out: [f32]) {
+    put_pose(mut out, bxr.abi.IN_HEAD, f.head)
+    for i in 0..2u64 {
+        let v = f.views[i].view
+        let to = bxr.abi.IN_VIEWS + i * bxr.abi.VIEW_STRIDE
+        put_column(mut out, to, v.x_axis)
+        put_column(mut out, to + 4, v.y_axis)
+        put_column(mut out, to + 8, v.z_axis)
+        put_column(mut out, to + 12, v.w_axis)
+    }
+}
+
+priv fn put_column(mut out: [f32], at: u64, v: math.Vec4) {
+    out[at] = v.x
+    out[at + 1] = v.y
+    out[at + 2] = v.z
+    out[at + 3] = v.w
+}
+
+/// Turns the player on the spot. `head` is their head in the world; it doesn't move, because
+/// turning about the play space's origin would swing them sideways.
+pub fn Rig.turn_about(mut r: Rig, head: math.Vec3, angle: f32) {
+    r.pos = head.add(math.Quat.from_rotation_y(angle).mul_vec3(r.pos.sub(head)))
+    r.yaw = wrap_angle(r.yaw + angle)
+}
+
+/// Stands the player on `at`, looking along `facing`, wherever they are in their room.
+pub fn Rig.stand(mut r: Rig, head: Pose, at: math.Vec3, facing: f32) {
+    r.turn_about(head.pos, wrap_angle(facing - heading(head)))
+    r.pos = math.Vec3.new(r.pos.x + at.x - head.pos.x, at.y, r.pos.z + at.z - head.pos.z)
+}
+
+/// Which way a pose faces, as a turn about +Y: 0 is -Z and a quarter turn is -X. It stays steady
+/// when looking straight up or down, and a little past it.
+pub fn heading(p: Pose) -> f32 {
+    let f = p.forward()
+    let up = p.rot.mul_vec3(math.Vec3.Y)
+    if f.y.abs() > 0.985 || (f.y.abs() > 0.8 && up.y < 0.0) {
+        f = if f.y < 0.0 { up } else { up.neg() }
+    }
+    heading_of(f)
+}
+
+/// [`heading`] of a direction.
+pub fn heading_of(dir: math.Vec3) -> f32 { std.f32.atan2(-dir.x, -dir.z) }
+
+/// The same angle in -PI..PI.
+pub fn wrap_angle(a: f32) -> f32 { std.f32.rem_euclid(a + std.f32.PI, std.f32.TAU) - std.f32.PI }

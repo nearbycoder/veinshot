@@ -1,0 +1,61 @@
+/// Names, for tools and people. They live in maps beside the world, so an unnamed entity owns
+/// nothing and a frame never touches them.
+namespace bxr
+
+/// Names an entity, replacing any earlier name. An empty name removes it.
+pub fn World.set_name(mut w: World, e: Entity, name: str) {
+    let i = slot(w, e)
+    rename(mut w.names, e.slot, name)
+    flag(mut w, i, NAMED, name.len() != 0)
+}
+
+/// An entity's name, or "" if it has none.
+pub fn World.name(w: World, e: Entity) -> str {
+    if (w.state[slot(w, e)] & NAMED) == 0 { return "" }
+    w.names.lookup(e.slot) ?? ""
+}
+
+/// The entity with a name. If several share it, the one in the lowest slot.
+pub fn World.find(w: World, name: str) -> Option<Entity> {
+    let id = lowest(w.names, name)
+    if id == NONE { .None } else { w.entity_at(id.to_u64()) }
+}
+
+pub fn World.name_mesh(mut w: World, id: MeshId, name: str) {
+    assert id.raw.to_u64() < w.meshes.len()
+    rename(mut w.mesh_names, id.raw, name)
+}
+
+pub fn World.mesh_name(w: World, id: MeshId) -> str { w.mesh_names.lookup(id.raw) ?? "" }
+
+pub fn World.find_mesh(w: World, name: str) -> Option<MeshId> {
+    let id = lowest(w.mesh_names, name)
+    if id == NONE { .None } else { .Some(MeshId { raw: id }) }
+}
+
+pub fn World.name_material(mut w: World, id: MaterialId, name: str) {
+    assert id.raw.to_u64() < w.materials.len()
+    rename(mut w.material_names, id.raw, name)
+}
+
+pub fn World.material_name(w: World, id: MaterialId) -> str { w.material_names.lookup(id.raw) ?? "" }
+
+pub fn World.find_material(w: World, name: str) -> Option<MaterialId> {
+    let id = lowest(w.material_names, name)
+    if id == NONE { .None } else { .Some(MaterialId { raw: id }) }
+}
+
+priv fn rename(mut names: Map<u32, str>, id: u32, name: str) {
+    if name.len() == 0 { let _ = names.remove(id) } else { names.insert(id, name.clone()) }
+}
+
+/// The lowest id with a name, or `NONE`.
+priv fn lowest(names: Map<u32, str>, name: str) -> u32 {
+    let best: u32 = NONE
+    if name.len() == 0 { return best }
+    let ids = names.keys_view()
+    for k in 0..ids.len {
+        if ids[k] < best && (names.get_view(ids[k]) ?? "") == name { best = ids[k] }
+    }
+    best
+}

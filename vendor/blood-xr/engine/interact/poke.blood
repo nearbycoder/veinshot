@@ -1,0 +1,158 @@
+/// Buttons pressed by touching them.
+///
+/// A press has to come through the front face: a finger that starts behind the button, or slides in
+/// from the side, does nothing. The button then sinks with the finger, fires near the bottom of
+/// its travel and has to rise well above that point before it can fire again.
+namespace bxr.interact
+
+/// Shares of the travel where a button fires and where it resets.
+const FIRE_AT: f32 = 0.7
+const RESET_AT: f32 = 0.35
+/// A finger may drift this far past the edge once it is pressing.
+const EDGE: f32 = 0.012
+/// And this far through the back before the button lets go.
+const THROUGH: f32 = 0.12
+/// A tip can't cross more than this in one frame; if it seems to, tracking jumped.
+const MAX_STEP: f32 = 0.25
+
+@derive(Copy)
+pub struct PokeButton {
+    pub id: u32
+    /// Centre of the resting front face, which faces the pose's +Z.
+    pub at: bxr.input.Pose
+    pub half: math.Vec2
+    /// How far it can be pushed in.
+    pub travel: f32 = 0.012
+}
+
+/// What changed this frame, by hand. A button fires on the way down.
+@derive(Copy)
+pub struct Pokes {
+    pub pressed: [Option<u32>; 2]
+    pub released: [Option<u32>; 2]
+}
+
+@derive(Copy)
+struct PokeSlot {
+    what: PokeButton
+    /// Last frame's pose, so a button carried by the other hand meets the tip where it really was.
+    was: bxr.input.Pose
+    depth: f32
+}
+
+pub struct Poke {
+    pub mute: [bool; 2] = [false; 2]
+    pub cues: Cues = Cues {}
+    priv slots: Vec<PokeSlot> = []
+    priv touching: [u32; 2] = [NONE; 2]
+    priv fired: [bool; 2] = [false; 2]
+    priv tip: [math.Vec3; 2] = [math.Vec3.ZERO; 2]
+    priv seen: [bool; 2] = [false; 2]
+    priv close: [bool; 2] = [false; 2]
+    priv jump: u32 = 0
+}
+
+pub fn Poke.new() -> Poke { Poke {} }
+
+/// Adds a button, or replaces the one with the same id.
+pub fn Poke.set(mut p: Poke, b: PokeButton) {
+    let slot = PokeSlot { what: b, was: b.at, depth: 0.0 }
+    let i = p.find(b.id)
+    if i == NONE { p.slots.push(slot) } else { p.slots[i.to_u64()] = slot }
+}
+
+/// Moves a button. Unknown ids are ignored.
+pub fn Poke.place(mut p: Poke, id: u32, at: bxr.input.Pose) {
+    let i = p.find(id)
+    if i != NONE { p.slots[i.to_u64()].what.at = at }
+}
+
+/// Takes a button away. If it was pressed, no release is reported.
+pub fn Poke.remove(mut p: Poke, id: u32) {
+    let i = p.find(id)
+    if i == NONE { return }
+    let last = p.slots.len().to_u32() - 1
+    p.slots[i.to_u64()] = p.slots[last.to_u64()]
+    p.slots.truncate(last.to_u64())
+    for h in 0..2u64 {
+        if p.touching[h] == i { p.touching[h] = NONE; p.fired[h] = false }
+        else if p.touching[h] == last { p.touching[h] = i }
+    }
+}
+
+/// How far a button is pushed in, in metres. Move its cap by this along -Z.
+pub fn Poke.depth(p: Poke, id: u32) -> f32 {
+    let i = p.find(id)
+    if i == NONE { 0.0 } else { p.slots[i.to_u64()].depth }
+}
+
+/// True while a fingertip is at a button. Mute the same hand's `Pointer` and `Grabber` with it.
+pub fn Poke.busy(p: Poke, hand: u32) -> bool { p.close[hand.to_u64()] }
+
+/// Call when the player turns or teleports, so the leap can't push a button.
+pub fn Poke.jumped(mut p: Poke) { p.jump = 2 }
+
+priv fn Poke.find(p: Poke, id: u32) -> u32 {
+    for i in 0..p.slots.len() {
+        if p.slots[i].what.id == id { return i.to_u32() }
+    }
+    NONE
+}
+
+pub fn Poke.update(mut p: Poke, mut w: bxr.World, actors: [Actor; 2]) -> Pokes {
+    let out = Pokes { pressed: [.None; 2], released: [.None; 2] }
+    for s in mut p.slots { s.depth = 0.0 }
+    for h in 0..2u64 {
+        let a = actors[h]
+        let live = a.active && !p.mute[h]
+        if live && p.seen[h] && p.jump == 0 && p.touching[h] == NONE { p.touching[h] = p.crossed(h, a.tip) }
+        let i = p.touching[h]
+        if i != NONE {
+            let k = i.to_u64()
+            let b = p.slots[k].what
+            let l = to_local(b.at, a.tip)
+            let on = live && l.z <= 0.0 && l.z > -(b.travel + THROUGH)
+                && l.x.abs() <= b.half.x + EDGE && l.y.abs() <= b.half.y + EDGE
+            let depth: f32 = if on { std.f32.min(-l.z, b.travel) } else { 0.0 }
+            p.slots[k].depth = std.f32.max(p.slots[k].depth, depth)
+            if !p.fired[h] && depth >= b.travel * FIRE_AT {
+                p.fired[h] = true
+                out.pressed[h] = .Some(b.id)
+                p.cues.play(mut w, .Press, a.hand, a.tip)
+            } else if p.fired[h] && depth < b.travel * RESET_AT {
+                p.fired[h] = false
+                out.released[h] = .Some(b.id)
+                p.cues.play(mut w, .Lift, a.hand, a.tip)
+            }
+            if !on { p.touching[h] = NONE }
+        }
+        p.close[h] = live && (p.touching[h] != NONE || p.approaching(a.tip))
+        p.tip[h] = a.tip
+        p.seen[h] = live
+    }
+    for s in mut p.slots { s.was = s.what.at }
+    if p.jump > 0 { p.jump -= 1 }
+    out
+}
+
+/// The button whose front face the tip went through since last frame.
+priv fn Poke.crossed(p: Poke, h: u64, tip: math.Vec3) -> u32 {
+    for i in 0..p.slots.len() {
+        let b = p.slots[i].what
+        let from = to_local(p.slots[i].was, p.tip[h])
+        let to = to_local(b.at, tip)
+        if from.z <= 0.0 || to.z > 0.0 || from.distance(to) > MAX_STEP { continue }
+        let at = from.lerp(to, from.z / (from.z - to.z))
+        if at.x.abs() <= b.half.x && at.y.abs() <= b.half.y { return i.to_u32() }
+    }
+    NONE
+}
+
+priv fn Poke.approaching(p: Poke, tip: math.Vec3) -> bool {
+    for i in 0..p.slots.len() {
+        let b = p.slots[i].what
+        let l = to_local(b.at, tip)
+        if l.z > 0.0 && l.z < 0.08 && l.x.abs() < b.half.x + 0.03 && l.y.abs() < b.half.y + 0.03 { return true }
+    }
+    false
+}

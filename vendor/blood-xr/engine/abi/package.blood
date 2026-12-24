@@ -1,0 +1,5 @@
+/// The portable host contract. No dependencies, no capabilities.
+Package {
+    name: "bxr.abi"
+    caps: []
+}

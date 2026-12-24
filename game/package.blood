@@ -1,0 +1,13 @@
+Package {
+    name: "veinshot"
+    deps: [
+        Dep { name: "math", source: .Blood }
+        Dep { name: "bxr", source: .Path { path: "../vendor/blood-xr/engine/world" } }
+        Dep { name: "bxr.abi", source: .Path { path: "../vendor/blood-xr/engine/abi" } }
+        Dep { name: "bxr.input", source: .Path { path: "../vendor/blood-xr/engine/input" } }
+        Dep { name: "bxr.geo", source: .Path { path: "../vendor/blood-xr/engine/geo" } }
+        Dep { name: "bxr.ui", source: .Path { path: "../vendor/blood-xr/engine/ui" } }
+        Dep { name: "bxr.interact", source: .Path { path: "../vendor/blood-xr/engine/interact" } }
+    ]
+    ffi: Ffi { symbols: ["bxr_*"] }
+}

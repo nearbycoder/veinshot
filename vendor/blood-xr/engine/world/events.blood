@@ -1,0 +1,192 @@
+/// What an experience asks of its host besides drawing: sound, buzzes, loads, links and storage.
+namespace bxr
+
+/// Sounds and buzzes beyond this backlog are dropped; they would arrive too late to make sense.
+const MAX_BACKLOG: u64 = 4096
+
+priv fn event(mut w: World, kind: u32, a: u32, b: u32, c: u32, d: math.Vec3) {
+    w.events.push(kind)
+    w.events.push(a)
+    w.events.push(b)
+    w.events.push(c)
+    w.events.push(d.x.to_bits())
+    w.events.push(d.y.to_bits())
+    w.events.push(d.z.to_bits())
+    w.events.push(0)
+}
+
+/// Drops the events the host has read. Call before the experience updates. Events it had no room
+/// for wait for the next frame, as do those queued during setup.
+pub fn World.begin(mut w: World) {
+    let left = w.events.len() - w.sent
+    if left == 0 {
+        w.events.clear()
+        w.texts.clear()
+    } else if w.sent != 0 {
+        for i in 0..left { w.events[i] = w.events[i + w.sent] }
+        w.events.truncate(left)
+    }
+    w.sent = 0
+    w.pointed = 0.0
+    w.walking = false
+}
+
+/// Copies as many whole events as fit and returns how many.
+fn send_events(mut w: World, mut out: [u32]) -> u64 {
+    let words = std.num.min(w.events.len(), out.len / bxr.abi.EVENT_STRIDE * bxr.abi.EVENT_STRIDE)
+    for i in 0..words { out[i] = w.events[i] }
+    w.sent = words
+    words / bxr.abi.EVENT_STRIDE
+}
+
+/// Plays a `bxr.abi.SND_*` sound at a point in the world.
+pub fn World.sound(mut w: World, id: u32, at: math.Vec3, gain: f32, pitch: f32) {
+    if w.events.len() >= MAX_BACKLOG { return }
+    event(mut w, bxr.abi.EVENT_SOUND, id, gain.to_bits(), pitch.to_bits(), at)
+}
+
+/// Plays a sound inside the listener's head, for what moves along with them.
+pub fn World.sound_near(mut w: World, id: u32, gain: f32, pitch: f32) { w.sound(id, math.Vec3.splat(std.f32.NAN), gain, pitch) }
+
+/// Buzzes a hand (0 left, 1 right). Hands without a controller ignore it.
+pub fn World.haptic(mut w: World, hand: u32, strength: f32, ms: f32) {
+    if w.events.len() >= MAX_BACKLOG { return }
+    event(mut w, bxr.abi.EVENT_HAPTIC, hand, strength.to_bits(), ms.to_bits(), math.Vec3.ZERO)
+}
+
+priv fn text(mut w: World, s: str) -> u32 {
+    w.texts.push(s.clone())
+    w.texts.len().to_u32() - 1
+}
+
+/// Opens the experience at `url`.
+pub fn World.navigate(mut w: World, url: str) {
+    let id = text(mut w, url)
+    event(mut w, bxr.abi.EVENT_NAVIGATE, id, 0, 0, math.Vec3.ZERO)
+}
+
+/// Says that somebody seems about to go to `url`, because they have pointed at the way there for a moment. The
+/// host may then have it ready by the time they do. It keeps one world ready, the last it was told of, and not
+/// for long. Call it once, not every frame.
+pub fn World.expect(mut w: World, url: str) {
+    if w.events.len() >= MAX_BACKLOG { return }
+    let id = text(mut w, url)
+    event(mut w, bxr.abi.EVENT_SOON, id, bxr.abi.SOON_LINK, 0, math.Vec3.ZERO)
+}
+
+/// The same for where `World.go_back` leads, with `bxr.abi.SOON_BACK`, or `World.go_home`, with `SOON_HOME`.
+pub fn World.expect_way(mut w: World, way: u32) {
+    if w.events.len() >= MAX_BACKLOG { return }
+    let id = text(mut w, "")
+    event(mut w, bxr.abi.EVENT_SOON, id, way, 0, math.Vec3.ZERO)
+}
+
+pub fn World.log(mut w: World, message: str) {
+    if w.events.len() >= MAX_BACKLOG { return }
+    let id = text(mut w, message)
+    event(mut w, bxr.abi.EVENT_LOG, id, 0, 0, math.Vec3.ZERO)
+}
+
+/// Leaves the headset session. A flat page ignores it.
+pub fn World.exit(mut w: World) { event(mut w, bxr.abi.EVENT_EXIT, 0, 0, 0, math.Vec3.ZERO) }
+
+/// Changes one of the person's own choices, one of `bxr.abi.CHOICE_*`, here and in every other world on
+/// the site. For a world with a settings page of its own; the menu does the same.
+pub fn World.choose(mut w: World, choice: u64, value: f32) {
+    event(mut w, bxr.abi.EVENT_CHOOSE, choice.to_u32(), value.to_bits(), 0, math.Vec3.ZERO)
+}
+
+/// Goes back to the world the person came from, if there is one.
+pub fn World.go_back(mut w: World) { event(mut w, bxr.abi.EVENT_BACK, 0, 0, 0, math.Vec3.ZERO) }
+
+/// Goes to the world that leads to all the others, if there is one.
+pub fn World.go_home(mut w: World) { event(mut w, bxr.abi.EVENT_HOME, 0, 0, 0, math.Vec3.ZERO) }
+
+/// For the host's menu: 1 turns changing things by hand on, 0 off, and 2 puts everything back.
+pub fn World.edit_things(mut w: World, how: u32) { event(mut w, bxr.abi.EVENT_EDIT, how, 0, 0, math.Vec3.ZERO) }
+
+/// For the host's menu: what the person in the waiting room wants, one of `bxr.abi.WAIT_STAY` and `WAIT_AGAIN`.
+pub fn World.wait_or_not(mut w: World, how: u32) { event(mut w, bxr.abi.EVENT_WAIT, how, 0, 0, math.Vec3.ZERO) }
+
+/// Shows the person their own room with the world put away, or brings the world back. A browser that can't
+/// ends the session instead.
+pub fn World.see_room(mut w: World, on: bool) { event(mut w, bxr.abi.EVENT_ROOM, if on { 1 } else { 0 }, 0, 0, math.Vec3.ZERO) }
+
+/// Plays a generated track. The same `bpm` (40 to 240) and `seed` always give the same music, and
+/// `Frame.beat` is the beat being heard.
+pub fn World.music(mut w: World, bpm: f32, seed: u32, volume: f32) {
+    event(mut w, bxr.abi.EVENT_MUSIC, bpm.to_bits(), seed, volume.to_bits(), math.Vec3.ZERO)
+}
+
+/// Plays a song from a file, once, in place of any other music. `offset` is how many seconds into the
+/// file beat 0 falls. Starting `from` a beat below zero leaves time to get ready, and from one inside
+/// the song fades in there. `Frame.beat` follows it once it has loaded, and is `NO_BEAT` until then
+/// and after its end.
+pub fn World.song(mut w: World, url: str, bpm: f32, offset: f32, volume: f32, from: f32 = 0.0) {
+    let id = text(mut w, url)
+    event(mut w, bxr.abi.EVENT_SONG, id, bpm.to_bits(), offset.to_bits(), math.Vec3.new(volume, from, 0.0))
+}
+
+/// Turns the music that is playing up or down, 0 to 1, without starting it again.
+pub fn World.music_volume(mut w: World, volume: f32) {
+    event(mut w, bxr.abi.EVENT_VOLUME, volume.to_bits(), 0, 0, math.Vec3.ZERO)
+}
+
+pub fn World.stop_music(mut w: World) { w.music(0.0, 0, 0.0) }
+
+/// Says how far along its aim ray a hand found something to point at. The nearest one in a frame
+/// counts. The pointers in `bxr.interact` call this.
+pub fn World.point_at(mut w: World, distance: f32) {
+    if w.pointed == 0.0 || distance < w.pointed { w.pointed = distance }
+}
+
+/// Says that the experience walks the player with the keys itself, so a flat page shouldn't. Call it every
+/// frame. `bxr.interact.Locomotion.step` does.
+pub fn World.walks(mut w: World) { w.walking = true }
+
+fn World.load(mut w: World, url: str, kind: u32, id: u32) {
+    let t = text(mut w, url)
+    event(mut w, bxr.abi.EVENT_LOAD, t, kind, id, math.Vec3.ZERO)
+}
+
+/// Copies event text `id` as UTF-8 and returns its full byte length.
+pub fn World.copy_text(w: World, id: u32, mut out: [u8]) -> u32 {
+    let i = id.to_u64()
+    if i >= w.texts.len() { return 0 }
+    let bytes: [u8] = w.texts[i]
+    for k in 0..std.num.min(bytes.len(), out.len()) { out[k] = bytes[k] }
+    bytes.len().to_u32()
+}
+
+// ── Saved values ───────────────────────────────────────────────────────────────────────────────
+
+/// Keeps a value on this device for the next visit.
+pub fn World.save(mut w: World, key: str, value: str) {
+    w.saved.insert(key.clone(), value.clone())
+    let k = text(mut w, key)
+    let v = text(mut w, value)
+    event(mut w, bxr.abi.EVENT_SAVE, k, v, 0, math.Vec3.ZERO)
+}
+
+pub fn World.saved(w: World, key: str) -> Option<str> { w.saved.lookup(key) }
+
+/// The key by which a world and its host speak about saving. Nothing is kept under it.
+const ON_LEAVING: str = "@keep"
+
+/// Says once, in `setup`, that this world saves some time after a change and not at once. Then the host
+/// runs one more frame before the person leaves or saves, in which `must_save` is true.
+pub fn World.saves_late(mut w: World) { w.save(ON_LEAVING, "ask") }
+
+/// Whether everything has to be saved in this frame, because there may be no next one.
+pub fn World.must_save(mut w: World) -> bool {
+    let now = match w.saved.get_view(ON_LEAVING) { .Some(v) => v == "now", .None => false }
+    if now { w.saved.insert(ON_LEAVING.clone(), "") }
+    now
+}
+
+/// The host hands back one pair saved on an earlier visit.
+pub fn World.restore(mut w: World, key: [u8], value: [u8]) {
+    let k = std.text.from_utf8_slice(key) catch { std.Malformed { .. } => return }
+    let v = std.text.from_utf8_slice(value) catch { std.Malformed { .. } => return }
+    w.saved.insert(k, v)
+}

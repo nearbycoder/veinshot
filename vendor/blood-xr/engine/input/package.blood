@@ -1,0 +1,9 @@
+/// Turns the host's frame buffer into typed input: head, hands, pointers and desktop fallback.
+Package {
+    name: "bxr.input"
+    deps: [
+        Dep { name: "math", source: .Blood }
+        Dep { name: "bxr.abi", source: .Path { path: "../abi" } }
+    ]
+    caps: []
+}

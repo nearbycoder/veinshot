@@ -1,0 +1,62 @@
+/// `std.slice.sort_unstable` adds 30 KB to a module, and every experience would carry it.
+namespace bxr
+
+/// Below this many items, moving neighbours beats counting digits.
+const FEW: u64 = 64
+
+/// Sorts smallest first by the bits from `shift` up, and keeps the order of items that agree there.
+/// `spare` is working space: it grows to the length of `xs` once, and its contents don't matter.
+@overflow(wrap)
+fn sort(mut xs: Vec<u64>, mut spare: Vec<u64>, shift: u64) {
+    let n = xs.len()
+    if n <= FEW {
+        for i in 1..n {
+            let x = xs[i]
+            let at = i
+            while at > 0 && xs[at - 1] >> shift > x >> shift {
+                xs[at] = xs[at - 1]
+                at -= 1
+            }
+            xs[at] = x
+        }
+        return
+    }
+    let all: u64 = std.u64.MAX
+    let any: u64 = 0
+    for i in 0..n {
+        all = all & xs[i]
+        any = any | xs[i]
+    }
+    while spare.len() < n { spare.push(0) }
+    let digit = shift
+    let away = false
+    while digit < 64 {
+        // A digit every item shares has nothing to sort.
+        if ((all ^ any) >> digit & 255) != 0 {
+            if away { scatter_digit(spare, mut xs, n, digit) } else { scatter_digit(xs, mut spare, n, digit) }
+            away = !away
+        }
+        digit += 8
+    }
+    if away { for i in 0..n { xs[i] = spare[i] } }
+}
+
+@overflow(wrap)
+priv fn scatter_digit(from: [u64], mut to: [u64], n: u64, digit: u64) {
+    let at: [u32; 256] = [0; 256]
+    for i in 0..n {
+        let d = from[i] >> digit & 255
+        at[d] = at[d] + 1
+    }
+    let sum: u32 = 0
+    for d in 0..256u64 {
+        let count = at[d]
+        at[d] = sum
+        sum += count
+    }
+    for i in 0..n {
+        let d = from[i] >> digit & 255
+        to[at[d].to_u64()] = from[i]
+        at[d] = at[d] + 1
+    }
+}

@@ -1,0 +1,410 @@
+/// Stage machinery and inhabitants. A piece owns a hierarchy of local shapes.
+/// Animated parts are handles into it, never new meshes allocated each frame.
+namespace veinshot
+
+struct Puppet {
+    root: bxr.Entity
+    core: bxr.Entity = ROOT
+    shine: bxr.Entity = ROOT
+    shield: bxr.Entity = ROOT
+    dial: bxr.Entity = ROOT
+    wings: [bxr.Entity; 2] = [ROOT; 2]
+    lights: Vec<bxr.Entity> = []
+    numbers: Vec<bxr.ui.Text> = []
+}
+
+fn pose(pos: math.Vec3,rot: math.Quat = STILL) -> bxr.input.Pose { bxr.input.Pose { pos,rot } }
+
+fn Puppet.new(mut w: bxr.World, a: Art, p: Piece, room: u64, contrast: bool) -> Puppet {
+    let e = a.node(mut w,ROOT,p.pos)
+    let m = Puppet { root: e }
+    let k = p.kind
+    let color = if contrast { 0xff6e0du32 } else { RED }
+    if p.flat() {
+        m.panel(mut w,a,p)
+        return m
+    }
+    w.set_scale(e,size(p.radius*2.0))
+    if p.goal() {
+        if k == HEART || k == BANK || k == WARD {
+            m.eye(mut w,a,color,k == WARD)
+        } else if k == BOSS {
+            m.keeper(mut w,a,room/6,color)
+        } else { m.enemy(mut w,a,k,color) }
+        if k == BANK || k == WARD || p.enemy() {
+            let guard = a.node(mut w,e)
+            m.shield = guard
+            a.part(mut w,guard,ORB,PANE,BLUE,ORIGIN,size(1.27))
+            a.part(mut w,guard,HALO,LIGHT,BLUE,v(0.0,0.0,0.33),size(1.16),face())
+            for i in 0..3u64 {
+                let rot = rz(i.to_f32()*2.0944)
+                a.part(mut w,guard,BLADE,BRIGHT,BLUE,rot.mul_vec3(v(0.0,0.55,0.38)),v(0.18,0.14,0.031),rot.mul(rz(3.14159)))
+            }
+        }
+        if p.rate != 0.0 && !p.enemy() {
+            let base = v(0.0,-0.68,0.0)
+            a.part(mut w,e,BEVEL,METAL,IRON,base,v(1.54,0.22,0.88))
+            a.part(mut w,e,BOX,METAL,BRASS,base.add(v(0.0,0.08,0.0)),v(1.57,0.042,0.93))
+            a.part(mut w,e,BOX,LIGHT,AMBER,base.add(v(0.0,-0.036,0.45)),v(0.56,0.032,0.03))
+            for x in [-0.54f32,0.54] {
+                a.part(mut w,e,GEAR,METAL,STEEL,base.add(v(x,-0.096,0.43)),v(0.24,0.24,0.08))
+            }
+        }
+    } else if k == RELIC {
+        a.part(mut w,e,ROD,METAL,GOLD,v(0.0,-0.23,0.0),v(0.16,0.58,0.16))
+        a.part(mut w,e,HEX,METAL,GOLD,v(0.0,-0.5,0.0),v(0.73,0.12,0.73))
+        a.part(mut w,e,SPIKE,CRYSTAL,GOLD,v(0.0,0.08,0.0),v(0.96,0.79,0.96),rx(3.14159))
+        a.part(mut w,e,RIM,LIGHT,AMBER,v(0.0,0.46,0.0),size(1.01))
+        a.part(mut w,e,DISK,BRIGHT,RED,v(0.0,0.45,0.0),size(0.94))
+        for s in [-1.0f32,1.0] {
+            a.part(mut w,e,RIM,METAL,GOLD,v(s*0.4,0.16,0.0),v(0.62,0.96,0.53),face())
+        }
+        m.shine = a.put(mut w,e,ORB,MIST,AMBER,ORIGIN,size(2.17))
+        a.part(mut w,e,HALO,BRIGHT,AMBER,ORIGIN,size(1.75),face())
+    } else if k == KEG {
+        a.part(mut w,e,HEX,METAL,WINE,ORIGIN,v(0.86,1.1,0.86))
+        a.part(mut w,e,HEX,CRYSTAL,RED,ORIGIN,v(0.88,0.62,0.88))
+        for y in [-0.49f32,-0.34,0.34,0.49] {
+            a.part(mut w,e,HEX,METAL,IRON,v(0.0,y,0.0),v(0.96,0.11,0.96))
+        }
+        a.part(mut w,e,BOX,VOID,BLACK,v(0.0,0.0,0.461),v(0.39,0.39,0.025),rz(0.785))
+        a.part(mut w,e,DROP,LIGHT,AMBER,v(0.0,0.0,0.49),v(0.24,0.28,0.03))
+        a.part(mut w,e,ROD,METAL,BRASS,v(0.0,0.61,0.0),v(0.33,0.16,0.33))
+    } else if k == MINE {
+        a.part(mut w,e,SHARD,METAL,BLACK,ORIGIN,size(1.08))
+        for i in 0..8u64 {
+            let rot = rz(0.785398*i.to_f32())
+            a.part(mut w,e,SPIKE,METAL,NICKEL,rot.mul_vec3(v(0.0,0.53,0.0)),v(0.22,0.63,0.22),rot)
+        }
+        for s in [-1.0f32,1.0] {
+            a.part(mut w,e,BOX,LIGHT,0xff1656,v(0.0,0.0,0.48),v(0.15,0.68,0.1),rz(0.785398*s))
+        }
+    } else if k == ANVIL {
+        a.part(mut w,e,BEVEL,METAL,IRON,ORIGIN,v(1.41,0.74,0.76))
+        for side in [-0.53f32,0.53] {
+            a.part(mut w,e,BOX,GILT,BRASS,v(side,0.0,0.0),v(0.18,0.82,0.8))
+        }
+        a.part(mut w,e,BLADE,LIGHT,AMBER,v(0.0,0.0,0.405),v(0.42,0.53,0.06),rz(3.14159))
+        a.part(mut w,e,RIM,METAL,GOLD,v(0.0,0.46,0.0),size(0.33),face())
+        m.dial = a.put(mut w,e,BEAM,METAL,STEEL,v(0.0,3.07,0.0),v(0.072,5.0,0.072))
+    } else {
+        m.mechanism(mut w,a,p)
+    }
+    m
+}
+
+fn Puppet.dispose(move m: Puppet, mut w: bxr.World) {
+    w.despawn(m.root)
+    for t in move m.numbers { t.despawn(mut w) }
+}
+
+fn Puppet.eye(mut m: Puppet, mut w: bxr.World, a: Art, color: u32, ward: bool) {
+    let e = m.root
+    a.part(mut w,e,HEX,METAL,BLACK,ORIGIN,v(1.06,0.26,1.06),face())
+    a.part(mut w,e,RIM,GILT,GOLD,v(0.0,0.0,0.088),size(1.0),face())
+    a.part(mut w,e,ROD,GILT,GOLD,v(0.0,0.0,0.131),v(0.945,0.039,0.945),face())
+    a.part(mut w,e,ROD,METAL,BLACK,v(0.0,0.0,0.153),v(0.871,0.023,0.871),face())
+    a.part(mut w,e,BAND,LIGHT,color,v(0.0,0.0,0.17),size(0.822),face())
+    a.part(mut w,e,HALO,METAL,NICKEL,v(0.0,0.0,0.166),size(0.713),face())
+    let dial = a.node(mut w,e)
+    m.dial = dial
+    let n = if ward { 3u64 } else { 4u64 }
+    for i in 0..n {
+        let turn = rz(i.to_f32()*6.283185/n.to_f32())
+        a.part(mut w,dial,BLADE,METAL,NICKEL,turn.mul_vec3(v(0.0,0.498,0.105)),v(0.174,0.297,0.09),turn)
+        a.part(mut w,dial,BOX,LIGHT,color,turn.mul_vec3(v(0.0,0.429,0.18)),v(0.054,0.136,0.048),turn)
+    }
+    m.core = a.put(mut w,e,LENS,CRYSTAL,color,v(0.0,0.0,0.14),v(0.649,0.649,0.428))
+    a.part(mut w,e,DROP,VOID,BLACK,v(0.0,0.0,0.345),v(0.293,0.446,0.042))
+    a.part(mut w,e,DROP,LIGHT,if ward { AMBER } else { BONE },v(0.0,-0.01,0.37),v(0.17,0.29,0.021))
+    m.shine = a.put(mut w,e,ORB,MIST,color,v(0.0,0.0,0.229),size(1.42))
+}
+
+fn Puppet.panel(mut m: Puppet, mut w: bxr.World, a: Art, p: Piece) {
+    let e = m.root
+    let k = p.kind
+    let mirror = k == MIRROR
+    let glass = k == GLASS
+    let locked = k == DOOR
+    let border: u32 = if mirror { BLUE } else if glass { 0x3f888b } else if locked { AMBER } else { 0xff3011 }
+    let width = 2.0*p.width
+    let height = 2.0*p.height
+    if mirror || glass {
+        a.part(mut w,e,BOX,PANE,if mirror { 0x1186ef } else { 0x59d8ff },ORIGIN,v(width,height,0.045))
+        if mirror {
+            a.part(mut w,e,BOX,MERCURY,0x419cec,v(0.0,0.0,-0.08),v(width,height,0.065))
+            m.dial = a.put(mut w,e,HALO,BRIGHT,BLUE,v(0.0,0.0,0.076),size(0.93),face())
+            a.bar(mut w,e,v(-0.32,0.22,0.097),v(0.0,-0.12,0.097),0.068,WHITE,BRIGHT)
+            a.bar(mut w,e,v(0.0,-0.12,0.097),v(0.29,0.22,0.097),0.068,WHITE,BRIGHT)
+            a.part(mut w,e,BLADE,LIGHT,WHITE,v(0.27,0.2,0.097),v(0.19,0.24,0.059),rz(-0.72))
+        } else {
+            for j in 0..3u64 {
+                let x = p.width * (0.1+0.18*j.to_f32())
+                a.bar(mut w,e,v(x-p.width*0.65,-p.height*0.6,0.04),v(x+p.width*0.32,p.height*0.74,0.04),0.019,0x88eaff,VAPOR)
+            }
+        }
+    } else {
+        let count = (width*2.63).to_u64()+1
+        a.part(mut w,e,BOX,METAL,BLACK,ORIGIN,v(width,height,0.21))
+        for i in 0..count {
+            let x = ((i.to_f32()+0.5)/count.to_f32()-0.5)*width
+            a.part(mut w,e,BEVEL,METAL,IRON,v(x,0.0,0.113),v(width/count.to_f32()*0.86,height,0.15))
+        }
+        if locked {
+            a.part(mut w,e,RIM,METAL,BRASS,v(0.0,0.26,0.175),size(0.55),face())
+            a.part(mut w,e,BEVEL,METAL,BRASS,v(0.0,-0.051,0.21),v(0.69,0.53,0.119))
+            a.part(mut w,e,DROP,VOID,BLACK,v(0.0,0.0,0.29),v(0.23,0.31,0.041),rz(3.14159))
+        } else {
+            for i in 0..4u64 {
+                a.part(mut w,e,BOX,METAL,BRASS,v(0.0,(i.to_f32()-1.5)*0.45,0.211),v(width*0.76,0.159,0.09),rz(-0.36))
+            }
+        }
+    }
+    for s in [-1.0f32,1.0] {
+        let z = if glass { 0.02f32 } else { 0.117f32 }
+        let thickness = if glass { 0.023f32 } else { 0.078f32 }
+        a.part(mut w,e,BOX,BRIGHT,border,v(p.width*s,0.0,z),v(thickness,height,thickness))
+        a.part(mut w,e,BOX,BRIGHT,border,v(0.0,p.height*s,z),v(width,thickness,thickness))
+        if !glass {
+            a.part(mut w,e,BOX,GILT,BRASS,v(p.width*s,0.0,0.0),v(0.165,height,0.116))
+            for edge in [-1.0f32,1.0] {
+                a.part(mut w,e,BEVEL,METAL,NICKEL,v(p.width*s,p.height*edge,0.11),size(0.191),rz(0.785))
+            }
+        }
+    }
+}
+
+fn Puppet.mechanism(mut m: Puppet, mut w: bxr.World, a: Art, p: Piece) {
+    let e = m.root
+    let k = p.kind
+    let thickness: f32 = if k == WEIGHT { 0.52 } else { 0.19 }
+    if k == SOCKET {
+        m.core = a.put(mut w,e,HALO,LIGHT,AMBER,ORIGIN,size(1.0),face())
+        a.part(mut w,e,HEX,VOID,BLACK,v(0.0,0.0,-0.14),v(0.83,0.15,0.83),face())
+        for s in [-1.0f32,1.0] {
+            a.part(mut w,e,BLADE,METAL,GOLD,v(s*0.54,0.0,0.0),v(0.25,0.22,0.06),rz(s*1.57))
+        }
+    } else if k == WEIGHT {
+        a.part(mut w,e,BEVEL,GILT,GOLD,ORIGIN,v(0.95,0.95,0.71))
+        a.part(mut w,e,BEVEL,METAL,IRON,v(0.0,0.0,0.345),v(0.72,0.72,0.116))
+        m.core = a.put(mut w,e,RIM,BRIGHT,AMBER,v(0.0,0.0,0.43),size(0.702),face())
+        a.part(mut w,e,RIM,METAL,BRASS,v(0.0,0.51,0.0),size(0.42),face())
+    } else if k == CRANK {
+        m.dial = a.put(mut w,e,GEAR,METAL,GOLD,ORIGIN,v(1.28,1.28,0.22))
+        a.part(mut w,e,ROD,METAL,BLACK,ORIGIN,v(0.82,0.28,0.82),face())
+        m.core = a.put(mut w,e,RIM,LIGHT,AMBER,v(0.0,0.0,0.16),size(0.78),face())
+        a.part(mut w,e,BLADE,LIGHT,AMBER,v(0.31,0.17,0.18),v(0.25,0.31,0.06),rz(-2.56))
+        a.part(mut w,e,HEX,METAL,BRASS,v(0.0,0.0,0.16),v(0.36,0.14,0.36),face())
+    } else {
+        let r = if k == KEY { 0.7854f32 } else { 0.0f32 }
+        let shape = if k == KEY { BEVEL } else { HEX }
+        let rot = if k == KEY { rz(r) } else { face() }
+        a.part(mut w,e,shape,METAL,BRASS,ORIGIN,if k == KEY { v(0.93,0.93,0.22) } else { v(1.13,0.19,1.13) },rot)
+        m.core = a.put(mut w,e,shape,BRIGHT,AMBER,v(0.0,0.0,0.121),if k == KEY { v(0.79,0.79,0.09) } else { v(0.99,0.084,0.99) },rot)
+        a.part(mut w,e,HEX,VOID,BLACK,v(0.0,0.0,0.15),v(0.79,0.061,0.79),face())
+        if k == KEY {
+            a.part(mut w,e,BOX,LIGHT,GOLD,v(0.0,0.0,0.21),v(0.354,0.354,0.058),rot)
+        } else {
+            a.part(mut w,e,ROD,METAL,BRASS,v(0.0,0.69,0.0),v(0.12,0.41,0.12))
+            a.part(mut w,e,RIM,METAL,BRASS,v(0.0,0.93,0.0),size(0.36),face())
+        }
+        m.shine = a.put(mut w,e,ORB,MIST,AMBER,ORIGIN,size(1.62))
+    }
+    if k == BELL || k == WEIGHT || k == SOCKET {
+        m.numbers.push(bxr.ui.Text.new(mut w,a.ui,"${p.link}",pose(p.pos.add(v(0.0,0.0,thickness))),bxr.ui.TextStyle {
+            size: 0.31, align: .Center, anchor: .Middle, color: 0xffebbb
+        }))
+    }
+}
+
+fn Art.skull(a: Art, mut w: bxr.World, at: bxr.Entity, bone: u32, eyes: u32) {
+    a.part(mut w,at,MASK,METAL,bone,ORIGIN,v(0.96,0.9,0.39))
+    for side in [-1.0f32,1.0] {
+        a.part(mut w,at,BEVEL,VOID,BLACK,v(0.214*side,0.056,0.207),v(0.369,0.215,0.092),rz(side*0.26))
+        a.part(mut w,at,BEVEL,LIGHT,eyes,v(0.212*side,0.05,0.262),v(0.243,0.072,0.075),rz(side*0.26))
+        a.part(mut w,at,BLADE,METAL,IRON,v(0.31*side,-0.19,0.176),v(0.19,0.41,0.13),rz(3.14159-side*0.39))
+    }
+    for j in 0..5u64 {
+        let x = (j.to_f32()-2.0)*0.073
+        a.part(mut w,at,BOX,VOID,BLACK,v(x,-0.284,0.21),v(0.033,0.317-x.abs()*0.78,0.039))
+    }
+    a.part(mut w,at,DROP,BRIGHT,WINE,v(0.0,0.321,0.218),v(0.14,0.253,0.06))
+}
+
+fn Puppet.plumes(mut m: Puppet, mut w: bxr.World, a: Art, s: f32, bat: bool) {
+    for j in 0..2u64 {
+        let side: f32 = if j == 0 { -1.0 } else { 1.0 }
+        let joint = a.node(mut w,m.root,v(0.36*side,0.07,-0.11))
+        m.wings[j] = joint
+        let mirror = if j == 0 { ry(3.14159) } else { STILL }
+        let hand = a.node(mut w,joint)
+        w.set_rot(hand,mirror)
+        w.set_scale(hand,size(s))
+        if bat {
+            a.part(mut w,hand,WING,CLOTH,0x440617,ORIGIN,v(1.0,1.0,0.058))
+            a.bar(mut w,hand,ORIGIN,v(0.21,0.38,0.0),0.074,STEEL)
+            a.bar(mut w,hand,v(0.21,0.38,0.0),v(1.03,0.678,0.0),0.058,STEEL)
+            a.bar(mut w,hand,v(0.21,0.38,0.0),v(0.135,-0.42,0.0),0.057,BRASS)
+            a.bar(mut w,hand,v(0.41,0.43,0.0),v(0.39,-0.22,0.0),0.048,BRASS)
+        } else {
+            for i in 0..5u64 {
+                let f = i.to_f32()
+                a.part(mut w,hand,BLADE,METAL,if i%2 == 0 { BRASS } else { NICKEL },
+                    v(0.42-f*0.046,0.58-0.19*f,-0.02*f),v(0.24,1.51-f*0.145,0.091),rz(-0.91-f*0.34))
+            }
+        }
+    }
+}
+
+fn Puppet.enemy(mut m: Puppet, mut w: bxr.World, a: Art, k: u64, color: u32) {
+    let e = m.root
+    let at = a.node(mut w,e,v(0.0,0.0,0.037))
+    if k == BAT {
+        m.plumes(mut w,a,0.81,true)
+        a.skull(mut w,at,NICKEL,color)
+        for side in [-1.0f32,1.0] {
+            a.part(mut w,at,HORN,METAL,IRON,v(side*0.3,0.436,-0.067),v(0.35,0.61,0.16),ry(if side < 0.0 { 3.14159 } else { 0.0 }))
+        }
+    } else if k == TURRET {
+        m.dial = a.put(mut w,e,GEAR,METAL,BRASS,ORIGIN,v(1.4,1.4,0.19))
+        a.part(mut w,e,HEX,METAL,IRON,ORIGIN,v(0.94,0.41,0.94),face())
+        a.part(mut w,e,RIM,BRIGHT,color,v(0.0,0.0,0.216),size(0.86),face())
+        for s in [-1.0f32,1.0] {
+            a.part(mut w,e,BEVEL,METAL,BLACK,v(s*0.36,-0.61,-0.051),v(0.21,0.81,0.46),rz(0.41*s))
+        }
+    } else if k == GUARD {
+        a.skull(mut w,at,BONE,color)
+        a.part(mut w,e,HEX,METAL,IRON,ORIGIN,v(1.09,0.34,1.09),face())
+        a.part(mut w,e,HALO,METAL,GOLD,ORIGIN,size(1.19),face())
+        for y in [-1.0f32,1.0] {
+            a.part(mut w,e,BEVEL,GILT,BRASS,v(0.0,0.46*y,0.0),v(0.85,0.26,0.51))
+            a.part(mut w,e,BLADE,METAL,NICKEL,v(y*0.56,0.0,0.0),v(0.38,0.85,0.34))
+        }
+    } else {
+        a.part(mut w,e,MASK,CLOTH,0x240721,ORIGIN,v(1.29,1.28,0.59))
+        a.skull(mut w,at,STEEL,color)
+        w.set_pos(at,v(0.0,0.0,0.206))
+        for j in 0..5u64 {
+            let dx = j.to_f32()-2.0
+            a.part(mut w,e,BLADE,CLOTH,0x3d0f45,v(dx*0.17,-0.55+dx.abs()*0.12,0.0),v(0.405,0.97,0.11),rz(3.14159+dx*0.19))
+        }
+        m.dial = a.put(mut w,e,HALO,BRIGHT,0xb117ff,ORIGIN,size(1.45),face())
+    }
+    m.core = a.put(mut w,e,ORB,CRYSTAL,color,v(0.0,if k == TURRET { 0.0 } else { -0.29 },0.29),
+        if k == TURRET { size(0.57) } else { size(0.212) })
+    m.shine = a.put(mut w,e,ORB,MIST,color,v(0.0,0.0,0.32),size(1.36))
+    for i in 0..3u64 {
+        m.lights.push(a.put(mut w,e,BOX,LIGHT,color,v((i.to_f32()-1.0)*0.18,0.78,0.08),v(0.132,0.052,0.051)))
+    }
+}
+
+fn Puppet.keeper(mut m: Puppet, mut w: bxr.World, a: Art, d: u64, color: u32) {
+    let e = m.root
+    let coats = [0x4d0209u32,0x3c2d1b,0x10223c,0x33183e,0x442a11,0x40020c]
+    let trims = [0xd89d4au32,0xb76124,0x427eb2,0xc69aff,0xffbe48,0xe4cd92]
+    let trim = trims[d]
+    let skull = a.node(mut w,e,v(0.0,0.968,0.01))
+    a.part(mut w,skull,VISOR+d,PORCELAIN,WHITE,ORIGIN,size(if d == 1 { 1.36 } else { 1.24 }))
+    a.part(mut w,skull,MASK,METAL,IRON,v(0.0,0.05,-0.112),v(0.86,1.08,0.281))
+    a.part(mut w,e,MASK,CLOTH,coats[d],v(0.0,0.88,-0.323),v(1.22,1.4,0.42))
+    a.part(mut w,e,FLAG,CLOTH,coats[d],v(0.0,-0.15,-0.34),v(1.45,2.81,0.56))
+    if d == 1 || d == 4 {
+        m.dial = a.put(mut w,e,GEAR,METAL,trim,v(0.0,0.73,-0.69),v(2.24,2.24,0.23))
+        a.part(mut w,e,HALO,LIGHT,AMBER,v(0.0,0.71,-0.49),size(1.63),face())
+    } else {
+        m.dial = a.put(mut w,e,HALO,BRIGHT,trim,v(0.0,0.94,-0.34),size(1.67),face())
+        a.part(mut w,e,HALO,METAL,trim,v(0.0,0.94,-0.29),size(1.83),face())
+    }
+    if d == 2 || d == 5 { m.plumes(mut w,a,1.88,false) }
+    if d == 3 { m.plumes(mut w,a,1.53,true) }
+    for s in [-1.0f32,1.0] {
+        a.part(mut w,e,BEVEL,GILT,trim,v(0.71*s,0.23,-0.21),v(0.64,0.52,0.72),rz(-0.36*s))
+        a.part(mut w,e,MASK,METAL,IRON,v(0.79*s,-0.32,-0.17),v(0.46,0.95,0.52),rz(0.22*s))
+        for j in 0..3u64 {
+            let y = j.to_f32()*0.22
+            a.part(mut w,e,BLADE,METAL,trim,v(0.59*s,-0.26-y,0.096),v(0.28,0.64,0.13),rz(s*2.56))
+        }
+        if d == 0 || d == 1 || d == 5 {
+            a.part(mut w,e,HORN,GILT,trim,v(0.42*s,1.24,-0.06),v(0.46,0.87,0.21),ry(if s < 0.0 { 3.14159 } else { 0.0 }))
+        }
+        if d == 3 || d == 4 {
+            for j in 0..3u64 {
+                let y = j.to_f32()*0.48
+                let to = v((1.76-y*0.22)*s,1.21-y*1.37,-0.59)
+                a.bar(mut w,e,v(s*0.5,0.24,-0.28),to,0.099,trim)
+                a.part(mut w,e,SPIKE,METAL,NICKEL,to,v(0.135,1.19,0.13),rz(0.53*s))
+            }
+        }
+    }
+    for j in 0..(3u64+d) {
+        let x = j.to_f32()/(2.0+d.to_f32())-0.5
+        a.part(mut w,e,BLADE,METAL,trim,v(x,1.47-x.abs()*0.38,-0.131),v(0.22,0.63,0.065),rz(-x*1.09))
+    }
+    a.part(mut w,e,ROD,METAL,BLACK,ORIGIN,v(1.11,0.41,1.11),face())
+    a.part(mut w,e,RIM,METAL,trim,v(0.0,0.0,0.19),size(1.05),face())
+    m.core = a.put(mut w,e,LENS,CRYSTAL,color,v(0.0,0.0,0.156),v(0.87,0.87,0.61))
+    a.part(mut w,e,DROP,LIGHT,WHITE,v(0.0,0.0,0.47),v(0.38,0.54,0.071))
+    m.shine = a.put(mut w,e,ORB,MIST,color,v(0.0,0.0,0.46),size(2.59))
+}
+
+fn Puppet.step(mut m: Puppet, mut w: bxr.World, p: Piece, r: Run, time: f32, contrast: bool, still: bool) {
+    let k = p.kind
+    let e = m.root
+    w.set_shown(e,p.active)
+    if !p.active {
+        if m.numbers.len() != 0 { m.numbers[0].show(mut w,false) }
+        return
+    }
+    w.set_pos(e,p.pos)
+    if k == MIRROR {
+        let n = p.plane()
+        let yaw = std.f32.atan2(n.x,n.z)
+        let pitch = -std.f32.asin(clamp(n.y,-1.0,1.0))
+        w.set_rot(e,ry(yaw).mul(rx(pitch)))
+        w.set_color(m.dial,ink(if p.phase > 0.0 { AMBER } else { AQUA }))
+    }
+    if k == ANVIL { w.set_shown(m.dial,!p.lit) }
+    if k == RELIC && !still { w.set_rot(e,ry(0.67*(time*1.78).sin())) }
+    if m.numbers.len() != 0 {
+        let offset: f32 = if k == WEIGHT { 0.43 } else if k == SOCKET { 0.051 } else { 0.24 }
+        m.numbers[0].show(mut w,!p.lit)
+        m.numbers[0].place(mut w,pose(p.pos.add(v(0.0,0.0,offset))))
+    }
+    let shielded = r.protected(p) || (k == BOSS && r.arena.wards() != 0)
+    if m.shield.gen != 0 {
+        w.set_shown(m.shield,shielded)
+        if !still { w.set_rot(m.shield,rz(time*0.49)) }
+    }
+    if m.core.gen > 0 {
+        let on = p.lit || r.arena.grabbed != NONE && p.kind == WEIGHT && p.pos == r.arena.pieces[r.arena.grabbed].pos
+        let tint = if p.goal() {
+            if shielded { BLUE } else if contrast { 0xff6e0d } else { RED }
+        } else if on { AQUA } else { AMBER }
+        w.set_color(m.core,ink(if p.flash > 0.0 { WHITE } else { tint }))
+        if m.shine.gen != 0 {
+            w.set_color(m.shine,ink(if p.enemy() && p.delay < 0.64 { AMBER } else { tint }))
+            w.set_param(m.shine,if p.enemy() && p.delay < 0.64 { 2.0 } else if still { 0.0 } else { (time*4.1).sin()*0.41 })
+        }
+    }
+    if k == CRANK {
+        w.set_rot(m.dial,rz(p.flash*4.0))
+        w.set_color(m.dial,ink(if p.lit { AQUA } else { AMBER }))
+    }
+    if k == HEART || k == BANK || k == WARD {
+        if !still { w.set_rot(m.dial,rz(time*0.51)) }
+    }
+    if p.enemy() {
+        if !still {
+            if k == TURRET || (k == BOSS && (r.room == 11 || r.room == 29)) {
+                w.set_rot(m.dial,rz(time*0.74))
+            }
+            if m.wings[0].gen > 0 {
+                let beat = (time*(if k == BAT { 13.0f32 } else { 2.1f32 })+p.phase).sin()
+                let angle = beat * if k == BAT { 0.52f32 } else { 0.13f32 }
+                w.set_rot(m.wings[0],rz(-angle))
+                w.set_rot(m.wings[1],rz(angle))
+            }
+        }
+        for j in 0..m.lights.len() { w.set_shown(m.lights[j],j < p.hp.to_u64()) }
+    }
+}

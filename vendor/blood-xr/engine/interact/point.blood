@@ -1,0 +1,172 @@
+/// Pointing at things from a distance: a ray from each hand against registered targets.
+///
+/// Every enter is followed by exactly one leave, and every press by exactly one release, whatever
+/// happens in between: the hand is lost, the target is removed, or the ray slides off it.
+namespace bxr.interact
+
+/// Something a ray can hit. `id` is yours; it is what the results name.
+@derive(Copy)
+pub struct PointTarget {
+    pub id: u32
+    pub shape: Shape
+    pub at: bxr.input.Pose
+    pub scale: math.Vec3 = math.Vec3.ONE
+}
+
+/// One hand's pointing this frame.
+@derive(Copy)
+pub struct Pointing {
+    /// The target under the ray, or the one being dragged.
+    pub over: Option<u32> = .None
+    pub entered: Option<u32> = .None
+    pub left: Option<u32> = .None
+    pub pressed: Option<u32> = .None
+    /// Held since a press. The target keeps the ray until it is released.
+    pub dragging: Option<u32> = .None
+    pub released: Option<u32> = .None
+    /// Released while still on the target it pressed.
+    pub clicked: Option<u32> = .None
+    /// Where the ray lands. During a drag it follows the surface's plane, past the edges too.
+    pub point: math.Vec3 = math.Vec3.ZERO
+    pub normal: math.Vec3 = math.Vec3.Y
+    /// `point` in the target's own space, unscaled: for a rectangle, metres from its centre.
+    pub local: math.Vec3 = math.Vec3.ZERO
+    pub distance: f32 = 0.0
+}
+
+pub struct Pointer {
+    pub far: f32 = 12.0
+    /// A muted hand points at nothing. Mute a hand that is holding something.
+    pub mute: [bool; 2] = [false; 2]
+    pub cues: Cues = Cues {}
+    pub look: Look
+    /// Hides the rays without turning pointing off.
+    pub visible: bool = true
+    priv targets: Vec<PointTarget> = []
+    priv now: [Pointing; 2] = [Pointing {}; 2]
+    /// While dragging: the plane the point slides on, in the target's own space.
+    priv plane_at: [math.Vec3; 2] = [math.Vec3.ZERO; 2]
+    priv plane_normal: [math.Vec3; 2] = [math.Vec3.Z; 2]
+    priv beams: Vec<Beam> = []
+}
+
+pub fn Pointer.new(mut w: bxr.World, look: Look) -> Pointer {
+    let beams: Vec<Beam> = []
+    beams.push(Beam.new(mut w, look))
+    beams.push(Beam.new(mut w, look))
+    Pointer { look, beams }
+}
+
+/// Adds a target, or replaces the one with the same id.
+pub fn Pointer.set(mut p: Pointer, t: PointTarget) {
+    if p.find(t.id) is .Some(i) { p.targets[i] = t } else { p.targets.push(t) }
+}
+
+/// Moves a target. Unknown ids are ignored.
+pub fn Pointer.place(mut p: Pointer, id: u32, at: bxr.input.Pose) {
+    if p.find(id) is .Some(i) { p.targets[i].at = at }
+}
+
+pub fn Pointer.remove(mut p: Pointer, id: u32) {
+    if p.find(id) is .Some(i) {
+        let last = p.targets.len() - 1
+        p.targets[i] = p.targets[last]
+        p.targets.truncate(last)
+    }
+}
+
+/// The last result for a hand.
+pub fn Pointer.hand(p: Pointer, hand: u32) -> Pointing { p.now[hand.to_u64()] }
+
+/// True while the hand is on a target. Mute the same hand's `Grabber` with it.
+pub fn Pointer.busy(p: Pointer, hand: u32) -> bool { !(p.now[hand.to_u64()].over is .None) }
+
+priv fn Pointer.find(p: Pointer, id: u32) -> Option<u64> {
+    for i in 0..p.targets.len() {
+        if p.targets[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// Casts both rays. Call once per frame, with `eye` at the player's head.
+pub fn Pointer.update(mut p: Pointer, mut w: bxr.World, actors: [Actor; 2], eye: math.Vec3) -> [Pointing; 2] {
+    for h in 0..2u64 {
+        let a = actors[h]
+        p.now[h] = p.step(h, a)
+        let r = p.now[h]
+        if h == 1 && r.distance > 0.0 { w.point_at(r.distance) }
+        if r.pressed is .Some(_) { p.cues.play(mut w, .Press, a.hand, r.point) }
+        else if r.entered is .Some(_) { p.cues.play(mut w, .Hover, a.hand, r.point) }
+        if r.clicked is .Some(_) { p.cues.play(mut w, .Lift, a.hand, r.point) }
+        if p.visible && !(r.over is .None) {
+            let start = a.aim.pos.add(a.aim.forward().scale(std.f32.min(0.04, r.distance * 0.5)))
+            let held = !(r.dragging is .None)
+            p.beams[h].show(mut w, eye, start, r.point, r.normal, if held { p.look.active } else { p.look.idle }, held)
+        } else {
+            p.beams[h].hide(mut w)
+        }
+    }
+    p.now
+}
+
+priv fn Pointer.step(mut p: Pointer, h: u64, a: Actor) -> Pointing {
+    let was = p.now[h]
+    let dir = a.aim.forward()
+    let live = a.active && !p.mute[h]
+    if was.dragging is .Some(id) {
+        // The pressed target keeps the ray, so a slider can be dragged past its end.
+        if p.find(id) is .Some(i) && live {
+            let t = p.targets[i]
+            let r = p.slide(h, t, a.aim.pos, dir, was)
+            r.over = .Some(id)
+            if a.select.held { r.dragging = .Some(id); return r }
+            r.released = .Some(id)
+            if t.shape.raycast(t.at, t.scale, a.aim.pos, dir) is .Some(_) { r.clicked = .Some(id) }
+            return r
+        }
+        return Pointing { released: .Some(id), left: .Some(id), point: was.point, normal: was.normal }
+    }
+    let r = Pointing {}
+    let best = p.far
+    let hit: Option<u64> = .None
+    if live {
+        for i in 0..p.targets.len() {
+            let t = p.targets[i]
+            let d = t.shape.raycast(t.at, t.scale, a.aim.pos, dir) ?? std.f32.INFINITY
+            if d < best { best = d; hit = .Some(i) }
+        }
+    }
+    if hit is .Some(i) {
+        let t = p.targets[i]
+        r.over = .Some(t.id)
+        r.point = a.aim.pos.add(dir.scale(best))
+        r.normal = t.shape.normal(t.at, t.scale, r.point)
+        r.local = to_local(t.at, r.point)
+        r.distance = best
+        if a.select.down {
+            r.pressed = .Some(t.id)
+            r.dragging = .Some(t.id)
+            p.plane_at[h] = r.local
+            // A flat face slides along itself; a round one slides across the view.
+            let n = if t.shape is .Sphere { .. } { dir.neg() } else { r.normal }
+            p.plane_normal[h] = t.at.rot.conjugate().mul_vec3(n)
+        }
+    }
+    if r.over != was.over { r.entered = r.over; r.left = was.over }
+    r
+}
+
+/// Where the ray meets the dragged target's plane. A ray that has turned away from the plane
+/// leaves the point where it was.
+priv fn Pointer.slide(p: Pointer, h: u64, t: PointTarget, from: math.Vec3, dir: math.Vec3, was: Pointing) -> Pointing {
+    let at = t.at.point(p.plane_at[h])
+    let n = t.at.rot.mul_vec3(p.plane_normal[h])
+    let down = dir.dot(n)
+    let local = was.local
+    if down < -0.02 {
+        let d = at.sub(from).dot(n) / down
+        if d > 0.0 && d <= p.far * 2.0 { local = to_local(t.at, from.add(dir.scale(d))) }
+    }
+    let point = t.at.point(local)
+    Pointing { point, local, normal: n, distance: point.distance(from) }
+}

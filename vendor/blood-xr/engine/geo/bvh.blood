@@ -1,0 +1,320 @@
+/// Rays against meshes, for pointing at things and standing on them.
+namespace bxr.geo
+
+/// Where a ray met a mesh.
+@derive(Copy, Eq)
+pub struct Hit {
+    /// Distance along the ray, in lengths of its direction.
+    pub t: f32,
+    /// The triangle's number in the mesh the tree was built from.
+    pub triangle: u32,
+    /// The triangle's own unit normal, facing out of the mesh even if the ray came from inside.
+    pub normal: math.Vec3,
+    /// The texture coordinate at the hit.
+    pub uv: math.Vec2,
+}
+
+/// A box in the tree, in 32 bytes. A leaf holds `count` triangles from `first`. Otherwise its two
+/// children are the boxes at `first` and `first + 1`.
+@derive(Copy)
+priv struct Node {
+    min: math.Vec3,
+    first: u32,
+    max: math.Vec3,
+    count: u32,
+}
+
+/// A tree of boxes over a mesh's triangles. It keeps its own copy of what it needs, about 100 bytes a
+/// triangle, so the mesh can move on. Rays are in the mesh's own space.
+pub struct Bvh {
+    priv nodes: Vec<Node>,
+    /// Corners of each triangle, nine numbers each, in leaf order.
+    priv corners: Vec<f32>,
+    /// Texture coordinates of each triangle, six numbers each, in leaf order.
+    priv uvs: Vec<f32>,
+    /// Leaf order to mesh order.
+    priv order: Vec<u32>,
+}
+
+const LEAF: u64 = 4
+/// Also the length of the arrays in `split`, which have to be literals.
+const BINS: u64 = 12
+/// Below this depth, splits halve the count, so a ray never has more than 64 boxes waiting.
+const BALANCE_AT: u64 = 28
+
+/// How far a triangle reaches past its own edges, as a fraction of its size.
+const RIM: f64 = 0.000000001
+
+/// Builds the tree by the surface area heuristic. Do it while loading: it allocates.
+pub fn Bvh.build(mesh: Mesh) -> Bvh {
+    let count = mesh.triangle_count()
+    let boxes: Vec<math.Aabb> = Vec.with_capacity(count)
+    let order: Vec<u32> = Vec.with_capacity(count)
+    for t in 0..count {
+        let b = math.Aabb.EMPTY
+        for k in 0..3u64 { b = b.expand(mesh.position(mesh.indices[t * 3 + k].to_u64())) }
+        boxes.push(b)
+        order.push(t.to_u32())
+    }
+    let nodes: Vec<Node> = Vec.with_capacity(count)
+    if count > 0 {
+        nodes.push(Node { min: math.Vec3.ZERO, first: 0, max: math.Vec3.ZERO, count: 0 })
+        split(mut nodes, mut order, boxes, 0, 0, count, 0)
+    }
+    let corners: Vec<f32> = Vec.with_capacity(count * 9)
+    let uvs: Vec<f32> = Vec.with_capacity(count * 6)
+    for t in order {
+        for k in 0..3u64 {
+            let i = mesh.indices[t.to_u64() * 3 + k].to_u64()
+            let p = mesh.position(i)
+            corners.push(p.x)
+            corners.push(p.y)
+            corners.push(p.z)
+            let uv = mesh.uv(i)
+            uvs.push(uv.x)
+            uvs.push(uv.y)
+        }
+    }
+    Bvh { nodes, corners, uvs, order }
+}
+
+priv fn along(v: math.Vec3, axis: u64) -> f32 { if axis == 0 { v.x } else if axis == 1 { v.y } else { v.z } }
+
+priv fn join(a: math.Aabb, b: math.Aabb) -> math.Aabb { math.Aabb.new(a.min.min(b.min), a.max.max(b.max)) }
+
+/// Half the surface of a box: how likely a ray is to cross it.
+priv fn half_surface(b: math.Aabb) -> f32 {
+    if b.is_empty() { return 0.0 }
+    let e = b.max.sub(b.min)
+    e.x * e.y + e.y * e.z + e.z * e.x
+}
+
+priv fn bin_of(c: f32, low: f32, per_metre: f32) -> u64 {
+    std.num.min(((c - low) * per_metre).to_u64(), BINS - 1)
+}
+
+/// Fills in node `at` over `order[lo..hi]`, and everything below it.
+priv fn split(mut nodes: Vec<Node>, mut order: Vec<u32>, boxes: Vec<math.Aabb>, at: u64, lo: u64, hi: u64, depth: u64) {
+    let bounds = math.Aabb.EMPTY
+    let centres = math.Aabb.EMPTY
+    for i in lo..hi {
+        let b = boxes[order[i].to_u64()]
+        bounds = join(bounds, b)
+        centres = centres.expand(b.center())
+    }
+    // A little slack, so rounding never hides a triangle that lies in the side of its box.
+    let far = bounds.min.abs().max(bounds.max.abs())
+    let slack = math.Vec3.splat(std.f32.max(far.x, std.f32.max(far.y, far.z)) * 0.000001 + 0.000000000001)
+    let count = hi - lo
+    nodes[at] = Node { min: bounds.min.sub(slack), first: lo.to_u32(), max: bounds.max.add(slack), count: count.to_u32() }
+    if count <= 1 { return }
+
+    let best: f32 = std.f32.INFINITY
+    let best_axis: u64 = 0
+    let best_bin: u64 = 0
+    let spread = centres.max.sub(centres.min)
+    if depth < BALANCE_AT {
+        for axis in 0..3u64 {
+            if along(spread, axis) <= 0.0 { continue }
+            let low = along(centres.min, axis)
+            let per_metre = BINS.to_f32() / along(spread, axis)
+            if !std.f32.is_finite(per_metre) { continue }
+            let bins: [math.Aabb; 12] = [math.Aabb.EMPTY; 12]
+            let counts: [u32; 12] = [0; 12]
+            for i in lo..hi {
+                let b = boxes[order[i].to_u64()]
+                let k = bin_of(along(b.center(), axis), low, per_metre)
+                bins[k] = join(bins[k], b)
+                counts[k] += 1
+            }
+            // Cost of everything right of each cut, then sweep from the left.
+            let right: [f32; 12] = [0.0; 12]
+            let grow = math.Aabb.EMPTY
+            let held: u32 = 0
+            for back in 1..BINS {
+                let k = BINS - back
+                grow = join(grow, bins[k])
+                held += counts[k]
+                right[k] = half_surface(grow) * held.to_f32()
+            }
+            grow = math.Aabb.EMPTY
+            held = 0
+            for k in 1..BINS {
+                grow = join(grow, bins[k - 1])
+                held += counts[k - 1]
+                if held == 0 || held.to_u64() == count { continue }
+                let cost = half_surface(grow) * held.to_f32() + right[k]
+                if cost < best {
+                    best = cost
+                    best_axis = axis
+                    best_bin = k
+                }
+            }
+        }
+    }
+    // Stepping into two more boxes costs about as much as testing one triangle.
+    let whole = half_surface(bounds)
+    if count <= LEAF && best + whole >= whole * count.to_f32() { return }
+
+    let middle = lo
+    if best < std.f32.INFINITY {
+        let low = along(centres.min, best_axis)
+        let per_metre = BINS.to_f32() / along(spread, best_axis)
+        for i in lo..hi {
+            let t = order[i]
+            if bin_of(along(boxes[t.to_u64()].center(), best_axis), low, per_metre) < best_bin {
+                order[i] = order[middle]
+                order[middle] = t
+                middle += 1
+            }
+        }
+    }
+    // Triangles stacked on one spot, or a tree already deep: any even split will do.
+    if middle == lo || middle == hi { middle = lo + count / 2 }
+
+    let left = nodes.len()
+    nodes[at].first = left.to_u32()
+    nodes[at].count = 0
+    let blank = Node { min: math.Vec3.ZERO, first: 0, max: math.Vec3.ZERO, count: 0 }
+    nodes.push(blank)
+    nodes.push(blank)
+    split(mut nodes, mut order, boxes, left, lo, middle, depth + 1)
+    split(mut nodes, mut order, boxes, left + 1, middle, hi, depth + 1)
+}
+
+/// A ray made ready for many box tests.
+priv struct Probe {
+    ox: f64, oy: f64, oz: f64,
+    dx: f64, dy: f64, dz: f64,
+    ix: f64, iy: f64, iz: f64,
+}
+
+/// One over `d`. Zero stands for a tiny step, which keeps infinity times zero out of the box test.
+priv fn invert(d: f64) -> f64 { if d == 0.0 { 1.0e300 } else { 1.0 / d } }
+
+priv fn Probe.new(ray: math.Ray) -> Probe {
+    let dx = ray.dir.x.to_f64()
+    let dy = ray.dir.y.to_f64()
+    let dz = ray.dir.z.to_f64()
+    Probe {
+        ox: ray.origin.x.to_f64(), oy: ray.origin.y.to_f64(), oz: ray.origin.z.to_f64(),
+        dx, dy, dz, ix: invert(dx), iy: invert(dy), iz: invert(dz),
+    }
+}
+
+/// Where the ray enters a box, or infinity if it misses it or gets there after `limit`.
+priv fn enter(p: Probe, n: Node, limit: f64) -> f64 {
+    let x0 = (n.min.x.to_f64() - p.ox) * p.ix
+    let x1 = (n.max.x.to_f64() - p.ox) * p.ix
+    let y0 = (n.min.y.to_f64() - p.oy) * p.iy
+    let y1 = (n.max.y.to_f64() - p.oy) * p.iy
+    let z0 = (n.min.z.to_f64() - p.oz) * p.iz
+    let z1 = (n.max.z.to_f64() - p.oz) * p.iz
+    let near = std.f64.max(std.f64.max(std.f64.min(x0, x1), std.f64.min(y0, y1)), std.f64.max(std.f64.min(z0, z1), 0.0))
+    let far = std.f64.min(std.f64.min(std.f64.max(x0, x1), std.f64.max(y0, y1)), std.f64.min(std.f64.max(z0, z1), limit))
+    if near <= far { near } else { std.f64.INFINITY }
+}
+
+/// Distance and position in the triangle at `corners[at..at + 9]`. Working in 64 bits, with
+/// a hair of overlap, keeps a ray from slipping between triangles that share an edge.
+priv fn touch(p: Probe, corners: Vec<f32>, at: u64) -> Option<(f64, f64, f64)> {
+    let ax = corners[at].to_f64()
+    let ay = corners[at + 1].to_f64()
+    let az = corners[at + 2].to_f64()
+    let e1x = corners[at + 3].to_f64() - ax
+    let e1y = corners[at + 4].to_f64() - ay
+    let e1z = corners[at + 5].to_f64() - az
+    let e2x = corners[at + 6].to_f64() - ax
+    let e2y = corners[at + 7].to_f64() - ay
+    let e2z = corners[at + 8].to_f64() - az
+    let px = p.dy * e2z - p.dz * e2y
+    let py = p.dz * e2x - p.dx * e2z
+    let pz = p.dx * e2y - p.dy * e2x
+    let det = e1x * px + e1y * py + e1z * pz
+    if det == 0.0 { return .None }
+    let inv = 1.0 / det
+    let sx = p.ox - ax
+    let sy = p.oy - ay
+    let sz = p.oz - az
+    let u = (sx * px + sy * py + sz * pz) * inv
+    if !(u >= -RIM && u <= 1.0 + RIM) { return .None }
+    let qx = sy * e1z - sz * e1y
+    let qy = sz * e1x - sx * e1z
+    let qz = sx * e1y - sy * e1x
+    let v = (p.dx * qx + p.dy * qy + p.dz * qz) * inv
+    if !(v >= -RIM && u + v <= 1.0 + RIM) { return .None }
+    let t = (e2x * qx + e2y * qy + e2z * qz) * inv
+    if !(t >= 0.0) { return .None }
+    .Some((t, u, v))
+}
+
+/// The first triangle the ray meets within `max`, from either side. Doesn't allocate.
+pub fn Bvh.raycast(b: Bvh, ray: math.Ray, max: f32 = std.f32.INFINITY) -> Option<Hit> {
+    if b.nodes.len() == 0 || !ray.is_finite() { return .None }
+    let p = Probe.new(ray)
+    let best = max.to_f64()
+    let found = false
+    let slot: u64 = 0
+    let u: f64 = 0.0
+    let v: f64 = 0.0
+    let stack: [u32; 64] = [0; 64]
+    let waiting: u64 = 0
+    let at: u64 = 0
+    if enter(p, b.nodes[0], best) == std.f64.INFINITY { return .None }
+    loop {
+        let n = b.nodes[at]
+        if n.count > 0 {
+            for i in n.first.to_u64()..(n.first + n.count).to_u64() {
+                if touch(p, b.corners, i * 9) is .Some(hit) {
+                    // On a shared edge the lower number wins, so the answer never depends on the tree.
+                    if hit.0 < best || (hit.0 == best && (!found || b.order[i] < b.order[slot])) {
+                        best = hit.0
+                        u = hit.1
+                        v = hit.2
+                        slot = i
+                        found = true
+                    }
+                }
+            }
+        } else {
+            let left = n.first.to_u64()
+            let near = enter(p, b.nodes[left], best)
+            let far = enter(p, b.nodes[left + 1], best)
+            let left_first = near <= far
+            if std.f64.min(near, far) < std.f64.INFINITY {
+                at = if left_first { left } else { left + 1 }
+                if std.f64.max(near, far) < std.f64.INFINITY {
+                    stack[waiting] = (if left_first { left + 1 } else { left }).to_u32()
+                    waiting += 1
+                }
+                continue
+            }
+        }
+        // Boxes put aside may now be behind the best hit.
+        let more = false
+        while waiting > 0 && !more {
+            waiting -= 1
+            at = stack[waiting].to_u64()
+            more = enter(p, b.nodes[at], best) < std.f64.INFINITY
+        }
+        if !more { break }
+    }
+    if !found { return .None }
+    let c = slot * 9
+    let a = math.Vec3.new(b.corners[c], b.corners[c + 1], b.corners[c + 2])
+    let e1 = math.Vec3.new(b.corners[c + 3], b.corners[c + 4], b.corners[c + 5]).sub(a)
+    let e2 = math.Vec3.new(b.corners[c + 6], b.corners[c + 7], b.corners[c + 8]).sub(a)
+    let k = slot * 6
+    let fu = u.to_f32()
+    let fv = v.to_f32()
+    let fw = 1.0 - fu - fv
+    .Some(Hit {
+        t: best.to_f32(),
+        triangle: b.order[slot],
+        normal: e1.cross(e2).normalize_or_zero(),
+        uv: math.Vec2.new(
+            b.uvs[k] * fw + b.uvs[k + 2] * fu + b.uvs[k + 4] * fv,
+            b.uvs[k + 1] * fw + b.uvs[k + 3] * fu + b.uvs[k + 5] * fv,
+        ),
+    })
+}

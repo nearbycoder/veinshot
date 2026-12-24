@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1012 232" fill="#f4ede0" fill-rule="evenodd">
+  <title>Veinshot</title>
+  <path d="M0 7h59l21 146L100 7h54l-21 101-12 10 10-3-20 98-31 19-33-17z"/>
+  <path d="M161 7h107l-9 40h-48v39h44v40h-44v44h54v41H161v-92l12-13-12 7z"/>
+  <path d="M278 7h51v191l-26 23-25-23z"/>
+  <path d="M342 7h47l40 103L425 7h48v204h-48l-40-108 4 108h-47v-41l10-11-10 4z"/>
+  <path d="M489 32l26-25h69l27 25v43h-50V47h-22v32l49 27 23 21v60l-27 24h-70l-26-24v-49h50v33h23v-34l-53-29-19-20z"/>
+  <path d="M625 7h51v77h24V7h51v54l-12 18 12-10v142h-51v-84h-24v84h-51z"/>
+  <path d="M765 34l27-27h73l27 27v151l-27 26h-73l-27-26zm51 14v121h25V48z"/>
+  <path d="M897 7h115l-8 44h-28v163l-26 16-25-16V110l12-16-12 8V51h-28z"/>
+</svg>

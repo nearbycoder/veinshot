@@ -1,0 +1,16 @@
+{
+  "name":"Veinshot • Blood XR",
+  "short_name":"Veinshot",
+  "description":"A gothic arcade puzzle shooter for the browser and XR.",
+  "scope":"./",
+  "id":"./play/",
+  "start_url":"./play/",
+  "display":"fullscreen",
+  "theme_color":"#0c0b0e",
+  "background_color":"#0c0b0e",
+  "icons":[
+    {"src":"assets/icon-192.png","sizes":"192x192","type":"image/png"},
+    {"src":"assets/icon-512.png","sizes":"512x512","type":"image/png","purpose":"any maskable"},
+    {"src":"assets/icon.svg","sizes":"any","type":"image/svg+xml"}
+  ]
+}

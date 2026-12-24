@@ -1,0 +1,359 @@
+/// Running on the spot, told apart from everything else hands do.
+///
+/// Arms that run move forward and back in opposite time. The test for it is made on strokes: one
+/// stroke is both hands going from one end of the swing to the other. A run starts on the second
+/// stroke in a row that is clean, which is about half a full swing after the hands set off. Throws,
+/// reaches and turns are a single stroke, waves and claps go sideways, and talking hands seldom take
+/// turns this evenly.
+namespace bxr.interact
+
+/// How swinging the arms moves the player.
+@derive(Copy)
+pub struct Run {
+    pub on: bool = true
+    /// Also while holding controllers.
+    pub with_controllers: bool = false
+    /// The fastest anyone goes, in metres per second.
+    pub top: f32 = 4.0
+    /// Metres per second for each metre per second the hands move. A stroll's swing gives 1.4 and a
+    /// jog's 2.6.
+    pub gain: f32 = 2.7
+}
+
+/// One hand for the recogniser, in the room: before the rig, so the running itself isn't seen.
+@derive(Copy)
+pub struct Arm {
+    pub at: math.Vec3 = math.Vec3.ZERO
+    /// The hand can be seen, is the right kind and is free.
+    pub seen: bool = false
+    /// The hand may not run at all: it is busy, or not there to begin with.
+    pub barred: bool = false
+}
+
+/// Seconds. Takes out tracking noise and hides nothing slower than a flick.
+const STEADY: f32 = 0.03
+/// All lengths are for an adult's hands, and shrink with smaller ones. They are differences between
+/// the two hands, so each hand moves about half as far.
+/// The first stroke must be this long and the second this long so far.
+const FIRST: f32 = 0.17
+const SECOND: f32 = 0.14
+/// While running, a shorter one ends it.
+const KEEP: f32 = 0.09
+/// How far back from its end a stroke has turned round. Noise is a few millimetres.
+const TURNED: f32 = 0.022
+/// The quieter hand's share of a stroke, at least. A throw or a reach is nearly all one hand.
+const SHARE: f32 = 0.28
+/// How fast the hands must part, in metres per second.
+const BRISK: f32 = 0.55
+const FRANTIC: f32 = 7.0
+/// Seconds one stroke may take.
+const QUICKEST: f32 = 0.09
+const SLOWEST: f32 = 0.95
+/// Hands higher than this below the eyes are gesturing, and farther ahead than this are reaching.
+const LOW: f32 = 0.2
+const AHEAD: f32 = 0.56
+/// Metres per second. Someone whose head moves this fast is really walking, and their arms swing too.
+const ON_THE_SPOT: f32 = 0.4
+/// Seconds one hand may be out of sight behind the hips while the other keeps going, and both.
+const ONE_LOST: f32 = 1.2
+const BOTH_LOST: f32 = 0.16
+/// Before a run, a hand that was moving when it went out of sight is taken to swing on for this long.
+const GUESS: f32 = 0.35
+/// Metres per second each second. A run gathers speed over about half a second.
+const GATHER: f32 = 6.0
+
+/// What one stroke looked like.
+@derive(Copy)
+priv struct Stroke {
+    /// Good enough to start a run, and to carry one on.
+    starts: bool = false
+    keeps: bool = false
+    length: f32 = 0.0
+    time: f32 = 0.0
+    /// The way the body faces, by the line the hands move on and by the line between them.
+    line: f32 = 0.0
+    between: f32 = 0.0
+}
+
+/// Where everything was at one end of a stroke.
+@derive(Copy)
+priv struct End {
+    hands: [math.Vec3; 2] = [math.Vec3.ZERO; 2]
+    head: math.Vec3 = math.Vec3.ZERO
+    head_yaw: f32 = 0.0
+}
+
+@derive(Copy)
+pub struct Swing {
+    /// The arms are running now.
+    pub running: bool = false
+    /// Metres per second, eased.
+    pub speed: f32 = 0.0
+    /// The way the body faces in the room, whatever the head looks at.
+    pub yaw: f32 = 0.0
+    /// Seconds of running so far, counted afresh each time.
+    pub time: f32 = 0.0
+    /// Each hand from the head, steadied.
+    priv at: [math.Vec3; 2] = [math.Vec3.ZERO; 2]
+    priv vel: [math.Vec3; 2] = [math.Vec3.ZERO; 2]
+    /// Seconds each hand has been out of sight.
+    priv gap: [f32; 2] = [1000.0; 2]
+    /// It was moving when it was last seen.
+    priv swung: [bool; 2] = [false; 2]
+    priv awake: bool = false
+    /// The stroke under way: where it began, where it has got to, and which hand is going forward.
+    priv from: End = End {}
+    priv far: End = End {}
+    priv way: f32 = 0.0
+    priv reach: f32 = 0.0
+    priv age: f32 = 0.0
+    priv far_age: f32 = 0.0
+    priv unseen: f32 = 0.0
+    priv last: Stroke = Stroke {}
+    priv quiet: f32 = 0.0
+    priv pace: f32 = 0.0
+}
+
+/// Reads one frame and returns the speed to move at along `yaw`. `size` is how big the person's hands
+/// are next to an adult's.
+pub fn Swing.step(mut s: Swing, run: Run, arms: [Arm; 2], head: bxr.input.Pose, size: f32, dt: f32) -> f32 {
+    if dt <= 0.0 { return s.speed }
+    let k = std.f32.clamp(size, 0.6, 1.1)
+    if !run.on || arms[0].barred || arms[1].barred { s.forget() }
+    else {
+        s.follow(arms, head, dt)
+        if s.awake { s.judge(run, head, k, dt) }
+    }
+    let want = if s.running { std.f32.clamp(run.gain * s.pace / k, 0.8, run.top) } else { 0.0 }
+    // Quick to stop: hands that have stopped and a view that hasn't is what makes people ill.
+    let ease: f32 = if want > s.speed { 0.14 } else if s.running { 0.25 } else { 0.06 }
+    s.speed += std.f32.min((want - s.speed) * (1.0 - std.f32.exp(-dt / ease)), GATHER * dt)
+    if !s.running && s.speed < 0.05 { s.speed = 0.0 }
+    s.time = if s.running { s.time + dt } else { 0.0 }
+    s.speed
+}
+
+/// Stops, and starts looking afresh.
+pub fn Swing.forget(mut s: Swing) {
+    s.running = false
+    s.awake = false
+    s.way = 0.0
+    s.last = Stroke {}
+}
+
+/// Keeps up with the hands, and fills in for one that can't be seen.
+priv fn Swing.follow(mut s: Swing, arms: [Arm; 2], head: bxr.input.Pose, dt: f32) {
+    for h in 0..2u64 {
+        if arms[h].seen {
+            let to = arms[h].at.sub(head.pos)
+            if s.awake && s.gap[h] < ONE_LOST {
+                // After a gap the hand is wherever it is, but it didn't fly there.
+                // It carries on at the speed it was thought to have, and the stroke is measured as if it
+                // had always been where it now is.
+                if s.gap[h] > 0.0 {
+                    let at = to.sub(s.vel[h].scale(STEADY))
+                    let jump = at.sub(s.at[h])
+                    s.from.hands[h] = s.from.hands[h].add(jump)
+                    s.far.hands[h] = s.far.hands[h].add(jump)
+                    s.at[h] = at
+                }
+                else {
+                    s.at[h] = s.at[h].lerp(to, 1.0 - std.f32.exp(-dt / STEADY))
+                    s.vel[h] = to.sub(s.at[h]).scale(1.0 / STEADY)
+                }
+            } else {
+                s.at[h] = to
+                s.vel[h] = math.Vec3.ZERO
+            }
+            s.gap[h] = 0.0
+        } else {
+            if s.gap[h] == 0.0 { s.swung[h] = s.vel[h].length() > 0.25 }
+            s.gap[h] += dt
+        }
+    }
+    let lost = s.gap[0] > ONE_LOST || s.gap[1] > ONE_LOST || (s.gap[0] > BOTH_LOST && s.gap[1] > BOTH_LOST)
+    if lost {
+        s.forget()
+        return
+    }
+    for h in 0..2u64 {
+        if s.gap[h] == 0.0 { continue }
+        // The hand behind the hips mirrors the one in view.
+        let other = s.vel[1 - h]
+        let guess = s.running || (s.swung[h] && s.gap[h] < GUESS)
+        if s.running && s.gap[1 - h] > 0.0 {
+            // Both gone for a moment: they coast.
+            s.at[h] = s.at[h].add(s.vel[h].scale(dt))
+            continue
+        }
+        s.vel[h] = if guess && s.gap[1 - h] == 0.0 { math.Vec3.new(-other.x, 0.0, -other.z) } else { math.Vec3.ZERO }
+        s.at[h] = s.at[h].add(s.vel[h].scale(dt))
+    }
+    if !s.awake {
+        s.awake = true
+        s.yaw = bxr.input.heading(head)
+        s.begin(head)
+    }
+}
+
+priv fn Swing.here(s: Swing, head: bxr.input.Pose) -> End {
+    End { hands: s.at, head: head.pos, head_yaw: bxr.input.heading(head) }
+}
+
+/// Waits for a first stroke from here.
+priv fn Swing.begin(mut s: Swing, head: bxr.input.Pose) {
+    s.from = s.here(head)
+    s.far = s.from
+    s.way = 0.0
+    s.reach = 0.0
+    s.age = 0.0
+    s.far_age = 0.0
+    s.unseen = 0.0
+}
+
+priv fn ahead(yaw: f32) -> math.Vec3 { math.Vec3.new(-std.f32.sin(yaw), 0.0, -std.f32.cos(yaw)) }
+
+/// The way someone faces whose right hand is `across` from their left.
+priv fn facing_of(across: math.Vec3) -> f32 { bxr.input.heading_of(math.Vec3.new(across.z, 0.0, -across.x)) }
+
+/// Moves a part of the way from one angle to another, by the shorter way round.
+priv fn turn_to(from: f32, to: f32, share: f32) -> f32 {
+    bxr.input.wrap_angle(from + bxr.input.wrap_angle(to - from) * share)
+}
+
+priv fn Swing.judge(mut s: Swing, run: Run, head: bxr.input.Pose, k: f32, dt: f32) {
+    let look = bxr.input.heading(head)
+    if s.running {
+        // The hands know best where the body faces. Looking about changes nothing.
+        s.yaw = turn_to(s.yaw, turn_to(s.last.line, s.last.between, 0.35), 1.0 - std.f32.exp(-dt / 0.3))
+    } else {
+        let across = s.at[1].sub(s.at[0])
+        let body = if level(across).length() > 0.12 { facing_of(across) } else { look }
+        let off = bxr.input.wrap_angle(body - look)
+        body = if off.abs() > 1.75 { look } else { turn_to(body, look, 0.4) }
+        s.yaw = turn_to(s.yaw, body, 1.0 - std.f32.exp(-dt / 0.3))
+    }
+    let fwd = ahead(s.yaw)
+    s.age += dt
+    if s.gap[0] > 0.0 || s.gap[1] > 0.0 { s.unseen += dt }
+    let apart = s.vel[0].sub(s.vel[1]).dot(fwd).abs()
+    let x = s.span(s.at, fwd)
+    if s.way == 0.0 {
+        // Nothing has begun until the hands part with some purpose.
+        if apart < 0.2 { s.begin(head) }
+        else if x.abs() > TURNED * k {
+            s.way = std.f32.signum(x)
+            s.far = s.here(head)
+            s.far_age = s.age
+        }
+    } else {
+        s.reach = s.span(s.far.hands, fwd)
+        if (x - s.reach) * s.way >= 0.0 {
+            s.far = s.here(head)
+            s.far_age = s.age
+        } else if (s.reach - x) * s.way > TURNED * k {
+            s.last = s.measure(s.far, s.far_age, fwd, k, FIRST)
+            if s.running && !s.last.keeps { s.stop() }
+            let rest = s.age - s.far_age
+            let way = -s.way
+            s.from = s.far
+            s.way = way
+            s.far = s.here(head)
+            s.age = rest
+            s.far_age = rest
+            s.unseen = 0.0
+        }
+    }
+
+    let now = s.measure(s.here(head), s.age, fwd, k, SECOND)
+    if !s.running {
+        if s.age > SLOWEST {
+            s.last = Stroke {}
+            s.begin(head)
+        } else if s.last.starts && now.starts && s.way != 0.0 && s.together(fwd) {
+            s.running = true
+            s.quiet = 0.0
+            s.yaw = turn_to(s.last.line, now.line, 0.5)
+            s.pace = (s.last.length / s.last.time + now.length / now.time) * 0.25
+        }
+        return
+    }
+
+    let usual = s.last.length / std.f32.max(s.last.time, 0.05)
+    // At the end of each stroke the hands stop for a moment too, so this has to outlast that.
+    let blind = s.gap[0] > 0.0 && s.gap[1] > 0.0
+    s.quiet = if blind { s.quiet } else if apart < 0.3 * usual { s.quiet + dt } else { 0.0 }
+    // The very first stroke is only half of one, so it says too little about the rhythm.
+    let least: f32 = if s.time < 1.0 { 0.15 } else { 0.075 }
+    let patience = std.f32.clamp(0.24 * s.last.time, least, 0.17)
+    if s.quiet > patience || s.age > SLOWEST {
+        s.stop()
+        return
+    }
+    // Speed follows whole strokes, not the hands themselves, or the view would surge twice a swing.
+    let mean = usual * 0.5
+    let so_far = if s.age > s.last.time * 1.15 { now.length / s.age * 0.5 } else { mean }
+    s.pace += (std.f32.min(mean, so_far) - s.pace) * (1.0 - std.f32.exp(-dt / 0.12))
+}
+
+/// Both hands are on the move, each the other way, right now.
+priv fn Swing.together(s: Swing, fwd: math.Vec3) -> bool {
+    let a = s.vel[0].dot(fwd)
+    let b = s.vel[1].dot(fwd)
+    a * b < 0.0 && std.f32.min(a.abs(), b.abs()) > 0.25 * (a - b).abs()
+}
+
+priv fn Swing.stop(mut s: Swing) {
+    s.running = false
+    s.last = Stroke {}
+    s.way = 0.0
+}
+
+/// How much farther forward the left hand has gone than the right since the stroke began.
+priv fn Swing.span(s: Swing, hands: [math.Vec3; 2], fwd: math.Vec3) -> f32 {
+    hands[0].sub(s.from.hands[0]).sub(hands[1].sub(s.from.hands[1])).dot(fwd)
+}
+
+priv fn Swing.measure(s: Swing, to: End, time: f32, fwd: math.Vec3, k: f32, least: f32) -> Stroke {
+    let right = math.Vec3.new(-fwd.z, 0.0, fwd.x)
+    let a = to.hands[0].sub(s.from.hands[0])
+    let b = to.hands[1].sub(s.from.hands[1])
+    let fa = a.dot(fwd)
+    let fb = b.dot(fwd)
+    let length = (fa - fb).abs()
+    if length < 0.02 || time <= 0.0 { return Stroke {} }
+    let share = std.f32.min(fa.abs(), fb.abs()) / length
+    let opposite = fa * fb < 0.0
+    let forward = std.f32.hypot(fa, fb)
+    let side = std.f32.hypot(a.dot(right), b.dot(right))
+    let rise = std.f32.hypot(a.y, b.y)
+    // The point between the hands stays put in a swing. It goes round with a body that turns.
+    let drift = a.add(b).dot(right).abs() * 0.5
+    let head = level(to.head.sub(s.from.head)).length() / std.f32.max(time, 0.15)
+    let first = s.from.hands[1].sub(s.from.hands[0])
+    let second = to.hands[1].sub(to.hands[0])
+    let line = a.sub(b).scale(std.f32.signum(fa - fb))
+    let out = Stroke {
+        length, time
+        line: bxr.input.heading_of(line)
+        between: facing_of(first.add(second))
+    }
+    // A hand rises a little as it comes forward, or stays level. It never dips.
+    let dips = std.f32.max(-a.y * std.f32.signum(fa), -b.y * std.f32.signum(fb))
+    let parted = std.f32.min(first.dot(right), second.dot(right)) > 0.1 * k
+    let top = std.f32.max(to.hands[0].y, to.hands[1].y)
+    let front = std.f32.max(to.hands[0].dot(fwd), to.hands[1].dot(fwd))
+    let on_the_spot = head < ON_THE_SPOT
+    out.keeps = length > KEEP * k && opposite && side < forward && rise < 1.8 * forward && top < -0.12 * k
+        && head < 2.0 * ON_THE_SPOT
+    // Turning round carries both hands and the head by the same angle.
+    let swept = bxr.input.wrap_angle(facing_of(second) - facing_of(first))
+    let looked = bxr.input.wrap_angle(to.head_yaw - s.from.head_yaw)
+    let turning = looked.abs() > 0.15 && looked * swept > 0.0 && looked.abs() > 0.45 * swept.abs()
+    out.starts = out.keeps && length > least * k && share > SHARE && side < 0.5 * forward && dips < 0.2 * length && rise < 1.3 * forward
+        && drift < 0.22 * length && parted && !turning && on_the_spot
+        && time > QUICKEST && time < SLOWEST && length > BRISK * k * time && length < FRANTIC * time
+        && top < -LOW * k && front < AHEAD * k && s.unseen < 0.6 * time
+        && bxr.input.wrap_angle(out.line - s.yaw).abs() < 0.65 && bxr.input.wrap_angle(out.between - s.yaw).abs() < 0.9
+    out
+}

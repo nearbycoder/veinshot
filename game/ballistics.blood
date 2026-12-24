@@ -1,0 +1,435 @@
+/// Closest-hit queries are shared by the tracer, laser, preview and grab beam.
+/// Sphere tests use the near root so a large target behind a wall stays hidden.
+namespace veinshot
+
+@derive(Copy)
+struct Hit {
+    id: u64 = NONE
+    bolt: bool = false
+    t: f32 = 55.0
+    pos: math.Vec3 = math.Vec3.ZERO
+    normal: math.Vec3 = math.Vec3.ZERO
+}
+
+fn Hit.any(h: Hit) -> bool { h.id != NONE }
+
+fn reflect(dir: math.Vec3, normal: math.Vec3) -> math.Vec3 {
+    dir.sub(normal.scale(2.0 * dir.dot(normal))).normalize_or_zero()
+}
+
+fn sphere_t(origin: math.Vec3, dir: math.Vec3, center: math.Vec3, radius: f32) -> f32 {
+    let d = center.sub(origin)
+    let proj = d.dot(dir)
+    if proj < 0.0 { return 100.0 }
+    let delta = radius * radius - d.length_sq() + proj * proj
+    if delta < 0.0 { return 100.0 }
+    std.f32.max(0.001,proj - delta.sqrt())
+}
+
+fn Piece.plane(p: Piece) -> math.Vec3 {
+    if p.kind == MIRROR && p.phase > 0.0 { return math.Quat.from_rotation_y(0.51 * p.phase).mul_vec3(p.normal) }
+    p.normal
+}
+
+fn Piece.intersection(p: Piece, origin: math.Vec3, dir: math.Vec3, assist: f32) -> f32 {
+    if !p.flat() {
+        let extra: f32 = if p.kind == MINE { 0.0 } else { assist }
+        return sphere_t(origin,dir,p.pos,p.radius + extra)
+    }
+    let normal = p.plane()
+    let facing = dir.dot(normal)
+    if facing.abs() < 0.0001 { return 100.0 }
+    let t = p.pos.sub(origin).dot(normal) / facing
+    if t <= 0.001 || t > 55.0 { return 100.0 }
+    let x = math.Vec3.Y.cross(normal).normalize_or_zero()
+    let y = normal.cross(x)
+    let delta = origin.add(dir.scale(t)).sub(p.pos)
+    if delta.dot(x).abs() > p.width || delta.dot(y).abs() > p.height { return 100.0 }
+    t
+}
+
+fn Arena.cast(a: Arena, origin: math.Vec3, dir: math.Vec3, assist: f32, skip: u64 = NONE, bolts: bool = true) -> Hit {
+    let hit = Hit {}
+    for i in 0..a.pieces.len() {
+        let p = a.pieces[i]
+        if !p.solid() || i == skip { continue }
+        let t = p.intersection(origin,dir,assist)
+        if t >= hit.t { continue }
+        hit.id = i
+        hit.t = t
+        hit.normal = p.plane()
+    }
+    if bolts {
+        for i in 0..MAX_BOLTS {
+            let b = a.bolts[i]
+            if b.ttl <= 0.0 { continue }
+            let t = sphere_t(origin,dir,b.pos,b.radius + assist + 0.075)
+            if t >= hit.t { continue }
+            hit.id = i
+            hit.t = t
+            hit.bolt = true
+        }
+    }
+    hit.pos = origin.add(dir.scale(hit.t))
+    hit
+}
+
+fn Run.aim_margin(r: Run, p: Profile) -> f32 {
+    if r.mode == DAILY { return 0.07 }
+    if p.options[OPT_AIM] == 0 { return 0.0 }
+    if p.options[OPT_AIM] == 2 { return 0.185 }
+    if r.skill == 0 { 0.135 } else { 0.065 }
+}
+
+fn Run.hurt(mut r: Run, at: math.Vec3) {
+    if r.invulnerable > 0.0 || r.hp <= 0 { return }
+    r.hp -= 1
+    r.injuries += 1
+    r.invulnerable = if r.skill == 0 { 2.2 } else { 1.0 }
+    r.streak = 0
+    r.arena.cue(HURT,at)
+    r.note(8)
+}
+
+fn Run.score(mut r: Run, value: u64) {
+    r.streak += 1
+    r.peak = std.num.max(r.peak,r.streak)
+    r.chain_time = 3.2
+    r.points += value * (10 + std.num.min(20u64,r.streak-1)) / 10
+    r.meter = std.f32.min(1.0,r.meter + 0.12 + 0.1 * r.boon[3].to_f32())
+    r.mark = 0.115
+}
+
+fn Run.protected(r: Run, p: Piece) -> bool {
+    if p.kind == BANK { return true }
+    if p.kind == WARD {
+        return p.link < 2 && (r.room == 23 || (r.room == 35 && r.arena.phase == 2))
+    }
+    if p.kind == GUARD || p.kind == SHADE { return p.shield > 0.0 }
+    false
+}
+
+/// Returns true for a productive hit. Phase damage never spills through a new boss shield.
+fn Run.damage(mut r: Run, id: u64, amount: i64, bypass: bool) -> bool {
+    let p = r.arena.pieces[id]
+    if !p.active || !p.goal() { return false }
+    if (p.kind == BOSS && r.arena.wards() > 0) || (!bypass && r.protected(p)) {
+        r.arena.cue(BLOCK,p.pos)
+        r.note(if p.kind == BOSS { 6 } else if p.kind == GUARD || p.kind == SHADE { 14 } else { 1 })
+        return false
+    }
+    let hp = p.hp - amount
+    if p.kind == BOSS && r.arena.phase < 2 {
+        let floor = (p.full / 3) * (2 - r.arena.phase.to_i64())
+        if hp <= floor {
+            hp = floor
+            r.arena.phase += 1
+            for i in 0..r.arena.pieces.len() {
+                if r.arena.pieces[i].kind == WARD {
+                    r.arena.pieces[i].active = true
+                    r.arena.pieces[i].hp = 1
+                    r.arena.pieces[i].flash = 0.32
+                }
+            }
+            r.arena.cue(EXPLODE,p.pos,BOSS)
+            r.note(6)
+        }
+    }
+    r.arena.pieces[id].hp = hp
+    r.arena.pieces[id].flash = 0.14
+    if hp <= 0 {
+        r.arena.pieces[id].active = false
+        r.kills += 1
+        r.score(if p.kind == BOSS { 1500 } else if p.enemy() { 240 } else { 120 })
+        r.arena.cue(BREAK,p.pos,p.kind)
+    } else {
+        r.score(60)
+        r.arena.cue(GRAZE,p.pos,p.kind)
+    }
+    true
+}
+
+/// A finite queue ensures each keg participates at most once, even in a closed loop.
+fn Run.blast(mut r: Run, pos: math.Vec3, radius: f32, power: i64) -> bool {
+    let chain = [math.Vec3.ZERO; 33]
+    chain[0] = pos
+    let count = 1u64
+    let head = 0u64
+    let success = false
+    while head < count {
+        let at = chain[head]
+        let range: f32 = if head == 0 { radius } else { 2.34 }
+        let damage: i64 = if head == 0 { power } else { 3 }
+        r.arena.cue(EXPLODE,at)
+        for i in 0..r.arena.pieces.len() {
+            let p = r.arena.pieces[i]
+            if !p.active || p.pos.sub(at).length_sq() > range * range { continue }
+            if p.kind == KEG {
+                r.arena.pieces[i].active = false
+                chain[count] = p.pos
+                count += 1
+                r.points += 55
+                success = true
+            } else if p.kind == GLASS {
+                r.arena.pieces[i].active = false
+                r.arena.cue(BREAK,p.pos,GLASS)
+                success = true
+            } else if p.goal() {
+                if r.damage(i,damage,true) { success = true }
+            }
+        }
+        head += 1
+    }
+    success
+}
+
+fn Run.arc(mut r: Run, origin: u64, rank: u64) {
+    let visited = [false; 32]
+    visited[origin] = true
+    let pos = r.arena.pieces[origin].pos
+    let hops: u64 = if rank >= 1 { 4 } else { 2 }
+    for h in 0..hops {
+        let best: f32 = 9.15
+        let near = NONE
+        for i in 0..r.arena.pieces.len() {
+            let p = r.arena.pieces[i]
+            if visited[i] || !p.active || !p.goal() { continue }
+            let d = pos.sub(p.pos).length_sq()
+            if d < best { near = i; best = d }
+        }
+        if near == NONE { return }
+        let next = r.arena.pieces[near].pos
+        visited[near] = true
+        r.arena.trace(pos,next,2)
+        let _ = r.damage(near,if rank == 2 { 2 } else { 1 },false)
+        pos = next
+    }
+}
+
+fn Run.switch_on(mut r: Run, id: u64) -> bool {
+    let p = r.arena.pieces[id]
+    if p.kind == BELL {
+        if p.link != r.arena.next_bell {
+            for i in 0..r.arena.pieces.len() {
+                if r.arena.pieces[i].kind == BELL { r.arena.pieces[i].lit = false }
+            }
+            r.arena.next_bell = 1
+            r.arena.cue(BLOCK,p.pos)
+            r.note(2)
+            return false
+        }
+        r.arena.next_bell += 1
+    }
+    // A wheel ratchets into place. Pellets, echoes and held fire must never
+    // undo an alignment before the player can aim at the newly open lane.
+    if p.kind == CRANK {
+        if p.lit { return false }
+        for i in 0..r.arena.pieces.len() {
+            let q = r.arena.pieces[i]
+            if q.kind == MIRROR && q.link == p.link {
+                r.arena.pieces[i].phase = 0.0
+            }
+        }
+        r.note(3)
+    }
+    if p.kind == KEY && r.room == 27 {
+        for i in 0..r.arena.pieces.len() {
+            let q = r.arena.pieces[i]
+            if q.kind == HEART && q.link == p.link { r.arena.pieces[i].rate = 0.0 }
+        }
+    }
+    r.arena.pieces[id].lit = !p.lit
+    r.arena.pieces[id].flash = 0.22
+    if p.kind != CRANK { r.points += 60 }
+    r.arena.cue(SPECIAL,p.pos,p.link)
+    r.mark = 0.115
+    true
+}
+
+fn Run.impact(mut r: Run, id: u64, amount: i64, bank: bool, gun: u64, rank: u64) -> bool {
+    let p = r.arena.pieces[id]
+    if p.kind == KEY || p.kind == BELL || p.kind == CRANK { return r.switch_on(id) }
+    if p.kind == RELIC {
+        r.found = true
+        r.arena.pieces[id].active = false
+        r.arena.cue(PICKUP,p.pos)
+        r.note(4)
+        return true
+    }
+    if p.kind == MINE {
+        r.arena.pieces[id].active = false
+        r.arena.cue(EXPLODE,p.pos)
+        r.hurt(p.pos)
+        return false
+    }
+    if p.kind == ANVIL {
+        if p.lit { return false }
+        r.arena.pieces[id].lit = true
+        r.arena.cue(SPECIAL,p.pos)
+        return true
+    }
+    if p.kind == KEG {
+        r.arena.pieces[id].active = false
+        r.points += 55
+        let _ = r.blast(p.pos,2.34,3)
+        return true
+    }
+    if p.kind == GLASS {
+        r.arena.pieces[id].active = false
+        r.arena.cue(BREAK,p.pos,GLASS)
+        r.points += 25
+        return true
+    }
+    if !p.goal() {
+        r.arena.cue(BLOCK,p.pos)
+        r.note(if p.kind == WEIGHT { 5 } else if p.kind == DOOR { 7 } else { 9 })
+        return false
+    }
+    let bypass = bank || (gun == PIKE && amount >= 5 && (p.kind == GUARD || p.kind == SHADE))
+    let effective = if bank { amount * 2 + 2 * r.boon[4].to_i64() } else { amount }
+    let success = r.damage(id,effective,bypass)
+    if success && gun == ARC { r.arc(id,rank) }
+    success
+}
+
+/// Intercept a volley with one precise hit. The cohort ID matters when
+/// different enemies fire at once. A shot never wipes the entire room.
+fn Run.parry(mut r: Run, mut p: Profile, hit: Hit) {
+    let bolt = r.arena.bolts[hit.id]
+    let ward = r.mode != CAMPAIGN || p.cleared() >= 6
+    let reverse = r.mode != CAMPAIGN || p.cleared() >= 18
+    r.arena.bolts[hit.id].ttl = 0.0
+    r.arena.cue(BOUNCE,hit.pos)
+    r.award(mut p,12)
+    r.score(85)
+    if !ward { return }
+    r.rounds = std.num.min(r.mag(),r.rounds+1)
+    r.ready = std.f32.min(0.14,r.ready)
+    let broken = 1u64
+    for i in 0..MAX_BOLTS {
+        let peer = r.arena.bolts[i]
+        if peer.ttl <= 0.0 || peer.volley != bolt.volley || peer.source != bolt.source { continue }
+        r.arena.bolts[i].ttl = 0.0
+        r.arena.trace(hit.pos,peer.pos,2)
+        r.arena.cue(BOUNCE,peer.pos)
+        broken += 1
+    }
+    if broken > 1 { r.note(12,0.74) }
+    if !reverse || bolt.source >= r.arena.pieces.len() { return }
+    let caster = r.arena.pieces[bolt.source]
+    if !caster.active || !caster.enemy() { return }
+    if caster.kind == BOSS && r.arena.wards() > 0 { return }
+    r.arena.trace(hit.pos,caster.pos,2)
+    let _ = r.damage(bolt.source,1,true)
+}
+
+/// A maximum of four bounces and four penetrations is enough even for opposed mirrors.
+/// Each segment starts a little clear of the previous plane.
+fn Run.shoot(mut r: Run, mut profile: Profile, origin: math.Vec3, forward: math.Vec3,
+             power: i64, gun: u64, rank: u64, margin: f32) -> bool {
+    let from = origin
+    let dir = forward
+    let previous = NONE
+    let bank = false
+    let good = false
+    let pierce: u64 = if gun == STITCH { if rank > 0 { 3 } else { 1 } } else { 0 }
+    for step in 0..8u64 {
+        let hit = r.arena.cast(from,dir,margin,previous)
+        r.arena.trace(from,hit.pos,if bank { 1 } else { 0 })
+        if !hit.any() { break }
+        if hit.bolt {
+            r.parry(mut profile,hit)
+            good = true
+            break
+        }
+        let p = r.arena.pieces[hit.id]
+        if p.kind == MIRROR {
+            r.arena.cue(BOUNCE,hit.pos)
+            dir = reflect(dir,hit.normal)
+            bank = true
+        } else {
+            let did = r.impact(hit.id,power,bank,gun,rank)
+            if did {
+                good = true
+                if bank {
+                    r.rebounds += 1
+                    r.award(mut profile,2)
+                    if gun == VESPER && rank == 2 { r.rounds = std.num.min(r.mag(),r.rounds+1) }
+                }
+            }
+            if gun == MORTAR && p.kind != KEG && p.kind != MINE && p.kind != BOSS && p.kind != WARD {
+                let splash_pos = if p.flat() { hit.pos } else { p.pos }
+                if r.blast(splash_pos,if rank > 0 { 2.44 } else { 1.77 },if rank == 2 { 2 } else { 1 }) { good = true }
+            }
+            if pierce == 0 || (!p.goal() && p.kind != GLASS) { break }
+            pierce -= 1
+        }
+        previous = hit.id
+        from = hit.pos.add(dir.scale(0.01))
+    }
+    good
+}
+
+fn Run.reload(mut r: Run) {
+    if r.state != PLAY || r.reloading > 0.0 || r.rounds >= r.mag() { return }
+    r.charge = 0.0
+    r.reloading = r.reload_time()
+    r.arena.cue(LOAD,eye())
+}
+
+fn Run.activate(mut r: Run, mut p: Profile) {
+    if r.state != PLAY || r.focus > 0.0 { return }
+    if r.mode == CAMPAIGN && p.cleared() < 3 { r.note(15); return }
+    if r.oath == 3 { r.note(16); return }
+    if r.meter < 0.999 { r.note(10); return }
+    r.meter = 0.0
+    r.focus = if p.cleared() >= 24 && r.mode != DAILY { 5.2 } else { 3.8 }
+    r.arena.cue(FOCUS,eye())
+    r.award(mut p,7)
+}
+
+/// Each pellet shares a single shot credit. Echoes retain their initial ray and
+/// never consume another round. Practice and automatic fire use the same path.
+fn Run.fire(mut r: Run, mut p: Profile, origin: math.Vec3, dir: math.Vec3) {
+    if r.state != PLAY || r.reloading > 0.0 || r.ready > 0.0 { return }
+    if r.rounds == 0 { r.reload(); return }
+    let spec = weapon(r.gun)
+    let gun = r.gun
+    let rank = r.rank
+    let margin = r.aim_margin(p)
+    let damage = spec.damage
+    if gun == VESPER && r.rounds == 1 { damage = if rank > 0 { 3 } else { 2 } }
+    if gun == STITCH && rank == 2 { damage = 3 }
+    if gun == HORNET && r.rounds % (if rank == 2 { 2u64 } else { 4u64 }) == 1 { damage = 2 }
+    if gun == PIKE && r.charge >= 0.98 { damage = if rank == 2 { 7 } else { 5 } }
+    if r.boon[7] > 0 && r.rounds == r.mag() { damage += r.boon[7].to_i64() * spec.damage }
+    r.charge = 0.0
+    r.began = true
+    r.attempts += 1
+    r.rounds -= 1
+    r.recoil = if gun == HORNET { 0.46 } else { 1.0 }
+    r.ready = spec.delay / (1.0 + 0.21 * r.boon[0].to_f32())
+    r.arena.cue(FIRE,origin,gun)
+    let before = r.kills
+    let good = r.shoot(mut p,origin,dir,damage,gun,rank,margin)
+    if gun == CHOIR {
+        let right = dir.cross(math.Vec3.Y).normalize_or_zero()
+        let up = right.cross(dir)
+        let count: u64 = if rank == 2 { 8 } else { 6 }
+        let width: f32 = if rank >= 1 { 0.058 } else { 0.097 }
+        for i in 0..count {
+            let angle = i.to_f32() * 6.283185 / count.to_f32()
+            let offset = right.scale(angle.cos()).add(up.scale(angle.sin())).scale(width)
+            if r.shoot(mut p,origin,dir.add(offset).normalize_or_zero(),damage,gun,rank,0.01) { good = true }
+        }
+    }
+    if gun == ECHO {
+        r.echoes[0] = Echo { wait: if rank > 0 { 0.12 } else { 0.23 },start: origin,dir,damage }
+        if rank == 2 { r.echoes[1] = Echo { wait: 0.25,start: origin,dir,damage } }
+    }
+    if good { r.hits += 1 } else { r.streak = 0 }
+    if r.kills >= before + 3 { r.award(mut p,3) }
+    if r.rounds == 0 && p.options[OPT_RELOAD] == 1 { r.reload() }
+    if r.hp <= 0 { r.finish(mut p,false) }
+    else if r.arena.left() == 0 { r.finish(mut p,true) }
+}

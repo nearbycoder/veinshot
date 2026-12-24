@@ -1,0 +1,218 @@
+/// A solid from a flat picture: the subject's outline, blown up like a balloon and shaped by how near
+/// each part of it looked.
+namespace bxr.geo
+
+/// What a picture says about a shape, at the corners of a grid whose rows go down from its top. The
+/// corners around the edge must be empty.
+pub struct Relief {
+    pub wide: u64
+    pub high: u64
+    /// How much of each corner is inside, 0 to 255. The outline runs where it is half.
+    pub inside: [u8]
+    /// How near it is, 0 to 255 from the farthest part to the nearest.
+    pub near: [u8]
+    /// How far `near` pushes: 0 for a flat thing, 1 for one as deep as its picture's whole scene.
+    pub strength: f32
+    /// Where the front's picture is in the texture, and the back's: left, top, right, bottom.
+    pub front: math.Vec4
+    pub back: math.Vec4
+}
+
+/// Rounds of the relaxation that finds the bulge. It is over-relaxed, so this many are enough for the
+/// widest grid used here to be within a hundredth of the end.
+const ROUNDS: u64 = 90
+/// A corner this close to the outline would make slivers.
+const LEAST: f32 = 0.12
+
+/// The solid, one metre along the longer side of its outline and centred on it, facing +Z.
+///
+/// The bulge h solves h_xx + h_yy = -1 with h = 0 on the outline, so 2 * sqrt(h) is exactly a ball for a
+/// disc, a rod for a strip, and smooth in between. The back lies on the surface that the outline alone
+/// would span, so a nearer nose pushes out in front and doesn't leave a hollow behind.
+pub fn inflate(r: Relief) -> Mesh {
+    let w = r.wide
+    let h = r.high
+    let n = w * h
+    let m = Mesh.new()
+    if w < 3 || h < 3 || r.inside.len < n || r.near.len < n { return move m }
+    let field: Vec<f32> = Vec.filled(n, 0.0f32)
+    let count: u64 = 0
+    let lo = math.Vec2.new(w.to_f32(), h.to_f32())
+    let hi = math.Vec2.ZERO
+    for y in 1..h - 1 { for x in 1..w - 1 {
+        let v = r.inside[y * w + x].to_f32() / 127.5 - 1.0
+        field[y * w + x] = if v > 0.0 { std.f32.max(v, 0.02) } else { 0.0 }
+        if v <= 0.0 { continue }
+        count += 1
+        lo = lo.min(math.Vec2.new(x.to_f32() - 0.5, y.to_f32() - 0.5))
+        hi = hi.max(math.Vec2.new(x.to_f32() + 0.5, y.to_f32() + 0.5))
+    } }
+    if count == 0 { return move m }
+    // How far along each edge out of the inside the outline is, in cells.
+    let across: Vec<f32> = Vec.filled(n, 1.0f32)
+    let down: Vec<f32> = Vec.filled(n, 1.0f32)
+    for y in 0..h { for x in 0..w {
+        let i = y * w + x
+        if x + 1 < w { across[i] = crossing(r.inside[i], r.inside[i + 1]) }
+        if y + 1 < h { down[i] = crossing(r.inside[i], r.inside[i + w]) }
+    } }
+    let size = hi.sub(lo)
+    let unit = 1.0 / std.f32.max(size.x, size.y)
+    let depth = r.strength * 0.42 * std.f32.min(size.x, size.y)
+    let bulge: Vec<f32> = Vec.filled(n, 0.0f32)
+    let base: Vec<f32> = Vec.filled(n, 0.0f32)
+    let near: Vec<f32> = Vec.filled(n, 0.0f32)
+    for i in 0..n { near[i] = (r.near[i].to_f32() / 255.0 - 0.5) * depth; base[i] = near[i] }
+    relax(field, across, down, near, w, h, 1.0, mut bulge)
+    relax(field, across, down, near, w, h, 0.0, mut base)
+
+    // Corners first, then the outline's points, each once for the front and once for the back.
+    let at: Vec<u32> = Vec.filled(n, NOWHERE)
+    let on_across: Vec<u32> = Vec.filled(n, NOWHERE)
+    let on_down: Vec<u32> = Vec.filled(n, NOWHERE)
+    m.verts.reserve(count * 2 * bxr.abi.VERTEX_STRIDE + count * 4)
+    m.indices.reserve(count * 14)
+    let mid = lo.add(hi).scale(0.5)
+    let place = Placing { mid, unit, wide: (w - 1).to_f32(), high: (h - 1).to_f32(), front: r.front, back: r.back }
+    for y in 0..h { for x in 0..w {
+        let i = y * w + x
+        let here = field[i] > 0.0
+        if here {
+            let round = 2.0 * std.f32.sqrt(std.f32.max(bulge[i], 0.0))
+            let forward = std.f32.max(near[i] - base[i], -0.6 * round)
+            at[i] = place.pair(mut m, x.to_f32(), y.to_f32(), base[i] + 0.72 * round + forward, base[i] - 0.6 * round)
+        }
+        if x + 1 < w { if here != (field[i + 1] > 0.0) {
+            let t = across[i]
+            let z = if here { near[i] } else { near[i + 1] }
+            on_across[i] = place.pair(mut m, x.to_f32() + t, y.to_f32(), z, z)
+        } }
+        if y + 1 < h { if here != (field[i + w] > 0.0) {
+            let t = down[i]
+            let z = if here { near[i] } else { near[i + w] }
+            on_down[i] = place.pair(mut m, x.to_f32(), y.to_f32() + t, z, z)
+        } }
+    } }
+
+    for y in 0..h - 1 { for x in 0..w - 1 {
+        let i = y * w + x
+        let a = at[i]
+        let b = at[i + 1]
+        let c = at[i + w + 1]
+        let d = at[i + w]
+        let kind = (if a != NOWHERE { 1u32 } else { 0 }) | (if b != NOWHERE { 2u32 } else { 0 }) | (if c != NOWHERE { 4u32 } else { 0 }) | (if d != NOWHERE { 8u32 } else { 0 })
+        if kind == 0 { continue }
+        // Two corners across from each other: joined if the middle of the cell is inside.
+        let middle = r.inside[i].to_u32() + r.inside[i + 1].to_u32() + r.inside[i + w].to_u32() + r.inside[i + w + 1].to_u32() >= 510
+        if (kind == 5 || kind == 10) && !middle {
+            if kind == 5 {
+                both(mut m, a, on_across[i], on_down[i])
+                both(mut m, c, on_across[i + w], on_down[i + 1])
+            } else {
+                both(mut m, b, on_down[i + 1], on_across[i])
+                both(mut m, d, on_down[i], on_across[i + w])
+            }
+            continue
+        }
+        // Round the cell clockwise as the picture shows it, by whichever of its eight points are there.
+        let ring = [a, on_across[i], b, on_down[i + 1], c, on_across[i + w], d, on_down[i]]
+        let first = NOWHERE
+        let last = NOWHERE
+        for k in 0..8u64 {
+            let p = ring[k]
+            if p == NOWHERE { continue }
+            if first == NOWHERE { first = p } else if last == NOWHERE { last = p } else {
+                both(mut m, first, last, p)
+                last = p
+            }
+        }
+    } }
+    smooth(mut m)
+    m
+}
+
+const NOWHERE: u32 = 0xffff_ffff
+
+/// Where between two corners the outline is, from the first.
+priv fn crossing(a: u8, b: u8) -> f32 {
+    let p = a.to_f32() - 127.5
+    let q = b.to_f32() - 127.5
+    if (p > 0.0) == (q > 0.0) { return 1.0 }
+    std.f32.clamp(p / (p - q), LEAST, 1.0 - LEAST)
+}
+
+/// Solves v_xx + v_yy = -`load` inside, where `v` is zero on the outline if there is a load and `rim`
+/// if there isn't. An edge that the outline cuts counts with its true length, or the steps of the grid
+/// would show along the edge.
+priv fn relax(field: [f32], across: [f32], down: [f32], rim: [f32], w: u64, h: u64, load: f32, mut v: [f32]) {
+    let held = load == 0.0
+    let speed: f32 = 2.0 / (1.0 + std.f32.sin(3.14159 / std.num.max(w, h).to_f32()))
+    for _ in 0..ROUNDS {
+        for y in 1..h - 1 { for x in 1..w - 1 {
+            let i = y * w + x
+            if field[i] <= 0.0 { continue }
+            let l: f32 = 1.0
+            let r: f32 = 1.0
+            let u: f32 = 1.0
+            let d: f32 = 1.0
+            let edge = if held { rim[i] } else { 0.0 }
+            let vl = edge
+            let vr = edge
+            let vu = edge
+            let vd = edge
+            if field[i - 1] > 0.0 { vl = v[i - 1] } else { l = 1.0 - across[i - 1] }
+            if field[i + 1] > 0.0 { vr = v[i + 1] } else { r = across[i] }
+            if field[i - w] > 0.0 { vu = v[i - w] } else { u = 1.0 - down[i - w] }
+            if field[i + w] > 0.0 { vd = v[i + w] } else { d = down[i] }
+            let sum = 2.0 * ((vl / l + vr / r) / (l + r) + (vu / u + vd / d) / (u + d)) + load
+            let to = sum / (2.0 / (l * r) + 2.0 / (u * d))
+            v[i] += speed * (to - v[i])
+        } }
+    }
+}
+
+priv struct Placing { mid: math.Vec2, unit: f32, wide: f32, high: f32, front: math.Vec4, back: math.Vec4 }
+
+/// The front's vertex and right after it the back's. Returns the front's.
+priv fn Placing.pair(s: Placing, mut m: Mesh, x: f32, y: f32, front: f32, back: f32) -> u32 {
+    let u = x / s.wide
+    let v = y / s.high
+    let px = (x - s.mid.x) * s.unit
+    let py = (s.mid.y - y) * s.unit
+    let i = m.vertex(math.Vec3.new(px, py, front * s.unit), math.Vec3.ZERO, s.front.x + (s.front.z - s.front.x) * u, s.front.y + (s.front.w - s.front.y) * v)
+    let _ = m.vertex(math.Vec3.new(px, py, back * s.unit), math.Vec3.ZERO, s.back.x + (s.back.z - s.back.x) * u, s.back.y + (s.back.w - s.back.y) * v)
+    i
+}
+
+/// A triangle in front, given clockwise as the picture shows it, and the same one behind.
+priv fn both(mut m: Mesh, a: u32, b: u32, c: u32) {
+    m.triangle(a, c, b)
+    m.triangle(a + 1, b + 1, c + 1)
+}
+
+/// Normals from the faces around each point. The front and the back share theirs along the outline.
+priv fn smooth(mut m: Mesh) {
+    let n = m.vertex_count()
+    let sum: Vec<math.Vec3> = Vec.filled(n, math.Vec3.ZERO)
+    for t in 0..m.triangle_count() {
+        let a = m.indices[t * 3].to_u64()
+        let b = m.indices[t * 3 + 1].to_u64()
+        let c = m.indices[t * 3 + 2].to_u64()
+        let p = m.position(a)
+        // As long as the face is large, so a sliver has little to say.
+        let face = m.position(b).sub(p).cross(m.position(c).sub(p))
+        sum[a] = sum[a].add(face)
+        sum[b] = sum[b].add(face)
+        sum[c] = sum[c].add(face)
+    }
+    for i in 0..n / 2 {
+        let f = i * 2
+        if m.position(f) == m.position(f + 1) {
+            let all = sum[f].add(sum[f + 1])
+            sum[f] = all
+            sum[f + 1] = all
+        }
+        m.set_normal(f, sum[f].try_normalize() ?? math.Vec3.Z)
+        m.set_normal(f + 1, sum[f + 1].try_normalize() ?? math.Vec3.NEG_Z)
+    }
+}

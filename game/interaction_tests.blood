@@ -1,0 +1,172 @@
+namespace veinshot
+
+priv fn vr_frame(mut w: bxr.World, mut g: Game, target: math.Vec3, trigger: bool, secondary: bool = false, eye_y: f32 = 1.55) {
+    let input: [f32; 1024] = [0.0f32; 1024]
+    input[bxr.abi.IN_MODE] = bxr.abi.MODE_VR.to_f32()
+    input[bxr.abi.IN_DT] = 1.0 / 90.0
+    input[bxr.abi.IN_VIEW_COUNT] = 2.0
+    input[bxr.abi.IN_HEAD+1] = eye_y
+    input[bxr.abi.IN_HEAD+6] = 1.0
+    let h = bxr.abi.IN_HANDS + bxr.abi.HAND_STRIDE
+    input[h] = bxr.abi.HAND_CONTROLLER.to_f32()
+    input[h+bxr.abi.HAND_TRACKED] = (bxr.abi.TRACKED_AIM | bxr.abi.TRACKED_GRIP).to_f32()
+    if trigger { input[h+bxr.abi.HAND_TRIGGER] = 1.0 }
+    if secondary { input[h+bxr.abi.HAND_BUTTONS] = bxr.abi.BTN_SECONDARY.to_f32() }
+    let from = v(0.15,eye_y-0.24,-0.175)
+    let dir = target.sub(w.rig.point_to_world(from)).normalize_or_zero()
+    let rot = w.rig.rot().conjugate().mul(math.Quat.from_rotation_arc(math.Vec3.NEG_Z,dir))
+    for id in [bxr.abi.HAND_AIM,bxr.abi.HAND_GRIP] {
+        let start = h+id
+        input[start] = from.x
+        input[start+1] = from.y
+        input[start+2] = from.z
+        input[start+3] = rot.x
+        input[start+4] = rot.y
+        input[start+5] = rot.z
+        input[start+6] = rot.w
+    }
+    let f = bxr.input.Frame.decode(input)
+    w.rig.apply(mut f)
+    w.begin()
+    update(mut g,mut w,f)
+
+}
+
+test "XR menu selections do not shoot on arrival and recenter maintains seated height" {
+    let w = bxr.World.new()
+    let g = setup(mut w)
+    let rest = v(0.0,1.5,-5.0)
+    for i in 0..16u64 { vr_frame(mut w,mut g,rest,false,false,1.11) }
+    assert g.desk.state == LOBBY
+    assert (g.desk.anchor.y - 1.55).abs() < 0.001
+    let target = g.desk.place.point(v(-0.29,0.197,0.052))
+    for i in 0..12u64 { vr_frame(mut w,mut g,target,true,false,1.11) }
+    assert g.run.state == PLAY
+    assert g.run.attempts == 0
+    assert g.desk.state == PLAY
+    for i in 0..7u64 { vr_frame(mut w,mut g,rest,false,false,1.11) }
+    let at = g.run.arena.pieces[0].pos
+    for i in 0..6u64 { vr_frame(mut w,mut g,at,true,false,1.11) }
+    assert g.run.attempts == 1
+    assert g.run.hits == 1
+    for i in 0..5u64 { vr_frame(mut w,mut g,rest,false,true,1.11) }
+    assert g.run.state == PAUSE
+    for i in 0..15u64 { vr_frame(mut w,mut g,rest,false,false,1.11) }
+    let center = g.desk.place.point(v(0.455,0.19,0.052))
+    w.rig.pos.x += 0.36
+    for i in 0..6u64 { vr_frame(mut w,mut g,center,true,false,1.11) }
+    assert w.rig.pos.x.abs() < 0.001
+    assert (g.desk.anchor.y - 1.55).abs() < 0.001
+}
+
+test "repeatedly opening the XR armory and ledger never leaves floating glyphs" {
+    let w = bxr.World.new()
+    let g = setup(mut w)
+    let at = v(0.0,1.5,-6.0)
+    vr_frame(mut w,mut g,at,false)
+    let count = w.count()
+    for i in 0..15u64 {
+        g.run.command(mut g.profile,OPEN,ARMORY+i%5)
+        vr_frame(mut w,mut g,at,false)
+        assert g.desk.state == ARMORY+i%5
+        g.run.command(mut g.profile,BROWSE,7)
+        vr_frame(mut w,mut g,at,false)
+        g.run.command(mut g.profile,BACK,0)
+        vr_frame(mut w,mut g,at,false)
+        assert w.count() == count
+    }
+}
+
+test "spending ichor at pause does not count as negative winnings" {
+    let p = Profile { coins: 11 }
+    let r = Run.new()
+    r.begin(p,CAMPAIGN,0)
+    r.command(mut p,HALT,0)
+    r.command(mut p,OPEN,ARMORY)
+    r.command(mut p,BUY,0)
+    assert p.coins == 6 && r.rank == 1
+    r.command(mut p,BACK,0)
+    r.command(mut p,BACK,0)
+    r.finish(mut p,true)
+    assert r.prize == p.coins - 6
+    r.command(mut p,AGAIN,0)
+    r.command(mut p,HALT,0)
+    r.command(mut p,OPEN,ARMORY)
+    r.command(mut p,BUY,0)
+    r.command(mut p,BACK,0)
+    r.command(mut p,BACK,0)
+    r.finish(mut p,false)
+    assert r.prize <= 2
+}
+
+test "all drafts have three distinct effective choices, even under oaths" {
+    let r = Run.new()
+    for mode in 0..4u64 {
+        r.mode = mode
+        for oath in 0..4u64 {
+            r.oath = oath
+            for day in 0..128u64 {
+                r.seed = day
+                r.draft()
+                let ids = r.offers
+                assert ids[0] != ids[1] && ids[1] != ids[2] && ids[2] != ids[0]
+                for id in ids {
+                    if mode == CAMPAIGN { assert id != 2 }
+                    if oath == 1 { assert id != 2 && id != 6 }
+                    if oath == 3 { assert id != 3 }
+                }
+            }
+        }
+    }
+}
+
+test "daily loadouts ignore saves and lock in every gameplay sub-menu" {
+    let p = Profile { coins: 50, gun: 3, levels: [3u64; 36], ranks: [2u64; 8] }
+    let q = Profile {}
+    p.options[OPT_SKILL] = 2
+    p.options[OPT_CONTRACT] = 1
+    let r = Run.new()
+    let s = Run.new()
+    for n in 0..32u64 {
+        r.command(mut p,TODAY,20000+n)
+        s.command(mut q,TODAY,20000+n)
+        r.begin(p,DAILY,0)
+        s.begin(q,DAILY,0)
+        for j in 0..5u64 {
+            assert r.skill == s.skill && r.rank == 0 && r.oath == 0 && r.hp == s.hp
+            assert r.gun == s.gun && r.room == s.room
+            r.command(mut p,CYCLE,0)
+            assert r.gun == s.gun
+            r.command(mut p,HALT,0)
+            r.command(mut p,OPEN,ARMORY)
+            assert r.state == PAUSE
+            r.command(mut p,BACK,0)
+            r.finish(mut p,true)
+            s.finish(mut q,true)
+            assert r.offers == s.offers
+            if j < 4 {
+                r.command(mut p,OPEN,ARMORY)
+                assert r.state == WON
+                r.next(p,1)
+                s.next(q,1)
+            }
+        }
+        assert r.state == FINISHED
+        r.command(mut p,HOME,0)
+        r.command(mut p,OPEN,ARMORY)
+        r.command(mut p,EQUIP,1)
+        assert p.gun == 1
+    }
+}
+
+test "the animated final keeper with its XR desk does not allocate on a steady frame" {
+    let w = bxr.World.new()
+    let g = setup(mut w)
+    g.profile.levels = [3u64; 36]
+    g.run.begin(g.profile,CAMPAIGN,35)
+    let target = v(-0.4,2.31,-7.8)
+    for i in 0..46u64 { vr_frame(mut w,mut g,target,false) }
+    let before = std.perf.heap_allocs()
+    for i in 0..181u64 { vr_frame(mut w,mut g,target,false) }
+    assert std.perf.heap_allocs() == before
+}

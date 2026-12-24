@@ -1,0 +1,137 @@
+/// Synthetic host buffers for the other tests.
+namespace bxr.input
+
+const DT: f32 = 0.0111
+
+/// A hand built from bone lengths. The index finger and the other three curl separately, and the
+/// thumb tip sits `gap` hand sizes from the index tip.
+@derive(Copy)
+struct Posed {
+    at: Pose = Pose { pos: math.Vec3.new(0.2, 1.2, -0.4), rot: math.Quat.IDENTITY }
+    /// 1 is an adult's.
+    scale: f32 = 1.0
+    index: f32 = 0.4
+    rest: f32 = 0.3
+    gap: f32 = 0.6
+    thumb_up: bool = false
+}
+
+const RELAXED: Posed = Posed {}
+
+fn blank() -> Vec<f32> {
+    let b: Vec<f32> = Vec.filled(bxr.abi.IN_WORDS, 0.0)
+    b[bxr.abi.IN_DT] = DT
+    b[bxr.abi.IN_VIEW_COUNT] = 2.0
+    b[bxr.abi.IN_MODE] = 1.0
+    put(mut b, bxr.abi.IN_HEAD, Pose { pos: math.Vec3.new(0.0, 1.6, 0.0), rot: math.Quat.IDENTITY })
+    b
+}
+
+fn put(mut b: Vec<f32>, at: u64, p: Pose) {
+    b[at] = p.pos.x
+    b[at + 1] = p.pos.y
+    b[at + 2] = p.pos.z
+    b[at + 3] = p.rot.x
+    b[at + 4] = p.rot.y
+    b[at + 5] = p.rot.z
+    b[at + 6] = p.rot.w
+}
+
+fn hand_word(hand: u64) -> u64 { bxr.abi.IN_HANDS + hand * bxr.abi.HAND_STRIDE }
+
+fn put_joint(mut b: Vec<f32>, hand: u64, joint: u64, h: Posed, local: math.Vec3) {
+    // Built as a right hand, palm down and fingers along -Z.
+    let p = math.Vec3.new(local.x * side(hand), local.y, local.z).scale(h.scale)
+    let at = hand_word(hand) + bxr.abi.HAND_JOINTS + joint * bxr.abi.JOINT_STRIDE
+    put(mut b, at, Pose { pos: h.at.point(p), rot: h.at.rot })
+    b[at + 7] = 0.008
+}
+
+fn put_hand(mut b: Vec<f32>, hand: u64, h: Posed) {
+    let at = hand_word(hand)
+    b[at + bxr.abi.HAND_KIND] = 2.0
+    b[at + bxr.abi.HAND_TRACKED] = 5.0
+    put(mut b, at + bxr.abi.HAND_GRIP, h.at)
+    put_joint(mut b, hand, JOINT_WRIST, h, math.Vec3.ZERO)
+    let across: [f32; 4] = [-0.03, 0.0, 0.02, 0.04]
+    let tip = math.Vec3.ZERO
+    for i in 0..4u64 {
+        let curl = if i == 0 { h.index } else { h.rest }
+        let p = math.Vec3.new(across[i], 0.0, -0.095)
+        let first = 5 + i * 5
+        put_joint(mut b, hand, first, h, math.Vec3.new(across[i], 0.0, -0.03))
+        put_joint(mut b, hand, first + 1, h, p)
+        let bends: [f32; 3] = [1.4, 1.7, 0.8]
+        let lengths: [f32; 3] = [0.045, 0.027, 0.022]
+        let angle: f32 = 0.0
+        for k in 0..3u64 {
+            angle += bends[k] * curl
+            p = p.add(math.Vec3.new(0.0, -std.f32.sin(angle), -std.f32.cos(angle)).scale(lengths[k]))
+            put_joint(mut b, hand, first + 2 + k, h, p)
+        }
+        if i == 0 { tip = p }
+    }
+    let base = math.Vec3.new(-0.03, -0.01, -0.02)
+    let end = if h.thumb_up { math.Vec3.new(-0.035, 0.08, -0.05) } else { tip.add(math.Vec3.new(0.0, -h.gap * 0.095, 0.0)) }
+    for k in 0..4u64 { put_joint(mut b, hand, 1 + k, h, base.lerp(end, k.to_f32() / 3.0)) }
+}
+
+fn put_controller(mut b: Vec<f32>, hand: u64, at: Pose, trigger: f32, squeeze: f32) {
+    let w = hand_word(hand)
+    b[w + bxr.abi.HAND_KIND] = 1.0
+    b[w + bxr.abi.HAND_TRACKED] = 3.0
+    b[w + bxr.abi.HAND_TRIGGER] = trigger
+    b[w + bxr.abi.HAND_SQUEEZE] = squeeze
+    put(mut b, w + bxr.abi.HAND_GRIP, at)
+    put(mut b, w + bxr.abi.HAND_AIM, at)
+}
+
+fn put_pointer(mut b: Vec<f32>, i: u64, at: Pose) {
+    b[bxr.abi.IN_POINTERS + i * bxr.abi.POINTER_STRIDE] = 1.0
+    put(mut b, bxr.abi.IN_POINTERS + i * bxr.abi.POINTER_STRIDE + 1, at)
+}
+
+fn clear_pointer(mut b: Vec<f32>, i: u64) { b[bxr.abi.IN_POINTERS + i * bxr.abi.POINTER_STRIDE] = 0.0 }
+
+fn clear_hand(mut b: Vec<f32>, hand: u64) {
+    b[hand_word(hand) + bxr.abi.HAND_KIND] = 0.0
+    b[hand_word(hand) + bxr.abi.HAND_TRACKED] = 0.0
+}
+
+@derive(Copy)
+struct Noise { state: u64 }
+
+/// Uniform in -1..1.
+@overflow(wrap)
+fn Noise.next(mut n: Noise) -> f32 {
+    n.state = n.state * 6364136223846793005 + 1442695040888963407
+    ((n.state >> 40).to_f32() / 8388608.0) - 1.0
+}
+
+fn Noise.vec(mut n: Noise, size: f32) -> math.Vec3 {
+    let x = n.next()
+    let y = n.next()
+    let z = n.next()
+    math.Vec3.new(x, y, z).scale(size)
+}
+
+/// How often each edge fired.
+@derive(Copy, Eq)
+struct Edges { select_down: u32 = 0, select_up: u32 = 0, grab_down: u32 = 0, grab_up: u32 = 0, cancelled: u32 = 0 }
+
+fn one(b: bool) -> u32 { if b { 1 } else { 0 } }
+
+/// Runs one frame and counts the edges of hand `hand`.
+fn tick(mut t: Tracker, b: Vec<f32>, hand: u64, mut e: Edges) {
+    t.update(Frame.decode(b))
+    let h = t.hands[hand]
+    e.select_down += one(h.select.down)
+    e.select_up += one(h.select.up)
+    e.grab_down += one(h.grab.down)
+    e.grab_up += one(h.grab.up)
+    e.cancelled += one(h.grab.cancelled)
+}
+
+fn run(mut t: Tracker, b: Vec<f32>, hand: u64, mut e: Edges, frames: u64) {
+    for _ in 0..frames { tick(mut t, b, hand, mut e) }
+}

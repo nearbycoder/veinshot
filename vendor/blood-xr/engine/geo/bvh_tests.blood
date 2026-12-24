@@ -1,0 +1,120 @@
+namespace bxr.geo
+
+/// The slow answer: every triangle, one at a time, through a tree of one leaf each.
+fn brute(leaves: Vec<Bvh>, ray: math.Ray, max: f32) -> Option<Hit> {
+    let best: Option<Hit> = .None
+    for i in 0..leaves.len() {
+        if leaves[i].raycast(ray, max) is .Some(h) {
+            let nearer = match best { .Some(b) => h.t < b.t, .None => true }
+            if nearer { best = .Some(Hit { triangle: i.to_u32(), ..h }) }
+        }
+    }
+    best
+}
+
+fn random3(seed: u32, i: u64) -> math.Vec3 {
+    let k = i.to_i32()
+    math.Vec3.new(unit(hash2(seed, k, 0)), unit(hash2(seed, k, 1)), unit(hash2(seed, k, 2))).scale(2.0).sub(math.Vec3.ONE)
+}
+
+/// Compares the tree with the slow answer for random rays, and returns how many hit.
+fn agree(m: Mesh, spread: f32, rays: u64, seed: u32) -> u64 needs { std.test.Asserts } {
+    let tree = Bvh.build(m)
+    let leaves: Vec<Bvh> = []
+    for t in 0..m.triangle_count() {
+        let one = Mesh.new()
+        for k in 0..3u64 {
+            let i = m.indices[t * 3 + k].to_u64()
+            let uv = m.uv(i)
+            one.indices.push(one.vertex(m.position(i), m.normal(i), uv.x, uv.y))
+        }
+        leaves.push(Bvh.build(one))
+    }
+    let hits: u64 = 0
+    for i in 0..rays {
+        let from = random3(seed, i * 2).scale(spread)
+        let dir = random3(seed, i * 2 + 1)
+        // Some rays run exactly along an axis, where one over the direction is infinite.
+        if i % 5 == 0 { dir = math.Vec3.new(0.0, dir.y, 0.0) }
+        if i % 7 == 0 { dir = math.Vec3.new(dir.x, 0.0, dir.z) }
+        // Some start in the plane of a vertex, so they skim box sides and shared edges.
+        if i % 3 == 0 { from = math.Vec3.new(m.position(i % m.vertex_count()).x, from.y, m.position(i % m.vertex_count()).z) }
+        let max = if i % 4 == 0 { spread } else { std.f32.INFINITY }
+        let ray = math.Ray.new(from, dir)
+        let got = tree.raycast(ray, max)
+        let want = brute(leaves, ray, max)
+        assert got.is_some() == want.is_some()
+        if want is .Some(w) && got is .Some(g) {
+            // Neighbours can be equally near once rounded to 32 bits. Then either will do, as long as
+            // the tree's triangle really is hit there.
+            assert g.t == w.t
+            assert leaves[g.triangle.to_u64()].raycast(ray, max) == .Some(Hit { triangle: 0, ..g })
+        }
+        if got is .Some(h) {
+            hits += 1
+            assert h.t >= 0.0 && h.t <= max
+            assert (h.normal.length() - 1.0).abs() < 0.0001
+        }
+    }
+    hits
+}
+
+test "the tree finds the same hit as trying every triangle" {
+    assert agree(rock(4, 1.0), 1.5, 2000, 1) > 400
+    assert agree(torus(1.0, 0.3, 16, 8), 1.5, 2000, 2) > 400
+    assert agree(terrain(4.0, 12, { x, z => fbm2(2, x, z) }), 2.0, 2000, 3) > 300
+    // Flat boxes, and many triangles with one centre.
+    let stack = quad(1.0, 1.0)
+    for _ in 0..20u64 { stack.append(cuboid(math.Vec3.ONE)) }
+    assert agree(stack, 1.0, 1000, 4) > 300
+}
+
+test "a ray hits a known place" {
+    let wall = Bvh.build(quad(2.0, 2.0))
+    let .Some(h) = wall.raycast(math.Ray.new(math.Vec3.new(0.5, -0.5, 3.0), math.Vec3.NEG_Z)) else { assert false; return }
+    assert h.t == 3.0 && h.normal == math.Vec3.Z
+    assert h.uv.distance(math.Vec2.new(0.75, 0.25)) < 0.0001
+    // From behind, the normal still belongs to the wall. A longer direction makes a shorter `t`.
+    let .Some(back) = wall.raycast(math.Ray.new(math.Vec3.new(0.5, -0.5, -3.0), math.Vec3.new(0.0, 0.0, 2.0))) else { assert false; return }
+    assert back.t == 1.5 && back.normal == math.Vec3.Z
+    assert wall.raycast(math.Ray.new(math.Vec3.new(0.5, -0.5, 3.0), math.Vec3.NEG_Z), 2.9).is_none()
+    assert wall.raycast(math.Ray.new(math.Vec3.new(0.5, -0.5, 3.0), math.Vec3.Z)).is_none()
+    assert Bvh.build(Mesh.new()).raycast(math.Ray.new(math.Vec3.ZERO, math.Vec3.Z)).is_none()
+}
+
+test "no ray slips out of a closed mesh" {
+    // From inside, every ray has to hit, even aimed straight at a vertex or along an edge.
+    let m = icosphere(1.0, 3)
+    let tree = Bvh.build(m)
+    for i in 0..m.vertex_count() {
+        assert tree.raycast(math.Ray.new(math.Vec3.ZERO, m.position(i))).is_some()
+        let j = (i * 7 + 1) % m.vertex_count()
+        assert tree.raycast(math.Ray.new(math.Vec3.new(0.1, 0.2, 0.05), m.position(i).add(m.position(j)))).is_some()
+    }
+}
+
+test "casting rays doesn't allocate" {
+    let tree = Bvh.build(rock(1, 1.0, 3))
+    let rays: Vec<math.Ray> = []
+    for i in 0..200u64 { rays.push(math.Ray.new(random3(1, i).scale(2.0), random3(2, i))) }
+    let before = std.perf.heap_allocs()
+    let hits: u64 = 0
+    for r in rays { if tree.raycast(r).is_some() { hits += 1 } }
+    let after = std.perf.heap_allocs()
+    assert after == before
+    assert hits > 10
+}
+
+/// 200 rays from above onto 8192 triangles of ground, which is what teleporting does each frame.
+pub fn bench_raycast_terrain(mut b: std.perf.Bencher) -> u64 {
+    let tree = Bvh.build(terrain(40.0, 64, { x, z => fbm2(7, x * 0.1, z * 0.1) * 2.0 }))
+    let hits: u64 = 0
+    while b.step() {
+        for i in 0..200u64 {
+            let a = random3(1, i)
+            let ray = math.Ray.new(math.Vec3.new(a.x * 18.0, 3.0, a.z * 18.0), random3(2, i).sub(math.Vec3.new(0.0, 1.5, 0.0)))
+            if tree.raycast(ray).is_some() { hits = hits.wrapping_add(1) }
+        }
+    }
+    hits
+}

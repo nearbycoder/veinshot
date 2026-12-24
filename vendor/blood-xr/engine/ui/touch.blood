@@ -1,0 +1,261 @@
+/// Hands on panels. A pointer is a ray with a trigger; a poke is a fingertip. Each hand has its own
+/// slot, so two can use one panel at once.
+namespace bxr.ui
+
+@derive(Copy, Eq)
+pub enum Event {
+    /// A pointer or finger came over a control.
+    Hover { id: Id }
+    /// A control went down. A button's action waits for `Click`.
+    Press { id: Id }
+    /// A button was let go under a pointer, or pushed in by a finger.
+    Click { id: Id }
+    Toggle { id: Id, on: bool }
+    /// A slider moved to `value`.
+    Slide { id: Id, value: f32 }
+}
+
+pub fn Event.id(e: Event) -> Id {
+    match e {
+        .Hover(id) => id
+        .Press(id) => id
+        .Click(id) => id
+        .Toggle { id, .. } => id
+        .Slide { id, .. } => id
+    }
+}
+
+/// Fingers closer than this to the controls light them up.
+const NEAR: f32 = 0.04
+/// How far a finger may slide off a control before letting it go.
+const SLOP: f32 = 0.010
+/// A fingertip that moved further than this in a frame was lost and found, not pushed.
+const JUMP: f32 = 0.15
+
+@derive(Copy)
+struct Pointer {
+    fed: bool = false
+    down: bool = false
+    over: u32 = 0xffff_ffff
+    held: u32 = 0xffff_ffff
+}
+
+@derive(Copy)
+struct Poke {
+    fed: bool = false
+    /// Where the tip was last frame, in the panel's space.
+    at: math.Vec3 = math.Vec3.ZERO
+    seen: bool = false
+    /// The tip has been in front of the controls since it last went past them.
+    front: bool = false
+    over: u32 = 0xffff_ffff
+    held: u32 = 0xffff_ffff
+    fired: bool = false
+}
+
+/// What the hands ask of one control.
+@derive(Copy)
+struct Touch { glow: f32, sink: f32, held: bool }
+
+/// A place in the world, in the panel's own space.
+pub fn Panel.local(p: Panel, at: math.Vec3) -> math.Vec3 {
+    p.pose.rot.conjugate().mul_vec3(at.sub(p.pose.pos)).scale(1.0 / p.zoom)
+}
+
+/// The control at a point of the panel, or `NONE`.
+priv fn Panel.control_at(p: Panel, x: f32, y: f32, slop: f32) -> u32 {
+    let found = NONE
+    // Later elements are in front of earlier ones.
+    for i in 0..p.elems.len() {
+        if p.inside(i.to_u32(), x, y, slop) { found = i.to_u32() }
+    }
+    found
+}
+
+priv fn Panel.inside(p: Panel, i: u32, x: f32, y: f32, slop: f32) -> bool {
+    let e = p.elems[i.to_u64()]
+    e.touchable() && e.enabled && !e.gone && (x - e.x).abs() <= e.w * 0.5 + slop && (y - e.y).abs() <= e.h * 0.5 + slop
+}
+
+/// Where a ray from the front meets the panel's controls, in its own space, with the distance in z.
+priv fn Panel.strike(p: Panel, origin: math.Vec3, dir: math.Vec3) -> Option<math.Vec3> {
+    let o = p.local(origin)
+    let d = p.pose.rot.conjugate().mul_vec3(dir.normalize_or_zero())
+    if o.z <= RAISE || d.z > -0.0001 { return .None }
+    let t = (RAISE - o.z) / d.z
+    .Some(math.Vec3.new(o.x + d.x * t, o.y + d.y * t, t * p.zoom))
+}
+
+/// How far along a ray the panel is, for drawing a cursor and for choosing the nearest of several
+/// panels. None from behind or past the edge.
+pub fn Panel.hit(p: Panel, origin: math.Vec3, dir: math.Vec3) -> Option<f32> {
+    if !p.shown() { return .None }
+    let .Some(at) = p.strike(origin, dir) else { return .None }
+    if at.x.abs() > p.elems[0].w * 0.5 || at.y.abs() > p.elems[0].h * 0.5 { return .None }
+    .Some(at.z)
+}
+
+/// [`Panel.pointer_from`] for a single pointer.
+pub fn Panel.pointer(mut p: Panel, origin: math.Vec3, dir: math.Vec3, pressed: bool) -> Option<Event> {
+    p.pointer_from(0, origin, dir, pressed)
+}
+
+/// Aims ray `slot` (0 to 3) at the panel, with its trigger down or up. Call it every frame the ray
+/// exists, even while it points elsewhere. Buttons and toggles act when the trigger comes up over
+/// them, so sliding off first cancels. For a pinch that vanishes when it ends, call once more with
+/// the last ray and `pressed` false.
+pub fn Panel.pointer_from(mut p: Panel, slot: u64, origin: math.Vec3, dir: math.Vec3, pressed: bool) -> Option<Event> {
+    let s = p.pointers[slot]
+    let was = s
+    s.fed = true
+    s.down = pressed
+    if !p.shown() { p.pointers[slot] = s; return .None }
+    let at = p.strike(origin, dir)
+    s.over = if at is .Some(v) { p.control_at(v.x, v.y, 0.0) } else { NONE }
+    let out: Option<Event> = .None
+    if s.held != NONE {
+        let sliding = p.elems[s.held.to_u64()].kind == .Slider
+        if sliding {
+            if at is .Some(v) { out = p.slide_to(s.held, v.x) }
+        } else if !pressed && s.over == s.held {
+            out = p.act(s.held)
+        }
+        if !pressed { s.held = NONE }
+    } else if s.over != NONE && pressed && !was.down {
+        s.held = s.over
+        out = .Some(.Press(Id { raw: s.over }))
+        if p.elems[s.over.to_u64()].kind == .Slider {
+            if at is .Some(v) {
+                let moved = p.slide_to(s.over, v.x)
+                if moved.is_some() { out = moved }
+            }
+        }
+    } else if s.over != NONE && !pressed && (s.over != was.over || was.down) {
+        out = .Some(.Hover(Id { raw: s.over }))
+    }
+    p.pointers[slot] = s
+    out
+}
+
+/// [`Panel.poke_from`] for a single finger.
+pub fn Panel.poke(mut p: Panel, tip: math.Vec3) -> Option<Event> { p.poke_from(0, tip) }
+
+/// Tells the panel where fingertip `slot` (0 to 3) is. Call it every frame the finger is tracked.
+/// Only a finger that comes from the front and pushes a control in by [`TRIP`] sets it off, once,
+/// until it draws back. A finger that arrives from behind or from the side does nothing.
+pub fn Panel.poke_from(mut p: Panel, slot: u64, tip: math.Vec3) -> Option<Event> {
+    let s = p.pokes[slot]
+    let was = s
+    let at = p.local(tip)
+    s.fed = true
+    s.at = at
+    if !p.shown() || !was.seen || at.distance(was.at) > JUMP {
+        p.pokes[slot] = Poke { fed: true, at, seen: true, front: at.z > RAISE }
+        return .None
+    }
+    let out: Option<Event> = .None
+    if at.z > RAISE {
+        s.front = true
+        s.held = NONE
+        s.fired = false
+        s.over = if at.z < RAISE + NEAR { p.control_at(at.x, at.y, 0.0) } else { NONE }
+        if s.over != NONE && s.over != was.over && was.held == NONE { out = .Some(.Hover(Id { raw: s.over })) }
+        p.pokes[slot] = s
+        return out
+    }
+    if s.held == NONE && s.front {
+        // Where the tip went through the tops of the controls, however fast it was going.
+        s.front = false
+        let t = (was.at.z - RAISE) / (was.at.z - at.z)
+        let through = was.at.lerp(at, std.f32.clamp(t, 0.0, 1.0))
+        s.held = p.control_at(through.x, through.y, 0.0)
+        s.over = s.held
+        if s.held != NONE { out = .Some(.Press(Id { raw: s.held })) }
+    }
+    if s.held != NONE {
+        let slider = p.elems[s.held.to_u64()].kind == .Slider
+        if slider {
+            // Sliding along a track strays, so a slider holds on until the finger draws back.
+            let moved = p.slide_to(s.held, at.x)
+            if moved.is_some() { out = moved }
+        } else if !s.fired && RAISE - at.z >= TRIP {
+            s.fired = true
+            out = p.act(s.held)
+        } else if !p.inside(s.held, at.x, at.y, SLOP) {
+            s.held = NONE
+            s.over = NONE
+        }
+    }
+    p.pokes[slot] = s
+    out
+}
+
+/// A button or toggle does its thing.
+priv fn Panel.act(mut p: Panel, i: u32) -> Option<Event> {
+    let id = Id { raw: i }
+    if !p.elems[i.to_u64()].enabled { return .None }
+    let kind = p.elems[i.to_u64()].kind
+    if kind == .Button || kind == .Handle { return .Some(.Click(id)) }
+    let on = !p.on(id)
+    p.set_on(id, on)
+    .Some(.Toggle { id, on })
+}
+
+/// Moves a slider to a place on the panel. None if it was there already.
+priv fn Panel.slide_to(mut p: Panel, i: u32, x: f32) -> Option<Event> {
+    let e = p.elems[i.to_u64()]
+    if !e.enabled { return .None }
+    let run = std.f32.max(e.w - THUMB, 0.001)
+    let k = std.f32.clamp((x - (e.x - run * 0.5)) / run, 0.0, 1.0)
+    let value = e.low + (e.high - e.low) * k
+    if value == e.value { return .None }
+    p.set_value(Id { raw: i }, value)
+    .Some(.Slide { id: Id { raw: i }, value })
+}
+
+/// Lets go of hands that weren't seen since the last update.
+fn Panel.settle(mut p: Panel) {
+    for i in 0..4u64 {
+        if p.pointers[i].fed { p.pointers[i].fed = false } else { p.pointers[i] = Pointer {} }
+        if p.pokes[i].fed { p.pokes[i].fed = false } else { p.pokes[i] = Poke {} }
+    }
+}
+
+/// Forgets every hand. `down` assumes triggers are held until they are seen up.
+fn Panel.forget(mut p: Panel, down: bool) {
+    for i in 0..4u64 {
+        p.pointers[i] = Pointer { down, fed: true }
+        p.pokes[i] = Poke {}
+    }
+}
+
+/// What the hands ask of a control right now.
+fn Panel.touch(p: Panel, i: u32) -> Touch {
+    let t = Touch { glow: if p.elems[i.to_u64()].lit { 1.0 } else { 0.0 }, sink: 0.0, held: false }
+    for s in p.pointers {
+        if s.over == i && (s.held == NONE || s.held == i) || s.held == i { t.glow = 1.0 }
+        if s.held == i && s.over == i { t.sink = std.f32.max(t.sink, RAISE * 0.6) }
+    }
+    for s in p.pokes {
+        if s.over == i || s.held == i { t.glow = 1.0 }
+        if s.held == i {
+            t.held = true
+            t.sink = std.f32.max(t.sink, std.f32.clamp(RAISE - s.at.z, 0.0, RAISE * 0.8))
+        }
+    }
+    t
+}
+
+/// Plays the sound and buzz that suit an event. `hand` is 0 or 1; anything else buzzes nothing.
+pub fn Panel.feedback(p: Panel, mut w: bxr.World, e: Event, hand: u32) {
+    let r = p.elems[e.id().raw.to_u64()]
+    let at = p.point(math.Vec3.new(r.x, r.y, r.z))
+    let buzz: f32 = match e {
+        .Hover(_) => { w.sound(bxr.abi.SND_HOVER, at, 0.15, 1.0); 0.1 }
+        .Press(_) => 0.25
+        .Click(_) => { w.sound(bxr.abi.SND_CLICK, at, 0.5, 1.0); 0.5 }
+        .Toggle { on, .. } => { w.sound(bxr.abi.SND_CLICK, at, 0.5, if on { 1.15 } else { 0.9 }); 0.5 }
+        .Slide { .. } => 0.0
+    }
+    if buzz > 0.0 && hand < 2 { w.haptic(hand, buzz, 12.0) }
+}

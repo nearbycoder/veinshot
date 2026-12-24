@@ -1,0 +1,13 @@
+.work/
+.blood/
+node_modules/
+dist/
+reports/
+*.log
+*.keystore
+*.p12
+*.pem
+*.dat
+.DS_Store
+*.apk
+*.idsig

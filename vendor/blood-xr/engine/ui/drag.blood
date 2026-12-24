@@ -1,0 +1,258 @@
+/// The arithmetic of moving something flat by hand: one hand or two, touching it or along a ray.
+/// [`Holder`] gives it hands and draws what they take hold of.
+///
+/// What a hand took hold of stays under that hand. The thing turns to face the person as it goes, and
+/// only turns away from them when a hand clearly means it to.
+namespace bxr.ui
+
+/// How far two hands or a corner can change the size, against the size it was laid out at.
+pub const SMALLEST: f32 = 0.6
+pub const LARGEST: f32 = 2.0
+
+/// Nearer to the eyes than this is inside the head, and farther than this is lost, in metres.
+const CLOSEST: f32 = 0.35
+const FARTHEST: f32 = 8.0
+/// How far to the side it can be left: 100 degrees, where a glance still finds it.
+const BESIDE: f32 = 1.75
+/// How far above the eyes.
+const OVERHEAD: f32 = 1.2
+/// Between its lowest edge and the floor.
+const CLEAR: f32 = 0.04
+
+/// A hand moved this far along its ray, in metres, makes the distance 2.7 times as long. An arm
+/// reaches from one end of a room to the other.
+const PUSH: f32 = 0.28
+/// How much longer the distance gets in a second with the stick all the way, as a power of e, and how
+/// far that turns it, in radians.
+const REEL: f32 = 1.5
+const SPIN: f32 = 1.4
+/// Wrists turn while arms move. Turning by less than this, in radians, isn't on purpose.
+const MEANT: f32 = 0.42
+/// Left nearly straight, it is straight.
+const STRAIGHT: f32 = 0.12
+
+/// Steadying what a hand holds. A ray magnifies a tremble, so it gets more.
+const BY_HAND: bxr.input.Smoothing = bxr.input.Smoothing { cutoff: 4.0, gain_pos: 40.0, gain_rot: 0.0 }
+const BY_RAY: bxr.input.Smoothing = bxr.input.Smoothing { cutoff: 1.6, gain_pos: 14.0, gain_rot: 0.0 }
+
+/// A hand that holds something, as it is this frame.
+@derive(Copy)
+struct Pull {
+    /// The fingers or the grip, or where the ray starts.
+    pos: math.Vec3 = math.Vec3.ZERO
+    rot: math.Quat = math.Quat.IDENTITY
+    /// The way the ray goes.
+    dir: math.Vec3 = math.Vec3.NEG_Z
+    /// x right, y backwards.
+    stick: math.Vec2 = math.Vec2.ZERO
+}
+
+@derive(Copy)
+struct Hold {
+    on: bool = false
+    far: bool = false
+    /// Along the ray to what it holds.
+    out: f32 = 0.0
+    /// Where the hand was last frame, from the head: walking isn't pushing.
+    was: math.Vec3 = math.Vec3.ZERO
+    /// How it was turned when it took hold.
+    rot: math.Quat = math.Quat.IDENTITY
+}
+
+@derive(Copy, Eq)
+enum Way { Move, Corner }
+
+/// Something being moved. `pose` and `size` are where it is; everything else is about the hands.
+@derive(Copy)
+struct Drag {
+    pose: bxr.input.Pose = bxr.input.Pose.IDENTITY
+    size: f32 = 1.0
+    /// How far it is turned away from facing the person, on purpose, in radians.
+    turn: f32 = 0.0
+    holds: [Hold; 2] = [Hold {}; 2]
+    way: Way = .Move
+    /// What the hands hold, or what lies between them, from its middle at size 1.
+    held: math.Vec3 = math.Vec3.ZERO
+    point: bxr.input.PoseFilter
+    want: f32 = 1.0
+    /// When the hands took hold: its size, its turn, how far apart they were and which way their line
+    /// and the person's lay.
+    size_was: f32 = 1.0
+    turn_was: f32 = 0.0
+    span: f32 = 1.0
+    line: f32 = 0.0
+    face: f32 = 0.0
+    /// For a corner, the one that stays: in the world, and from the middle at size 1.
+    anchor: math.Vec3 = math.Vec3.ZERO
+    anchor_held: math.Vec3 = math.Vec3.ZERO
+    /// Where it was when it was first taken, to tell a tap from a move.
+    from: bxr.input.Pose = bxr.input.Pose.IDENTITY
+    changed: bool = false
+}
+
+fn Drag.new() -> Drag { Drag { point: bxr.input.PoseFilter.new() } }
+
+fn Drag.on(d: Drag) -> bool { d.holds[0].on || d.holds[1].on }
+
+priv fn Drag.both(d: Drag) -> bool { d.holds[0].on && d.holds[1].on }
+
+/// Hand `i` takes hold at a point: right where it is, or `far` along its ray.
+fn Drag.take(mut d: Drag, i: u64, hands: [Pull; 2], at: math.Vec3, far: bool, head: bxr.input.Pose) {
+    if !d.on() { d.from = d.pose; d.changed = false; d.way = .Move }
+    let p = hands[i]
+    d.holds[i] = Hold { on: true, far, out: at.distance(p.pos), was: p.pos.sub(head.pos), rot: p.rot }
+    d.settle(hands, head)
+}
+
+/// Hand `i` takes one corner. The corner opposite stays where it is. Both are from the middle, at size 1.
+fn Drag.take_corner(mut d: Drag, i: u64, hands: [Pull; 2], at: math.Vec3, far: bool, head: bxr.input.Pose, opposite: math.Vec3) {
+    d.take(i, hands, at, far, head)
+    d.way = .Corner
+    d.anchor_held = opposite
+    d.anchor = d.pose.point(opposite.scale(d.size))
+    d.span = std.f32.max(d.flat(hands[i], far).distance(d.anchor), 0.05)
+}
+
+fn Drag.let_go(mut d: Drag, i: u64, hands: [Pull; 2], head: bxr.input.Pose) {
+    d.holds[i] = Hold {}
+    // The other hand keeps it exactly where it is. A tap moves nothing.
+    if d.on() { d.settle(hands, head) } else if !d.changed { d.pose = d.from }
+}
+
+/// Starts measuring from here: whoever holds it now, nothing jumps.
+priv fn Drag.settle(mut d: Drag, hands: [Pull; 2], head: bxr.input.Pose) {
+    d.way = .Move
+    let at = d.grip(hands)
+    d.held = d.pose.rot.conjugate().mul_vec3(at.sub(d.pose.pos)).scale(1.0 / d.size)
+    d.point.reset()
+    d.want = d.size
+    d.size_was = d.size
+    d.turn_was = d.turn
+    d.face = heading_to(d.pose.pos, head.pos)
+    for i in 0..2u64 { d.holds[i].rot = hands[i].rot }
+    if d.both() {
+        let line = d.end(1, hands).sub(d.end(0, hands))
+        d.span = std.f32.max(line.length(), 0.05)
+        d.line = std.f32.atan2(line.x, line.z)
+    }
+}
+
+/// Where hand `i` holds it.
+fn Drag.end(d: Drag, i: u64, hands: [Pull; 2]) -> math.Vec3 {
+    if d.holds[i].far { hands[i].pos.add(hands[i].dir.scale(d.holds[i].out)) } else { hands[i].pos }
+}
+
+/// The point that moves it: the hand's, or halfway between two.
+priv fn Drag.grip(d: Drag, hands: [Pull; 2]) -> math.Vec3 {
+    if d.both() { d.end(0, hands).lerp(d.end(1, hands), 0.5) } else { d.end(if d.holds[0].on { 0 } else { 1 }, hands) }
+}
+
+/// Where a hand is in the plane it lies in.
+priv fn Drag.flat(d: Drag, p: Pull, far: bool) -> math.Vec3 {
+    let out = d.pose.rot.mul_vec3(math.Vec3.Z)
+    let away = out.dot(p.pos.sub(d.anchor))
+    if !far { return p.pos.sub(out.scale(away)) }
+    let slope = out.dot(p.dir)
+    // Along the plane, a ray says nothing about where.
+    if slope > -0.05 { return d.pose.pos.add(d.pose.rot.mul_vec3(d.held).scale(d.size)) }
+    p.pos.add(p.dir.scale(-away / slope))
+}
+
+/// The level way from a point to the eyes, as a turn about +Y.
+priv fn heading_to(at: math.Vec3, eye: math.Vec3) -> f32 { std.f32.atan2(eye.x - at.x, eye.z - at.z) }
+
+/// How far a hand has turned about the vertical since `from`.
+priv fn twist(from: math.Quat, to: math.Quat) -> f32 {
+    let q = to.mul(from.conjugate())
+    bxr.input.wrap_angle(2.0 * std.f32.atan2(q.y, q.w))
+}
+
+/// Nothing up to `MEANT`, and from there on what is beyond it.
+priv fn beyond(a: f32) -> f32 { if a > MEANT { a - MEANT } else if a < -MEANT { a + MEANT } else { 0.0 } }
+
+/// One frame. `floor` is its height, and `low` how far the lowest edge is below the middle at size 1.
+fn Drag.step(mut d: Drag, hands: [Pull; 2], head: bxr.input.Pose, floor: f32, low: f32, dt: f32) {
+    if !d.on() { return }
+    let was = d.pose
+    let size_was = d.size
+    for i in 0..2u64 {
+        let h = d.holds[i]
+        if !h.on { continue }
+        let at = hands[i].pos.sub(head.pos)
+        if h.far && d.way == .Move {
+            let along = at.sub(h.was).dot(hands[i].dir)
+            h.out = std.f32.clamp(h.out * std.f32.exp(along / PUSH - hands[i].stick.y * REEL * dt), 0.15, FARTHEST)
+        }
+        h.was = at
+        d.holds[i] = h
+        d.turn_was -= hands[i].stick.x * SPIN * dt
+        if hands[i].stick.x != 0.0 { d.changed = true }
+        // Let go of the stick near the middle, and it is straight again.
+        if hands[i].stick.x == 0.0 && d.turn_was.abs() < STRAIGHT { d.turn_was = 0.0 }
+    }
+    let quick = 1.0 - std.f32.exp(-dt * 16.0)
+    if d.way == .Corner {
+        let i: u64 = if d.holds[0].on { 0 } else { 1 }
+        let at = d.flat(hands[i], d.holds[i].far)
+        d.want = std.f32.clamp(d.size_was * at.distance(d.anchor) / d.span, SMALLEST, LARGEST)
+        d.size += (d.want - d.size) * quick
+        d.pose.pos = lifted(d.anchor.sub(d.pose.rot.mul_vec3(d.anchor_held.scale(d.size))), floor, low * d.size)
+    } else {
+        let far = d.holds[0].far || d.holds[1].far
+        let turned: f32 = 0.0
+        if d.both() {
+            let line = d.end(1, hands).sub(d.end(0, hands))
+            d.want = std.f32.clamp(d.size_was * line.length() / d.span, SMALLEST, LARGEST)
+            if std.f32.hypot(line.x, line.z) > 0.08 { turned = bxr.input.wrap_angle(std.f32.atan2(line.x, line.z) - d.line) }
+        } else if !far {
+            let i: u64 = if d.holds[0].on { 0 } else { 1 }
+            turned = twist(d.holds[i].rot, hands[i].rot)
+        }
+        // Whoever carries it round themselves turns with it, and that isn't turning it.
+        let round = bxr.input.wrap_angle(heading_to(d.pose.pos, head.pos) - d.face)
+        d.turn = if far && !d.both() { d.turn_was } else { d.turn_was + beyond(bxr.input.wrap_angle(turned - round)) }
+        d.size += (d.want - d.size) * quick
+        let at = d.point.step(bxr.input.Pose { pos: d.grip(hands), rot: math.Quat.IDENTITY }, dt, if far { BY_RAY } else { BY_HAND }).pos
+        let want = math.Quat.from_rotation_y(d.turn).mul(facing(d.pose.pos, head.pos))
+        d.pose.rot = d.pose.rot.nlerp(want, 1.0 - std.f32.exp(-dt * 11.0)).normalize_or_identity()
+        d.pose.pos = within(at.sub(d.pose.rot.mul_vec3(d.held.scale(d.size))), head, floor, low * d.size)
+    }
+    if d.pose.pos.distance(d.from.pos) > 0.015 || (d.size - d.size_was).abs() > 0.01 || d.turn != d.turn_was { d.changed = true }
+    // A frame with a number that isn't one would lose it for good.
+    if !d.pose.pos.is_finite() || !d.pose.rot.is_finite() || !std.f32.is_finite(d.size) { d.pose = was; d.size = size_was }
+}
+
+priv fn lifted(at: math.Vec3, floor: f32, low: f32) -> math.Vec3 {
+    math.Vec3.new(at.x, std.f32.max(at.y, floor + low + CLEAR), at.z)
+}
+
+/// The nearest place to `at` where someone can find it again: not behind them, not in their head, not
+/// lost in the distance and not under the floor.
+fn within(at: math.Vec3, head: bxr.input.Pose, floor: f32, low: f32) -> math.Vec3 {
+    let d = at.sub(head.pos)
+    let ahead = bxr.input.heading(head)
+    let flat = std.f32.hypot(d.x, d.z)
+    let yaw = if flat > 0.01 { bxr.input.heading_of(d) } else { ahead }
+    let off = bxr.input.wrap_angle(yaw - ahead)
+    if off.abs() > BESIDE { yaw = ahead + std.f32.copysign(BESIDE, off) }
+    let y = std.f32.clamp(d.y, floor + low + CLEAR - head.pos.y, std.f32.max(OVERHEAD, floor + low + CLEAR - head.pos.y))
+    let least = std.f32.sqrt(std.f32.max(CLOSEST * CLOSEST - y * y, 0.0))
+    let reach = std.f32.clamp(flat, least, FARTHEST)
+    let to = std.f32.sin_cos(yaw)
+    head.pos.add(math.Vec3.new(-to.0 * reach, y, -to.1 * reach))
+}
+
+/// The person was carried through the world, and what they hold with them.
+fn Drag.carry(mut d: Drag, to: bxr.input.Rig, from: bxr.input.Rig) {
+    let turn = math.Quat.from_rotation_y(to.yaw - from.yaw)
+    d.pose = to.carry(from, d.pose)
+    d.point.carry(to, from)
+    d.anchor = to.point_to_world(from.point_to_room(d.anchor))
+    d.from = to.carry(from, d.from)
+    d.line += to.yaw - from.yaw
+    d.face += to.yaw - from.yaw
+    for i in 0..2u64 {
+        d.holds[i].was = turn.mul_vec3(d.holds[i].was)
+        d.holds[i].rot = turn.mul(d.holds[i].rot)
+    }
+}

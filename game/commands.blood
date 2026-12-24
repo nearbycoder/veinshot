@@ -1,0 +1,202 @@
+/// Stable commands for a flat button, in-world selection or native host.
+/// The state guards are shared so a stale button cannot spend or skip a room.
+namespace veinshot
+
+const BEGIN: u64 = 1
+const SERIES: u64 = 2
+const HALT: u64 = 3
+const BACK: u64 = 4
+const HOME: u64 = 5
+const AGAIN: u64 = 6
+const DRAFT: u64 = 7
+const OPEN: u64 = 8
+const BROWSE: u64 = 9
+const EQUIP: u64 = 10
+const BUY: u64 = 11
+const OPTION: u64 = 12
+const LOAD_GUN: u64 = 13
+const SLOW: u64 = 14
+const TODAY: u64 = 15
+const INSPECT: u64 = 16
+const ANGLE: u64 = 17
+const TILT: u64 = 18
+const CYCLE: u64 = 19
+const CENTER: u64 = 20
+const SOUND: u64 = 21
+
+fn Run.command(mut r: Run, mut p: Profile, code: u64, arg: u64) {
+    if code == TODAY { r.day = arg; return }
+    if code == SOUND && arg <= 10 { p.options[OPT_AUDIO] = arg; p.revision += 1; return }
+    if code == INSPECT && (r.state == LOBBY || r.state == VIEWER) && arg < WEAPONS {
+        r.state = VIEWER
+        r.gun = arg
+        return
+    }
+    if r.state == VIEWER {
+        if code == ANGLE { r.viewer_angle = arg.to_f32()*0.0001-10.0 }
+        if code == TILT { r.viewer_tilt = clamp(arg.to_f32()*0.0001-10.0,-1.0,1.0) }
+        return
+    }
+    if code == HOME {
+        r.state = LOBBY
+        r.parent = LOBBY
+        r.page = 0
+        r.arena.release(true)
+        r.gun = p.gun
+        return
+    }
+    if code == HALT && r.state == PLAY {
+        r.state = PAUSE
+        r.arena.release(true)
+        r.charge = 0.0
+        return
+    }
+    if code == BACK {
+        if r.state == PAUSE { r.state = PLAY }
+        else if r.state >= ARMORY { r.state = r.parent }
+        else if r.state == WON || r.state == FINISHED || r.state == LOST { r.state = LOBBY; r.parent = LOBBY; r.gun = p.gun }
+        r.page = 0
+        return
+    }
+    if code == AGAIN && (r.state == WON || r.state == FINISHED || r.state == PAUSE || r.state == LOST) {
+        r.retry(p)
+        return
+    }
+    if code == DRAFT { r.next(p,arg); return }
+    if code == LOAD_GUN { r.reload(); return }
+    if code == SLOW { r.activate(mut p); return }
+    if code == BEGIN && (r.state == LOBBY || r.state == MAP) { r.begin(p,CAMPAIGN,arg); return }
+    if code == SERIES && r.state == LOBBY { r.begin(p,arg,0); return }
+    if code == OPEN && arg >= ARMORY && arg <= HELP && (r.state == LOBBY || r.state == PAUSE || r.state == WON || r.state == FINISHED) {
+        if arg == MAP && r.state == PAUSE { return }
+        if arg == ARMORY && r.fixed_gun() { return }
+        r.parent = r.state
+        r.state = arg
+        r.page = if arg == MAP { std.num.min(5u64,p.cleared()/6) } else if arg == ARMORY { p.gun } else { 0 }
+        return
+    }
+    if code == BROWSE && r.state >= ARMORY {
+        let pages = [8u64,6,3,4,4]
+        if arg < pages[r.state-ARMORY] { r.page = arg }
+        return
+    }
+    if code == OPTION && r.state == SETTINGS {
+        let key = arg / 100
+        let value = arg % 100
+        if key >= OPTIONS || value >= choices(key) { return }
+        p.options[key] = value
+        p.revision += 1
+        return
+    }
+    if r.fixed_gun() { return }
+    if code == EQUIP && (r.state == ARMORY || r.state == PLAY) && (r.reloading <= 0.0 || r.state == ARMORY) && arg != r.gun {
+        r.choose(mut p,arg)
+        return
+    }
+    if code == CYCLE && r.state == PLAY && r.reloading <= 0.0 {
+        for i in 1..WEAPONS {
+            let next = (r.gun + (if arg == 0 { i } else { WEAPONS-i })) % WEAPONS
+            if p.available(next) { r.choose(mut p,next); return }
+        }
+    }
+    if code == BUY && r.state == ARMORY && arg < WEAPONS {
+        let price = p.price(arg)
+        if p.buy(arg) {
+            if r.gun == arg { r.rank = p.ranks[arg] }
+            if r.parent == PAUSE { r.prize_base -= std.num.min(price,r.prize_base) }
+        }
+    }
+}
+
+fn note_text(code: u64) -> str {
+    match code {
+        1 => "Shielded. Bank a shot or use a blast."
+        2 => "Wrong note. Start at 1."
+        3 => "Mirror aligned"
+        4 => "Chalice found"
+        5 => "Drag the weight to its ring"
+        6 => "Break the seals first"
+        7 => "Gate locked"
+        8 => "Hit! Shoot incoming bolts."
+        9 => "Wait for a gap"
+        10 => "Land hits to charge focus"
+        11 => "Weight seated"
+        12 => "Blood ward  /  Volley broken"
+        13 => "Reload"
+        14 => "Wait for red or bank a shot"
+        15 => "Focus unlocks after room 3"
+        16 => "Focus disabled by oath"
+        _ => ""
+    }
+}
+
+fn option_name(i: u64) -> str {
+    match i {
+        0 => "Difficulty"
+        1 => "Posture"
+        2 => "Movement"
+        3 => "Turning"
+        4 => "Gun hand"
+        5 => "Aim assist"
+        6 => "Muzzle flash"
+        7 => "Target palette"
+        8 => "Auto reload"
+        9 => "Ambient motion"
+        10 => "Sound"
+        11 => "Music"
+        12 => "HUD size"
+        13 => "Aim line"
+        14 => "Oath"
+        15 => "Graphics"
+        _ => "Comfort vignette"
+    }
+}
+
+fn option_value(key: u64, i: u64) -> str {
+    match key {
+        0 => if i == 0 { "Story" } else if i == 1 { "Standard" } else { "Brutal" }
+        1 => if i == 0 { "Seated" } else { "Standing" }
+        2 => if i == 0 { "Room scale" } else if i == 1 { "Teleport" } else { "Walk + teleport" }
+        3 => if i == 0 { "Snap 30" } else if i == 1 { "Snap 45" } else { "Smooth" }
+        4 => if i == 0 { "Right" } else { "Left" }
+        5 => if i == 0 { "Off" } else if i == 1 { "Light" } else { "Strong" }
+        6 => if i == 0 { "On" } else { "Off" }
+        7 => if i == 0 { "Crimson" } else { "Amber" }
+        9 => if i == 0 { "Full" } else { "Reduced" }
+        10 | 11 => "${i*10}%"
+        12 => if i == 0 { "Standard" } else { "Large" }
+        14 => if i == 0 { "None" } else if i == 1 { "One heart" } else if i == 2 { "Haste" } else { "No focus" }
+        15 => if i == 0 { "Adaptive" } else if i == 1 { "Performance" } else { "Crisp" }
+        _ => if i == 0 { "Off" } else { "On" }
+    }
+}
+
+fn label(category: u64, id: u64) -> str {
+    match category {
+        0 => chapter(id).name
+        1 => chapter(id).hint
+        2 => district(id)
+        3 => story(id)
+        4 => weapon(id).name
+        5 => weapon(id).class_name
+        6 => weapon(id).description
+        7 => weapon(id).first
+        8 => weapon(id).second
+        9 => "${weapon(id).unlock}"
+        10 => boon_name(id)
+        11 => boon_text(id)
+        12 => badge_name(id)
+        13 => badge_rule(id)
+        14 => note_text(id)
+        15 => option_name(id)
+        16 => option_value(id/100,id%100)
+        17 => "${choices(id)}"
+        18 => "${weapon(id).capacity}"
+        19 => "${chapter(id).par}"
+        20 => "${weapon(id).damage}"
+        21 => "${(weapon(id).reload*1000.0).round().to_u64()}"
+        22 => "${(weapon(id).delay*1000.0).round().to_u64()}"
+        23 => reward_name(id)
+        _ => ""
+    }
+}

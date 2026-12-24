@@ -1,0 +1,28 @@
+{
+  "name": "veinshot",
+  "version": "1.0.0",
+  "description": "A gothic puzzle shooter for WebXR, OpenXR and the flat screen, written in Blood.",
+  "type": "module",
+  "license": "MIT",
+  "repository": "github:nearbycoder/veinshot",
+  "homepage": "https://nearbycoder.github.io/veinshot/",
+  "private": true,
+  "engines": {"node": ">=22.14"},
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "start": "node scripts/serve.mjs",
+    "dev": "npm run build && npm start",
+    "test": "node scripts/test.mjs",
+    "e2e": "node --test --test-concurrency=2 tests/*.e2e.mjs",
+    "native:test": "node native/check.mjs",
+    "screens": "node tests/screens.mjs",
+    "capture": "node scripts/capture.mjs",
+    "trailer": "node scripts/trailer.mjs",
+    "perf": "node scripts/bench.mjs",
+    "android": "node native/build.mjs"
+  },
+  "devDependencies": {
+    "iwer": "2.10.0",
+    "playwright-core": "1.66.1"
+  }
+}

@@ -1,0 +1,373 @@
+/// Ghost hands that show how to get about, near the floor ahead of someone who hasn't moved for a while.
+namespace bxr.interact
+
+/// The ways of getting about that a hand has to be taught.
+@derive(Copy, Eq)
+pub enum Way { Run, Teleport, Turn }
+
+const WAYS: [Way; 3] = [Way.Run, Way.Teleport, Way.Turn]
+
+fn Way.bit(w: Way) -> u32 { match w { .Run => 1, .Teleport => 2, .Turn => 4 } }
+
+/// Seconds without moving before the hands appear, and again before the next lesson.
+const PATIENCE: f32 = 6.0
+const BETWEEN: f32 = 14.0
+/// Seconds one lesson lasts, and how often it comes back in one visit.
+const LESSON: f32 = 8.4
+const REPEATS: u32 = 3
+/// Metres ahead and above the floor.
+const HINT_AHEAD: f32 = 1.15
+const HINT_UP: f32 = 0.62
+/// Seconds one round of each lesson takes.
+const SWING_TIME: f32 = 1.1
+const SHOW_TIME: f32 = 2.8
+const DOTS: u64 = 12
+const MARKS: u64 = 3
+
+pub struct Hint {
+    pub on: bool = true
+    /// Use a dark colour over a pale floor.
+    pub color: math.Vec3 = math.Vec3 { x: 1.0, y: 0.86, z: 0.66 }
+    /// Bits of the ways already done.
+    priv known: u32 = 0
+    priv still: f32 = 0.0
+    priv wait: f32 = PATIENCE
+    priv lesson: Option<Way> = .None
+    priv age: f32 = 0.0
+    priv shown: [u32; 3] = [0; 3]
+    priv glow: f32 = 0.0
+    priv at: bxr.input.Pose = bxr.input.Pose.IDENTITY
+    priv fists: [bxr.Entity; 2]
+    priv ell: bxr.Entity
+    priv thumb: bxr.Entity
+    priv dots: Vec<bxr.Entity>
+    priv marks: Vec<bxr.Entity>
+    priv ring: bxr.Entity
+}
+
+pub fn Hint.new(mut w: bxr.World, look: Look) -> Hint {
+    let mist = w.material(bxr.Material {
+        shade: bxr.abi.SHADE_GLOW, flags: bxr.abi.MATF_BLEND, emissive: math.Vec3.splat(1.1), layer: 13
+        params: math.Vec4.new(1.5, 1.6, 0.0, 0.0)
+    })
+    let chalk = w.material(bxr.Material {
+        shade: bxr.abi.SHADE_UNLIT, layer: 12
+        flags: bxr.abi.MATF_BLEND | bxr.abi.MATF_TWO_SIDED | bxr.abi.MATF_NO_DEPTH_WRITE
+    })
+    let bead = w.mesh(bxr.geo.icosphere(1.0, 1))
+    let dots: Vec<bxr.Entity> = []
+    let marks: Vec<bxr.Entity> = []
+    for _ in 0..DOTS { dots.push(spawn_hidden(mut w, bead, chalk)) }
+    for _ in 0..MARKS { marks.push(spawn_hidden(mut w, look.arrow, chalk)) }
+    let h = Hint {
+        dots, marks
+        fists: [spawn_hidden(mut w, w.mesh(ghost_hand(0.8, 0.8, false, -1.0)), mist), spawn_hidden(mut w, w.mesh(ghost_hand(0.8, 0.8, false, 1.0)), mist)]
+        ell: spawn_hidden(mut w, w.mesh(ghost_hand(0.03, 0.9, true, 1.0)), mist)
+        thumb: spawn_hidden(mut w, w.mesh(ghost_hand(0.92, 0.92, true, 1.0)), mist)
+        ring: spawn_hidden(mut w, look.ring, chalk)
+    }
+    h.each({ e => w.set_pickable(e, false) })
+    h
+}
+
+priv fn Hint.each(h: Hint, act: |bxr.Entity|) {
+    act(h.fists[0])
+    act(h.fists[1])
+    act(h.ell)
+    act(h.thumb)
+    act(h.ring)
+    for e in h.dots { act(e) }
+    for e in h.marks { act(e) }
+}
+
+/// The ghosts are in view, teaching this.
+pub fn Hint.teaching(h: Hint) -> Option<Way> { h.lesson }
+
+/// `may` says which ways there are, in the order of `Way`. `moved` is true while the person gets about
+/// by any means.
+pub fn Hint.step(mut h: Hint, mut w: bxr.World, head: bxr.input.Pose, floor: f32, may: [bool; 3], hands: bool, moved: bool, dt: f32) {
+    if moved {
+        h.still = 0.0
+        h.wait = std.f32.max(h.wait, BETWEEN)
+    } else {
+        h.still += dt
+    }
+    let ready = h.on && hands
+    if h.lesson is .None && ready && h.still > h.wait {
+        for i in 0..3u64 {
+            if !may[i] || (h.known & WAYS[i].bit()) != 0 || h.shown[i] >= REPEATS { continue }
+            h.lesson = .Some(WAYS[i])
+            h.shown[i] += 1
+            h.age = 0.0
+            let yaw = bxr.input.heading(head)
+            let rot = math.Quat.from_rotation_y(yaw)
+            let out = rot.mul_vec3(math.Vec3.new(0.0, 0.0, -HINT_AHEAD))
+            h.at = bxr.input.Pose { pos: math.Vec3.new(head.pos.x + out.x, floor, head.pos.z + out.z), rot }
+            break
+        }
+    }
+    let .Some(way) = h.lesson else { return }
+    h.age += dt
+    let done = h.age > LESSON || moved || !ready || (h.known & way.bit()) != 0
+    let want: f32 = if done { 0.0 } else { 1.0 }
+    h.glow = std.f32.clamp(h.glow + (if done { -dt } else { dt }) / 0.45, 0.0, 1.0)
+    h.each({ e => w.set_shown(e, false) })
+    if want == 0.0 && h.glow == 0.0 {
+        h.lesson = .None
+        h.still = 0.0
+        h.wait = BETWEEN
+        return
+    }
+    match way {
+        .Run => h.show_run(mut w)
+        .Teleport => h.show_teleport(mut w)
+        .Turn => h.show_turn(mut w)
+    }
+}
+
+priv fn Hint.tint(h: Hint, k: f32) -> u32 {
+    bxr.rgba(h.color.x, h.color.y, h.color.z, std.f32.smoothstep(0.0, 1.0, h.glow) * std.f32.clamp(k, 0.0, 1.0))
+}
+
+priv fn Hint.put(h: Hint, mut w: bxr.World, e: bxr.Entity, at: math.Vec3, rot: math.Quat, size: f32, k: f32) {
+    if k <= 0.01 { return }
+    w.set_shown(e, true)
+    w.set_pos(e, h.at.point(at))
+    w.set_rot(e, h.at.rot.mul(rot))
+    w.set_scale(e, math.Vec3.splat(size))
+    w.set_color(e, h.tint(k))
+}
+
+/// How big the ghosts are next to a real hand.
+const BIG: f32 = 1.35
+
+/// Fists swing in turn, and marks run on ahead of them along the floor.
+priv fn Hint.show_run(h: Hint, mut w: bxr.World) {
+    let a = h.age * std.f32.TAU / SWING_TIME
+    for i in 0..2u64 {
+        let side = bxr.input.side(i)
+        let s = std.f32.sin(a) * side
+        // About an elbow, so the hand rises and tips up as it comes forward.
+        let at = math.Vec3.new(side * (0.125 - 0.015 * s), HINT_UP + 0.055 * s + 0.02 * s * s, -0.13 * s)
+        let rot = math.Quat.from_rotation_x(0.15 + 0.42 * s).mul(math.Quat.from_rotation_z(-side * 1.35))
+        h.put(mut w, h.fists[i], at, rot, BIG, 0.9)
+    }
+    let flat = math.Quat.from_rotation_x(-std.f32.HALF_PI)
+    for i in 0..MARKS {
+        let u = std.f32.rem_euclid(h.age / 1.65 + i.to_f32() / MARKS.to_f32(), 1.0)
+        let k = std.f32.sin(u * std.f32.PI)
+        h.put(mut w, h.marks[i], math.Vec3.new(0.0, 0.012, 0.15 - u * 1.1), flat, 0.15, k * 0.9)
+    }
+}
+
+/// A hand makes an L, the arc grows from it, the wrist turns the marker, and closing the hand lands.
+priv fn Hint.show_teleport(h: Hint, mut w: bxr.World) {
+    let t = std.f32.rem_euclid(h.age, SHOW_TIME)
+    let up = rise_from(t, 0.0, 0.3) * (1.0 - rise_from(t, 2.45, 2.75))
+    let grown = rise_from(t, 0.35, 0.8)
+    let shut = rise_from(t, 1.85, 1.95)
+    let wrist = 0.55 * (rise_from(t, 1.0, 1.45))
+    let at = math.Vec3.new(0.0, HINT_UP, 0.12)
+    let tilt = math.Quat.from_rotation_x(0.12)
+    let rot = tilt.mul(math.Quat.from_rotation_z(-std.f32.HALF_PI - wrist))
+    h.put(mut w, h.ell, at, rot, BIG, up * (1.0 - shut) * 0.9)
+    h.put(mut w, h.fists[1], at, rot, BIG, up * shut * 0.9)
+
+    let from = at.add(tilt.mul_vec3(math.Vec3.new(0.0, 0.03, -0.27)))
+    let vel = math.Vec3.new(0.0, 0.55, -1.75)
+    let g: f32 = 4.4
+    let land = (vel.y + std.f32.sqrt(vel.y * vel.y + 2.0 * g * from.y)) / g
+    let gone = rise_from(t, 1.95, 2.35)
+    for i in 0..DOTS {
+        let u = (i.to_f32() + 0.5) / DOTS.to_f32()
+        let k = std.f32.clamp((grown - u) * 6.0, 0.0, 1.0) * std.f32.clamp((u - gone) * 6.0, 0.0, 1.0)
+        h.put(mut w, h.dots[i], arc_at(from, vel, g, u * land), math.Quat.IDENTITY, 0.0055, k)
+    }
+    let end = arc_at(from, vel, g, land)
+    let spot = math.Vec3.new(end.x, 0.012, end.z)
+    let flat = math.Quat.from_rotation_y(-wrist * 1.6).mul(math.Quat.from_rotation_x(-std.f32.HALF_PI))
+    let seen = rise_from(t, 0.72, 0.9)
+    h.put(mut w, h.ring, spot, flat, 0.13 * (0.6 + 0.4 * seen) * (1.0 + gone * 0.7), seen * (1.0 - gone))
+    let ahead = math.Quat.from_rotation_y(-wrist * 1.6).mul_vec3(math.Vec3.new(0.0, 0.0, -0.16))
+    h.put(mut w, h.marks[0], spot.add(ahead), flat, 0.1, seen * (1.0 - gone))
+}
+
+/// A thumb leans over, and marks go round the same way.
+priv fn Hint.show_turn(h: Hint, mut w: bxr.World) {
+    let t = std.f32.rem_euclid(h.age, SHOW_TIME)
+    // To the right on one round and to the left on the next.
+    let way: f32 = if (h.age / SHOW_TIME).to_u64() % 2 == 0 { 1.0 } else { -1.0 }
+    let lean = rise_from(t, 0.6, 1.0) * (1.0 - rise_from(t, 1.9, 2.3))
+    let rot = math.Quat.from_rotation_z(-std.f32.HALF_PI - way * lean * 0.95)
+    h.put(mut w, h.thumb, math.Vec3.new(0.0, HINT_UP, 0.06), rot, BIG, 0.9)
+    for i in 0..MARKS {
+        let u = rise_from(t, 0.8 + i.to_f32() * 0.14, 1.7 + i.to_f32() * 0.14)
+        let a = way * (-0.5 + 1.5 * u + 0.3 * i.to_f32())
+        let at = math.Vec3.new(std.f32.sin(a) * 0.3, 0.012, -std.f32.cos(a) * 0.3)
+        let flat = math.Quat.from_rotation_y(-a - way * std.f32.HALF_PI).mul(math.Quat.from_rotation_x(-std.f32.HALF_PI))
+        h.put(mut w, h.marks[i], at, flat, 0.12, std.f32.sin(u * std.f32.PI))
+    }
+}
+
+/// 0 before `a`, 1 after `b`, and smooth between.
+priv fn rise_from(t: f32, a: f32, b: f32) -> f32 { std.f32.smoothstep(0.0, 1.0, std.f32.clamp((t - a) / (b - a), 0.0, 1.0)) }
+
+// ── The hands themselves ───────────────────────────────────────────────────────────────────────
+
+/// A bone with flesh on it: thicker at one end than the other.
+@derive(Copy)
+priv struct Bone { a: math.Vec3, b: math.Vec3, ra: f32, rb: f32 }
+
+/// How softly the parts of a hand run into each other, in metres.
+const BLEND: f32 = 0.009
+const CELL: f32 = 0.0062
+
+/// One smooth hand, palm down, fingers along -Z, wrist at the origin. `index` and `rest` are how curled the
+/// fingers are. `side` is 1 for a right hand.
+priv fn ghost_hand(index: f32, rest: f32, thumb_out: bool, side: f32) -> bxr.geo.Mesh {
+    let bones: Vec<Bone> = []
+    let across: [f32; 4] = [-0.029, -0.008, 0.013, 0.032]
+    let reach: [f32; 4] = [-0.090, -0.094, -0.089, -0.080]
+    let long: [f32; 4] = [1.0, 1.09, 1.0, 0.8]
+    let wide: [f32; 4] = [0.0092, 0.0095, 0.009, 0.008]
+    let bends: [f32; 3] = [1.45, 1.75, 0.95]
+    let lengths: [f32; 3] = [0.043, 0.026, 0.021]
+    for i in 0..4u64 {
+        let p = math.Vec3.new(across[i], 0.0, reach[i])
+        bones.push(Bone { a: math.Vec3.new(across[i] * 0.62, 0.0, -0.012), b: p, ra: 0.0145, rb: 0.0115 })
+        let curl = if i == 0 { index } else { rest }
+        let angle: f32 = 0.06
+        for k in 0..3u64 {
+            angle += bends[k] * curl
+            let q = p.add(math.Vec3.new(across[i] * 0.05, -std.f32.sin(angle), -std.f32.cos(angle)).scale(lengths[k] * long[i]))
+            bones.push(Bone { a: p, b: q, ra: wide[i] * (1.0 - 0.06 * k.to_f32()), rb: wide[i] * (0.94 - 0.07 * k.to_f32()) })
+            p = q
+        }
+    }
+    let root = math.Vec3.new(-0.018, -0.008, -0.018)
+    let mid = if thumb_out { math.Vec3.new(-0.048, -0.008, -0.040) } else { math.Vec3.new(-0.040, -0.022, -0.050) }
+    let bend = if thumb_out { math.Vec3.new(-0.078, -0.004, -0.050) } else { math.Vec3.new(-0.036, -0.038, -0.076) }
+    let tip = if thumb_out { math.Vec3.new(-0.104, 0.002, -0.054) } else { math.Vec3.new(-0.014, -0.046, -0.088) }
+    bones.push(Bone { a: root, b: mid, ra: 0.0155, rb: 0.0125 })
+    bones.push(Bone { a: mid, b: bend, ra: 0.0122, rb: 0.0105 })
+    bones.push(Bone { a: bend, b: tip, ra: 0.0105, rb: 0.0088 })
+    // A wrist, and enough of a forearm that nobody takes a fist for a foot.
+    bones.push(Bone { a: math.Vec3.new(-0.008, 0.0, 0.045), b: math.Vec3.new(-0.007, 0.0, 0.0), ra: 0.017, rb: 0.017 })
+    bones.push(Bone { a: math.Vec3.new(0.008, 0.0, 0.045), b: math.Vec3.new(0.009, 0.0, 0.0), ra: 0.017, rb: 0.017 })
+    bones.push(Bone { a: math.Vec3.new(0.0, 0.0, 0.045), b: math.Vec3.new(0.0, 0.0, 0.2), ra: 0.022, rb: 0.034 })
+    for i in 0..bones.len() {
+        let b = bones[i]
+        b.a.x *= side
+        b.b.x *= side
+        bones[i] = b
+    }
+    skin(bones)
+}
+
+/// Signed distance to the hand.
+priv fn flesh(bones: [Bone], p: math.Vec3) -> f32 {
+    let d: f32 = 1.0
+    for b in bones {
+        let ab = b.b.sub(b.a)
+        let t = std.f32.clamp(p.sub(b.a).dot(ab) / ab.length_sq(), 0.0, 1.0)
+        let e = p.distance(b.a.add(ab.scale(t))) - (b.ra + (b.rb - b.ra) * t)
+        let h = std.f32.max(BLEND - (d - e).abs(), 0.0) / BLEND
+        d = std.f32.min(d, e) - h * h * BLEND * 0.25
+    }
+    d
+}
+
+/// How much more there is on the far side of a cell than on the near one. `along` leads across it.
+priv fn slope(field: [f32], i: u64, along: u64, u: u64, v: u64) -> f32 {
+    let sum: f32 = 0.0
+    for j in [i, i + u, i + v, i + u + v] { sum += field[j + along] - field[j] }
+    sum
+}
+
+const EMPTY: u32 = 0xffff_ffff
+
+/// The surface round some bones, by surface nets: one vertex in every cell the surface passes through.
+priv fn skin(bones: [Bone]) -> bxr.geo.Mesh {
+    let lo = math.Vec3.splat(1.0)
+    let hi = math.Vec3.splat(-1.0)
+    for b in bones {
+        let r = math.Vec3.splat(std.f32.max(b.ra, b.rb) + CELL * 1.5)
+        lo = lo.min(b.a.min(b.b).sub(r))
+        hi = hi.max(b.a.max(b.b).add(r))
+    }
+    let nx = ((hi.x - lo.x) / CELL).to_u64() + 2
+    let ny = ((hi.y - lo.y) / CELL).to_u64() + 2
+    let nz = ((hi.z - lo.z) / CELL).to_u64() + 2
+    let field: Vec<f32> = []
+    field.reserve(nx * ny * nz)
+    for z in 0..nz {
+        for y in 0..ny {
+            let x: u64 = 0
+            while x < nx {
+                let d = flesh(bones, lo.add(math.Vec3.new(x.to_f32(), y.to_f32(), z.to_f32()).scale(CELL)))
+                field.push(d)
+                x += 1
+                // The surface is `d` away, so the points before that needn't be measured. Most of the box
+                // is air, and this is most of the time an experience takes to start.
+                let left = d.abs() - CELL * 2.0
+                while left > 0.0 && x < nx {
+                    field.push(if d < 0.0 { -left - CELL } else { left + CELL })
+                    left -= CELL
+                    x += 1
+                }
+            }
+        }
+    }
+    let steps: [u64; 3] = [1, nx, nx * ny]
+    let units: [math.Vec3; 3] = [math.Vec3.X, math.Vec3.Y, math.Vec3.Z]
+    let m = bxr.geo.Mesh.new()
+    let made: Vec<u32> = Vec.filled(nx * ny * nz, EMPTY)
+    for z in 0..nz - 1 {
+        for y in 0..ny - 1 {
+            for x in 0..nx - 1 {
+                let i = x + y * nx + z * nx * ny
+                // Further from the surface than this cell is long.
+                if field[i].abs() > CELL * 1.75 { continue }
+                let sum = math.Vec3.ZERO
+                let n: f32 = 0.0
+                // The twelve edges of the cell: four along each axis.
+                for axis in 0..3u64 {
+                    let u = (axis + 1) % 3
+                    let v = (axis + 2) % 3
+                    for c in 0..4u64 {
+                        let j = i + (if c % 2 == 1 { steps[u] } else { 0 }) + (if c > 1 { steps[v] } else { 0 })
+                        let a = field[j]
+                        let b = field[j + steps[axis]]
+                        if (a < 0.0) == (b < 0.0) { continue }
+                        let at = units[axis].scale(a / (a - b))
+                        if c % 2 == 1 { at = at.add(units[u]) }
+                        if c > 1 { at = at.add(units[v]) }
+                        sum = sum.add(at)
+                        n += 1.0
+                    }
+                }
+                if n == 0.0 { continue }
+                let p = lo.add(math.Vec3.new(x.to_f32(), y.to_f32(), z.to_f32()).add(sum.scale(1.0 / n)).scale(CELL))
+                // The way the distance grows across the cell. Its corners have been measured already.
+                let normal = math.Vec3.new(slope(field, i, 1, nx, nx * ny), slope(field, i, nx, 1, nx * ny), slope(field, i, nx * ny, 1, nx)).normalize_or_zero()
+                made[i] = m.vertex(p, normal, 0.0, 0.0)
+            }
+        }
+    }
+    for z in 1..nz - 1 {
+        for y in 1..ny - 1 {
+            for x in 1..nx - 1 {
+                let i = x + y * nx + z * nx * ny
+                for axis in 0..3u64 {
+                    let a = field[i] < 0.0
+                    if a == (field[i + steps[axis]] < 0.0) { continue }
+                    let u = steps[(axis + 1) % 3]
+                    let v = steps[(axis + 2) % 3]
+                    let (p, q, r, s) = (made[i - u - v], made[i - v], made[i], made[i - u])
+                    if a { m.triangle(p, q, r); m.triangle(p, r, s) } else { m.triangle(p, r, q); m.triangle(p, s, r) }
+                }
+            }
+        }
+    }
+    m
+}

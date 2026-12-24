@@ -1,0 +1,174 @@
+/// Rounded rectangles built from two shared meshes: a block across, a block down and a disc at each
+/// corner. They overlap in one plane and one colour, so there are no seams to sparkle at a distance.
+namespace bxr.ui
+
+/// What a slab is to its element, which decides its colour and place.
+@derive(Copy, Eq)
+enum Role { Rim, Face, Edge, Cap, Track, Hollow, Fill, Thumb, Gloss, Grip }
+
+@derive(Copy)
+struct Slab {
+    /// The element it belongs to.
+    owner: u32
+    role: Role
+    parts: [bxr.Entity; 6]
+    /// 6, or 3 for a bar whose ends are half circles.
+    count: u64
+    /// Middle of the front face in the panel's space.
+    at: math.Vec3
+    w: f32
+    h: f32
+    /// Corner radius.
+    r: f32
+    depth: f32
+    /// The panel's size when it was last placed.
+    zoom: f32
+    shown: bool
+}
+
+@derive(Copy)
+struct SlabStyle {
+    role: Role
+    material: bxr.MaterialId
+    radius: f32
+    depth: f32
+}
+
+fn Slab.new(mut w: bxr.World, kit: Kit, owner: u32, at: math.Vec3, wide: f32, high: f32, style: SlabStyle) -> Slab {
+    let r = std.f32.min(style.radius, std.f32.min(wide, high) * 0.5)
+    let bar = high - 2.0 * r < 0.0001
+    let across = w.spawn(kit.block, style.material, at)
+    let s = Slab {
+        owner, role: style.role, parts: [across; 6], count: if bar { 3 } else { 6 }
+        at, w: wide, h: high, r, depth: style.depth, zoom: 1.0, shown: true
+    }
+    if !bar { s.parts[5] = w.spawn(kit.block, style.material, at) }
+    for i in 1..(if bar { 3u64 } else { 5u64 }) { s.parts[i] = w.spawn(kit.disc, style.material, at) }
+    s.grow(mut w, 1.0)
+    s
+}
+
+/// Sizes every part for a panel `zoom` times as large as it was laid out.
+priv fn Slab.grow(mut s: Slab, mut w: bxr.World, zoom: f32) {
+    s.zoom = zoom
+    let r = s.r * zoom
+    for i in 1..(if s.count == 3 { 3u64 } else { 5u64 }) {
+        w.set_scale(s.parts[i], math.Vec3.new(r, r, s.depth * zoom))
+    }
+    s.widen(mut w)
+}
+
+/// Sets the widths, keeping the corners.
+priv fn Slab.widen(s: Slab, mut w: bxr.World) {
+    let k = s.zoom
+    w.set_scale(s.parts[0], math.Vec3.new(std.f32.max(s.w - 2.0 * s.r, 0.0001) * k, s.h * k, s.depth * k))
+    if s.count == 6 { w.set_scale(s.parts[5], math.Vec3.new(s.w * k, (s.h - 2.0 * s.r) * k, s.depth * k)) }
+}
+
+/// Stretches a bar between two points, `from` and `to`, along X.
+fn Slab.span(mut s: Slab, mut w: bxr.World, from: f32, to: f32) {
+    s.at.x = (from + to) * 0.5
+    s.w = to - from
+    s.widen(mut w)
+}
+
+/// Moves it with its panel, which is `zoom` times as large as it was laid out. `sink` pushes it into
+/// the panel.
+fn Slab.place(mut s: Slab, mut w: bxr.World, pose: bxr.input.Pose, zoom: f32, sink: f32) {
+    if s.zoom != zoom { s.grow(mut w, zoom) }
+    let x = pose.rot.mul_vec3(math.Vec3.X)
+    let y = pose.rot.mul_vec3(math.Vec3.Y)
+    let mid = pose.point(math.Vec3.new(s.at.x, s.at.y, s.at.z - sink).scale(zoom))
+    let dx = x.scale((s.w * 0.5 - s.r) * zoom)
+    let dy = y.scale((s.h * 0.5 - s.r) * zoom)
+    put(mut w, s.parts[0], mid, pose.rot)
+    if s.count == 3 {
+        put(mut w, s.parts[1], mid.sub(dx), pose.rot)
+        put(mut w, s.parts[2], mid.add(dx), pose.rot)
+        return
+    }
+    put(mut w, s.parts[1], mid.sub(dx).sub(dy), pose.rot)
+    put(mut w, s.parts[2], mid.add(dx).sub(dy), pose.rot)
+    put(mut w, s.parts[3], mid.sub(dx).add(dy), pose.rot)
+    put(mut w, s.parts[4], mid.add(dx).add(dy), pose.rot)
+    put(mut w, s.parts[5], mid, pose.rot)
+}
+
+priv fn put(mut w: bxr.World, e: bxr.Entity, at: math.Vec3, rot: math.Quat) {
+    w.set_pos(e, at)
+    w.set_rot(e, rot)
+}
+
+/// Whether it sinks when its element is pressed.
+fn Slab.moves(s: Slab) -> bool { s.role == .Edge || s.role == .Cap || s.role == .Thumb || s.role == .Gloss }
+
+fn Slab.tint(s: Slab, mut w: bxr.World, tint: u32) {
+    for i in 0..s.count { w.set_color(s.parts[i], tint) }
+}
+
+fn Slab.show(mut s: Slab, mut w: bxr.World, shown: bool) {
+    if s.shown == shown { return }
+    s.shown = shown
+    for i in 0..s.count { w.set_shown(s.parts[i], shown) }
+}
+
+fn Slab.despawn(s: Slab, mut w: bxr.World) {
+    for i in 0..s.count { w.despawn(s.parts[i]) }
+}
+
+// ── On their own ───────────────────────────────────────────────────────────────────────────────
+
+@derive(Copy, Eq)
+pub enum PlateLook { Card, Track, Thumb }
+
+/// A rounded rectangle on a panel that isn't an element of it, for what moves about there, such as the
+/// lines of a [`Scroller`]. It is flat, and has no part in what hands do.
+pub struct Plate {
+    priv slab: Slab
+    priv kit: Kit
+    priv look: PlateLook
+    priv radius: f32
+    priv lift: f32
+    priv tinted: u32
+}
+
+/// `lift` metres in front of the panel's face.
+pub fn Plate.new(mut w: bxr.World, kit: Kit, look: PlateLook, radius: f32, lift: f32) -> Plate {
+    let material = match look { .Card => kit.solid, .Track => kit.line, .Thumb => kit.ink }
+    // Wide and high enough to be made with corners.
+    let at = math.Vec3.new(0.0, 0.0, lift)
+    let slab = Slab.new(mut w, kit, 0, at, radius * 4.0, radius * 4.0, SlabStyle { role: .Cap, material, radius, depth: lift * 0.5 })
+    let p = Plate { slab, kit, look, radius, lift, tinted: 0 }
+    p.show(mut w, false)
+    p
+}
+
+/// Puts it on a panel, at a place and of a size as [`Panel.rect`] gives them.
+pub fn Plate.put(mut p: Plate, mut w: bxr.World, on: Panel, r: Rect) {
+    let round = std.f32.min(p.radius, std.f32.min(r.w, r.h) * 0.5 - 0.0001)
+    let zoom = on.zoom()
+    if p.slab.w != r.w || p.slab.h != r.h || p.slab.r != round || p.slab.zoom != zoom {
+        p.slab.w = r.w
+        p.slab.h = r.h
+        p.slab.r = round
+        p.slab.grow(mut w, zoom)
+    }
+    p.slab.at = math.Vec3.new(r.x, r.y, p.lift)
+    p.slab.place(mut w, on.pose(), zoom, 0.0)
+}
+
+/// Its colour for a display that blends as `blend`. `glow` goes to 1 for what is pointed at.
+pub fn Plate.colour(mut p: Plate, mut w: bxr.World, blend: u32, glow: f32) {
+    let k = p.kit.tones_for(blend)
+    let tint = pack(match p.look {
+        .Card => k.surface.lerp(k.raised, 0.55).lerp(k.hover, glow * 0.8)
+        .Track => k.track.scale(0.35)
+        .Thumb => k.thumb.scale(0.55 + 0.45 * glow)
+    })
+    if tint == p.tinted { return }
+    p.tinted = tint
+    p.slab.tint(mut w, tint)
+}
+
+pub fn Plate.show(mut p: Plate, mut w: bxr.World, shown: bool) { p.slab.show(mut w, shown) }
+pub fn Plate.despawn(move p: Plate, mut w: bxr.World) { p.slab.despawn(mut w) }

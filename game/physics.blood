@@ -1,0 +1,260 @@
+/// Kinematics and rigid weights. The puzzle plane is a magnetic gantry:
+/// dragging chooses two coordinates, release retains speed and restores gravity.
+namespace veinshot
+
+fn Arena.grab(mut a: Arena, hand: u64, origin: math.Vec3, dir: math.Vec3) -> bool {
+    if a.grabbed != NONE { return false }
+    let hit = a.cast(origin,dir,0.12,NONE,false)
+    if !hit.any() || a.pieces[hit.id].kind != WEIGHT { return false }
+    a.grabbed = hit.id
+    a.owner = hand
+    a.grab_depth = a.pieces[hit.id].home.z
+    a.last_grab = a.pieces[hit.id].pos
+    a.pieces[hit.id].velocity = math.Vec3.ZERO
+    a.cue(SPECIAL,hit.pos)
+    true
+}
+
+fn Arena.drag(mut a: Arena, origin: math.Vec3, dir: math.Vec3, dt: f32) {
+    if a.grabbed == NONE || dir.z > -0.08 { return }
+    let id = a.grabbed
+    let dest = origin.add(dir.scale((a.grab_depth - origin.z) / dir.z))
+    let at = v(clamp(dest.x,-3.61,3.61),clamp(dest.y,0.64,4.12),a.grab_depth)
+    let current = a.pieces[id].pos
+    let next = current.lerp(at,1.0 - (-39.0f32 * dt).exp())
+    if dt > 0.0001 {
+        let velocity = next.sub(current).scale(1.0/dt)
+        let speed = velocity.length()
+        a.pieces[id].velocity = velocity.scale(7.0 / std.f32.max(7.0,speed))
+    }
+    a.pieces[id].pos = next
+    a.last_grab = at
+}
+
+fn Arena.release(mut a: Arena, cancel: bool) {
+    if a.grabbed == NONE { return }
+    let id = a.grabbed
+    if cancel {
+        let home = a.pieces[id].home
+        a.pieces[id].pos = home
+        a.pieces[id].velocity = math.Vec3.ZERO
+    } else {
+        // Capture the final aim sample even on a quick touch-screen swipe.
+        let end = a.last_grab
+        a.pieces[id].pos = end
+        a.pieces[id].lit = false
+    }
+    a.owner = NONE
+    a.grabbed = NONE
+}
+
+fn Arena.seat(mut a: Arena, id: u64) -> bool {
+    let p = a.pieces[id]
+    for i in 0..a.pieces.len() {
+        let socket = a.pieces[i]
+        if socket.kind != SOCKET || socket.lit || socket.link != p.link { continue }
+        if p.pos.sub(socket.pos).length_sq() > 0.31 { continue }
+        a.pieces[i].lit = true
+        a.pieces[id].lit = true
+        a.pieces[id].pos = socket.pos
+        a.pieces[id].velocity = math.Vec3.ZERO
+        a.cue(SPECIAL,socket.pos,2)
+        if a.grabbed == id { a.grabbed = NONE; a.owner = NONE }
+        return true
+    }
+    false
+}
+
+/// Semi-implicit Euler, bounded to 120 Hz for fast throws and thin capture zones.
+fn Run.weights(mut r: Run, dt: f32) {
+    for i in 0..r.arena.pieces.len() {
+        let p = r.arena.pieces[i]
+        if !p.active { continue }
+        if p.kind == WEIGHT && !p.lit {
+            if r.arena.seat(i) { r.points += 150; r.note(11); continue }
+            if r.arena.grabbed == i { continue }
+            let pos = p.pos
+            let vel = p.velocity
+            if pos.sub(p.home).length_sq() < 0.0001 && vel.length_sq() < 0.0001 { continue }
+            vel.y -= 10.9 * dt
+            pos = pos.add(vel.scale(dt))
+            if pos.y < 0.62 {
+                pos.y = 0.62
+                if vel.y < -1.0 { r.arena.cue(BLOCK,pos) }
+                vel.y = -vel.y * 0.30
+                vel.x *= 0.85
+            }
+            if pos.x.abs() > 3.55 { vel.x *= -0.48; pos.x = clamp(pos.x,-3.54,3.54) }
+            if pos.y < 0.66 && vel.length_sq() < 0.09 { pos = p.home; vel = math.Vec3.ZERO }
+            r.arena.pieces[i].pos = pos
+            r.arena.pieces[i].velocity = vel
+        } else if p.kind == ANVIL && p.lit {
+            let speed = p.velocity.y - 13.7 * dt
+            let y = p.pos.y + speed * dt
+            r.arena.pieces[i].velocity.y = speed
+            r.arena.pieces[i].pos.y = y
+            if y <= 0.81 {
+                r.arena.pieces[i].active = false
+                let _ = r.blast(v(p.pos.x,0.81,p.pos.z),2.27,4)
+            }
+        }
+    }
+}
+
+fn Arena.bolt(mut a: Arena, source: u64, at: math.Vec3, dest: math.Vec3, speed: f32, radius: f32) {
+    for i in 0..MAX_BOLTS {
+        if a.bolts[i].ttl <= 0.0 {
+            a.bolts[i] = Bolt { source, volley: a.volley_id, pos: at, velocity: dest.sub(at).normalize_or_zero().scale(speed), ttl: 7.0, radius }
+            return
+        }
+    }
+}
+
+fn Run.volley(mut r: Run, i: u64, head: math.Vec3) {
+    let p = r.arena.pieces[i]
+    let phase = r.arena.phase.to_f32()
+    let offset = (i % 3).to_f32() * 0.2
+    let interval: f32 = if p.kind == BAT { 4.5 } else if p.kind == TURRET { 2.82 } else if p.kind == GUARD { 4.3 } else { 3.8 }
+    r.arena.pieces[i].delay = interval + offset
+    r.arena.volley_id += 1
+    r.arena.cue(ATTACK,p.pos,p.kind)
+    if p.kind != BOSS {
+        r.arena.bolt(i,p.pos,head,if p.kind == SHADE { 3.74 } else { 3.03 },0.19)
+        return
+    }
+    let style = p.link
+    r.arena.pattern += 1
+    let right: f32 = if r.arena.pattern % 2 == 0 { 1.0 } else { -1.0 }
+    r.arena.pieces[i].delay = 3.65 - 0.37 * phase - 0.09 * style.to_f32()
+    let speed = 3.0 + phase * 0.32
+    if style == 0 {
+        r.arena.bolt(i,p.pos.add(v(0.78*right,0.0,0.0)),head,speed,0.26)
+    } else if style == 1 {
+        r.arena.bolt(i,p.pos.add(v(1.84*right,0.0,0.0)),head,speed,0.27)
+        r.arena.bolt(i,p.pos.sub(v(1.84*right,0.0,0.0)),head,speed*0.74,0.22)
+    } else if style == 2 {
+        for j in 0..3u64 {
+            let side = j.to_f32() - 1.0
+            r.arena.bolt(i,p.pos.add(v(side*1.6,side*right,0.0)),head.add(v(side*0.58,0.0,0.0)),speed,0.20)
+        }
+    } else if style == 3 {
+        r.arena.bolt(i,p.pos.add(v(0.0,1.17,0.0)),head,speed*1.19,0.22)
+        r.arena.bolt(i,p.pos.add(v(-1.67*right,-0.91,0.0)),head,speed*0.71,0.22)
+    } else if style == 4 {
+        let angle = r.arena.elapsed * 1.2
+        r.arena.bolt(i,p.pos.add(v(2.0*angle.cos(),1.5*angle.sin(),0.0)),head,speed*1.32,0.24)
+        r.arena.pieces[i].delay = 2.22 - 0.22*phase
+    } else {
+        for j in 0..(2 + r.arena.phase) {
+            let angle = j.to_f32() * 2.33 + r.arena.elapsed
+            let at = p.pos.add(v(2.04*angle.cos(),1.4*angle.sin(),0.0))
+            r.arena.bolt(i,at,head,speed*(0.8+j.to_f32()*0.18),0.22)
+        }
+    }
+}
+
+fn Run.animate(mut r: Run, dt: f32, head: math.Vec3) {
+    r.arena.elapsed += dt
+    let t = r.arena.elapsed
+    let phase = r.arena.phase.to_f32()
+    let district_id = r.room / 6
+    for i in 0..r.arena.pieces.len() {
+        let p = r.arena.pieces[i]
+        if !p.active { continue }
+        r.arena.pieces[i].flash = std.f32.max(0.0,p.flash - dt)
+        if p.kind == DOOR {
+            if !r.arena.locked(p.link) {
+                let open = std.f32.min(1.0,p.open + 2.3*dt)
+                r.arena.pieces[i].open = open
+                r.arena.pieces[i].pos.y = p.home.y + (p.height * 2.0 + 1.85) * open
+                if open >= 1.0 { r.arena.pieces[i].active = false }
+            }
+        } else if p.kind == WARD {
+            if district_id != 3 && district_id != 5 {
+                let sign: f32 = if district_id == 4 && i % 2 == 0 { -1.0 } else { 1.0 }
+                let angle = p.phase + t * (0.37 + 0.075*district_id.to_f32() + 0.13 * phase) * sign
+                let y: f32 = if district_id == 2 { (angle * 2.0).sin()*1.3 } else { angle.sin()*1.43 }
+                r.arena.pieces[i].pos = v(angle.cos()*2.59,2.52+y,-8.4)
+            }
+        } else if p.rate != 0.0 {
+            let a = t*p.rate+p.phase
+            let pos = p.home.add(p.travel.scale(a.sin()))
+            if p.kind == BAT || p.kind == SHADE { pos.y = p.home.y + p.travel.y * (a * 2.37).cos() }
+            r.arena.pieces[i].pos = pos
+        }
+        if p.enemy() {
+            if p.kind == GUARD || p.kind == SHADE {
+                let cycle = (t * (if p.kind == GUARD { 2.07f32 } else { 2.86f32 }) + i.to_f32()).cos()
+                r.arena.pieces[i].shield = if cycle > 0.16 { 1.0 } else { 0.0 }
+            }
+            if !r.began { continue }
+            r.arena.pieces[i].delay -= dt
+            if r.arena.pieces[i].delay <= 0.0 { r.volley(i,head) }
+        }
+    }
+}
+
+fn Run.physics(mut r: Run, dt: f32, head: math.Vec3) {
+    r.animate(dt,head)
+    let remaining = dt
+    while remaining > 0.0 {
+        let h = std.f32.min(1.0/120.0,remaining)
+        r.weights(h)
+        remaining -= h
+    }
+    for i in 0..MAX_BOLTS {
+        let b = r.arena.bolts[i]
+        if b.ttl <= 0.0 { continue }
+        let diff = b.velocity.scale(dt)
+        let closest = b.pos.add(diff.scale(clamp(head.sub(b.pos).dot(diff)/std.f32.max(0.000001,diff.length_sq()),0.0,1.0)))
+        let rad = b.radius + 0.155
+        if closest.sub(head).length_sq() < rad*rad {
+            r.arena.bolts[i].ttl = 0.0
+            r.hurt(b.pos)
+        } else {
+            r.arena.bolts[i].pos = b.pos.add(diff)
+            r.arena.bolts[i].ttl -= dt
+        }
+    }
+}
+
+fn Run.tick(mut r: Run, mut p: Profile, raw_dt: f32, head: math.Vec3) {
+    let dt = clamp(raw_dt,0.0,0.075)
+    r.badge_time -= dt
+    r.message_time -= dt
+    r.mark -= dt
+    for i in 0..40u64 {
+        if r.arena.beams[i].life > 0.0 { r.arena.beams[i].life -= dt }
+    }
+    if r.state != PLAY || dt <= 0.0 { return }
+    r.ready = std.f32.max(0.0,r.ready-dt)
+    r.recoil = std.f32.max(0.0,r.recoil-dt*5.45)
+    r.invulnerable = std.f32.max(0.0,r.invulnerable-dt)
+    r.focus = std.f32.max(0.0,r.focus-dt)
+    let elapsed = if r.focus > 0.0 { dt*0.27 } else { dt }
+    r.chain_time -= elapsed
+    if r.chain_time <= 0.0 { r.streak = 0 }
+    if r.began {
+        r.time += dt
+        if r.arena.limit > 0.0 {
+            r.clock = std.f32.max(0.0,r.clock-elapsed)
+            if r.clock <= 0.0 { r.expired = true; r.finish(mut p,false); return }
+        }
+    }
+    if r.reloading > 0.0 {
+        r.reloading = std.f32.max(0.0,r.reloading-dt)
+        if r.reloading == 0.0 { r.rounds = r.mag(); r.arena.cue(TICK,eye()) }
+    }
+    for i in 0..3u64 {
+        let echo = r.echoes[i]
+        if echo.wait <= 0.0 { continue }
+        r.echoes[i].wait -= dt
+        if r.echoes[i].wait <= 0.0 {
+            let _ = r.shoot(mut p,echo.start,echo.dir,echo.damage,ECHO,r.rank,r.aim_margin(p))
+            r.arena.cue(BOUNCE,echo.start)
+        }
+    }
+    r.physics(elapsed*r.speed(),head)
+    if r.hp <= 0 { r.finish(mut p,false) }
+    else if r.arena.left() == 0 { r.finish(mut p,true) }
+}

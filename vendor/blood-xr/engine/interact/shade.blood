@@ -1,0 +1,76 @@
+/// The dark round the edge of the view while it slides, and the dark between two places.
+namespace bxr.interact
+
+/// The edge is one tube round the head, drawn darker the nearer it is to the eye. Looking along a tube, it
+/// is far away close to the middle of the view and near out at the side, so the dark comes in smoothly
+/// from the side and squeezing the tube brings it further.
+const CLEAR_FROM: f32 = 0.6
+const BLACK_TO: f32 = 0.41
+/// Radius of the tube at its tightest. Clear within 31 degrees of the middle, and black beyond 49.
+const TIGHT: f32 = 0.31
+/// Seconds to go dark, and again to clear.
+const FADE: f32 = 0.18
+
+pub struct Shade {
+    priv tube: bxr.Entity
+    priv veil: bxr.Entity
+    priv dark: f32 = 0.0
+}
+
+pub fn Shade.new(mut w: bxr.World) -> Shade {
+    // A grid whose lines are as wide as its cells is solid, and fades with distance.
+    let edge = w.material(bxr.Material {
+        shade: bxr.abi.SHADE_GRID, color: math.Vec3.ZERO, layer: 15
+        flags: bxr.abi.MATF_BLEND | bxr.abi.MATF_TWO_SIDED | bxr.abi.MATF_NO_DEPTH_WRITE
+        params: math.Vec4.new(0.00005, 0.00005, BLACK_TO, CLEAR_FROM)
+    })
+    let black = w.material(bxr.Material {
+        shade: bxr.abi.SHADE_UNLIT, color: math.Vec3.ZERO, layer: 15
+        flags: bxr.abi.MATF_BLEND | bxr.abi.MATF_TWO_SIDED | bxr.abi.MATF_NO_DEPTH_WRITE
+    })
+    let tube = spawn_hidden(mut w, w.mesh(tube_mesh()), edge)
+    let veil = spawn_hidden(mut w, w.mesh(bxr.geo.icosphere(0.25, 2)), black)
+    w.set_pickable(tube, false)
+    w.set_pickable(veil, false)
+    Shade { tube, veil }
+}
+
+/// A tube of radius 1 about the Z axis, from a little behind the eyes to as far as it is seen.
+priv fn tube_mesh() -> bxr.geo.Mesh {
+    let m = bxr.geo.Mesh.new()
+    let n: u32 = 64
+    for i in 0..n {
+        let a = i.to_f32() * std.f32.TAU / n.to_f32()
+        let out = math.Vec3.new(std.f32.cos(a), std.f32.sin(a), 0.0)
+        let _ = m.vertex(out.add(math.Vec3.new(0.0, 0.0, 0.2)), out.neg(), 0.0, 0.0)
+        let _ = m.vertex(out.sub(math.Vec3.new(0.0, 0.0, CLEAR_FROM + 0.1)), out.neg(), 1.0, 0.0)
+    }
+    for i in 0..n {
+        let a = i * 2
+        let b = (i + 1) % n * 2
+        m.triangle(a, a + 1, b + 1)
+        m.triangle(a, b + 1, b)
+    }
+    m
+}
+
+/// How dark the view is now, from 0 to 1.
+pub fn Shade.dark(s: Shade) -> f32 { s.dark }
+
+/// Draws round `head`. `narrow` is how far the edges have closed in, and `darken` asks for black.
+pub fn Shade.step(mut s: Shade, mut w: bxr.World, head: bxr.input.Pose, narrow: f32, darken: bool, dt: f32) {
+    s.dark = std.f32.clamp(s.dark + (if darken { dt } else { -dt }) / FADE, 0.0, 1.0)
+    w.set_shown(s.veil, s.dark > 0.0)
+    if s.dark > 0.0 {
+        w.set_pos(s.veil, head.pos)
+        w.set_color(s.veil, bxr.rgba(1.0, 1.0, 1.0, std.f32.smoothstep(0.0, 1.0, s.dark)))
+    }
+    let amount = std.f32.clamp(narrow, 0.0, 1.0)
+    w.set_shown(s.tube, amount > 0.01)
+    if amount <= 0.01 { return }
+    // At its widest every part of it is too far away to be drawn.
+    let radius = CLEAR_FROM + (TIGHT - CLEAR_FROM) * amount
+    w.set_pos(s.tube, head.pos)
+    w.set_rot(s.tube, head.rot)
+    w.set_scale(s.tube, math.Vec3.new(radius, radius, 1.0))
+}

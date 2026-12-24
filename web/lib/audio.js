@@ -1,0 +1,150 @@
+import * as a from '../xr/host/abi.js'
+import { State as S } from './bridge.js'
+
+// These are recordings. Pitch and position come from Blood, including the
+// firing hand, a bouncing round, and the exact point where the glass broke.
+export const clips = ['vesper','choir','needle','volta','cylinder','bank','glass','rupture','switch','break','bell','bolt','forge','dusk','lament']
+export const clipURL = i => new URL('../assets/audio/'+clips[i]+'.mp3',import.meta.url)
+const trim = [1,1,1,0.55,1,1.42,1,0.88,1.34,1,0.73,1]
+const MAX_SOURCES = 18
+
+export class AudioRack {
+  constructor() {
+    this.context = null
+    this.voices = new Set()
+    this.buffers = []
+    this.music = []
+    this.targets = []
+    this.stopped = false
+    this.audible = false
+    this.lastHead = new Float32Array(7)
+    this.lastHead.fill(NaN)
+  }
+  // Decoding is deferred until the first user gesture. An unavailable audio
+  // device cannot prevent boot, controls, or headset haptics from working.
+  unlock() {
+    if (this.stopped || !globalThis.AudioContext) return
+    if (this.context) {
+      if (this.context.state !== 'running') this.context.resume().catch(()=>{})
+      return
+    }
+    try {
+      const ctx = this.context = new AudioContext({latencyHint:'interactive'})
+      this.main = ctx.createGain()
+      this.main.gain.value = 0.78
+      const limit = ctx.createDynamicsCompressor()
+      limit.threshold.value = -6
+      limit.ratio.value = 5
+      limit.knee.value = 5
+      limit.attack.value = 0.002
+      limit.release.value = 0.18
+      this.main.connect(limit).connect(ctx.destination)
+      ctx.resume().catch(()=>{})
+      for (let i=0;i<clips.length;i++) this.load(i)
+    } catch {
+      this.stopped = true
+    }
+  }
+  async load(i) {
+    try {
+      const res = await fetch(clipURL(i))
+      if (!res.ok) return
+      const buf = await this.context.decodeAudioData(await res.arrayBuffer())
+      this.buffers[i] = buf
+      if (i >= 12) {
+        const gain = this.context.createGain()
+        gain.gain.value = 0
+        const src = this.context.createBufferSource()
+        src.buffer = buf
+        src.loop = true
+        src.connect(gain).connect(this.main)
+        src.start()
+        this.music[i-12] = gain.gain
+        this.targets[i-12] = -1
+      }
+    } catch (e) { console.warn('Silent clip',clips[i],e.message) }
+  }
+  setSilent(mute) {
+    if (!this.context || this.stopped) return
+    if (mute) this.context.suspend().catch(()=>{})
+    else this.context.resume().catch(()=>{})
+  }
+  listen(input) {
+    const p = this.lastHead, base = a.IN_HEAD
+    let moved = false
+    for (let i=0;i<7;i++) {
+      if (input[base+i] !== p[i]) moved = true
+      p[i] = input[base+i]
+    }
+    if (!moved) return
+    const l = this.context.listener
+    const x = p[3], y = p[4], z = p[5], w = p[6]
+    const fx = -2*(x*z+w*y), fy = 2*(w*x-y*z), fz = 2*(x*x+y*y)-1
+    const ux = 2*(x*y-w*z), uy = 1-2*(x*x+z*z), uz = 2*(y*z+w*x)
+    if (l.forwardX) {
+      l.positionX.value = p[0]
+      l.positionY.value = p[1]
+      l.positionZ.value = p[2]
+      l.forwardX.value = fx
+      l.forwardY.value = fy
+      l.forwardZ.value = fz
+      l.upX.value = ux
+      l.upY.value = uy
+      l.upZ.value = uz
+    } else {
+      l.setPosition(p[0],p[1],p[2])
+      l.setOrientation(fx,fy,fz,ux,uy,uz)
+    }
+  }
+  play(id, volume, pitch = 1, x = NaN, y, z) {
+    const ctx = this.context, buffer = this.buffers[id]
+    if (!buffer || !this.audible || this.voices.size >= MAX_SOURCES) return
+    const src = ctx.createBufferSource()
+    src.buffer = buffer
+    src.playbackRate.value = Math.max(0.2,pitch)
+    const gain = ctx.createGain()
+    gain.gain.value = volume * (trim[id] || 1)
+    if (Number.isFinite(x)) {
+      const at = ctx.createPanner()
+      at.panningModel = this.voices.size < 6 ? 'HRTF' : 'equalpower'
+      at.distanceModel = 'inverse'
+      at.refDistance = 5.5
+      at.rolloffFactor = 0.82
+      at.setPosition(x,y,z)
+      src.connect(at).connect(gain)
+    } else src.connect(gain)
+    gain.connect(this.main)
+    this.voices.add(src)
+    src.onended = () => { this.voices.delete(src); gain.disconnect(); src.disconnect() }
+    src.start()
+  }
+  fade(index, level) {
+    if (!this.music[index] || this.targets[index] === level) return
+    this.targets[index] = level
+    this.music[index].setTargetAtTime(level,this.context.currentTime,0.26)
+  }
+  tick(game, xr) {
+    const {x,status:s,profile:p} = game
+    if (this.context && !this.stopped) {
+      const master = p[28] / 10
+      const music = p[29] / 10
+      if (this.master !== master) {
+        this.master = master
+        this.main.gain.setTargetAtTime(master,this.context.currentTime,0.038)
+      }
+      this.audible = master > 0
+      if (this.audible) this.listen(x.input)
+      const play = s[0] === S.play
+      const boss = play && s[41] > 0
+      this.fade(0,play ? 0.33 : 0.21)
+      this.fade(1,boss ? 0 : music * (play ? 0.53 : 0.68))
+      this.fade(2,boss ? music * 0.49 : 0)
+    }
+    const n = x.out[a.OUT_EVENTS], u = x.events, f = x.eventFloats
+    for (let i=0;i<n;i++) {
+      const off = i*a.EVENT_STRIDE, id = u[off+1]
+      if (u[off] === a.EVENT_SOUND) this.play(id,f[off+2],f[off+3],f[off+4],f[off+5],f[off+6])
+      else if (u[off] === a.EVENT_HAPTIC) xr?.pulse(id,f[off+2],f[off+3])
+    }
+  }
+}

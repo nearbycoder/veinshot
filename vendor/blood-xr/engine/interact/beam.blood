@@ -1,0 +1,122 @@
+/// Lines and markers that keep the same apparent size however far away they are. They are ordinary
+/// entities in one opaque material, so every ray and marker costs three draws in total, and arcs three more.
+namespace bxr.interact
+
+/// Apparent thickness of a line and radius of a reticle, as a share of the distance to the eye.
+const LINE: f32 = 0.0022
+/// An arc has to be found at a glance, so it is thicker, and brighter than what it crosses.
+const ARC_LINE: f32 = 0.0062
+const RETICLE: f32 = 0.011
+const BEAM_PARTS: u64 = 8
+
+/// Meshes and colours shared by everything this package draws. Make one per world.
+@derive(Copy)
+pub struct Look {
+    pub stroke: bxr.MeshId
+    pub ring: bxr.MeshId
+    pub arrow: bxr.MeshId
+    pub material: bxr.MaterialId
+    /// The same colours, lit up. For arcs and where they land.
+    pub bright: bxr.MaterialId
+    pub idle: u32 = 0xffff_ffff
+    pub active: u32 = 0xffff_d080
+    pub refused: u32 = 0xff30_30ff
+}
+
+pub fn Look.new(mut w: bxr.World) -> Look {
+    let material = w.material(bxr.Material { shade: bxr.abi.SHADE_UNLIT, flags: bxr.abi.MATF_TWO_SIDED })
+    let bright = w.material(bxr.Material { shade: bxr.abi.SHADE_UNLIT, color: math.Vec3.splat(3.0), flags: bxr.abi.MATF_TWO_SIDED })
+    let stroke = w.mesh(bxr.geo.cuboid(math.Vec3.ONE))
+    let ring = w.mesh(ring_mesh())
+    let arrow = w.mesh(arrow_mesh())
+    Look { stroke, ring, arrow, material, bright }
+}
+
+/// A unit ring in the XY plane, facing +Z.
+priv fn ring_mesh() -> bxr.geo.Mesh {
+    let m = bxr.geo.Mesh.new()
+    let n: u32 = 32
+    for i in 0..n {
+        let a = i.to_f32() * std.f32.TAU / n.to_f32()
+        let out = math.Vec3.new(std.f32.cos(a), std.f32.sin(a), 0.0)
+        let _ = m.vertex(out.scale(0.68), math.Vec3.Z, 0.0, 0.0)
+        let _ = m.vertex(out, math.Vec3.Z, 1.0, 0.0)
+    }
+    for i in 0..n {
+        let a = i * 2
+        let b = (i + 1) % n * 2
+        m.triangle(a, a + 1, b + 1)
+        m.triangle(a, b + 1, b)
+    }
+    m
+}
+
+/// A unit arrowhead in the XY plane, facing +Z and pointing along +Y.
+priv fn arrow_mesh() -> bxr.geo.Mesh {
+    let m = bxr.geo.Mesh.new()
+    let a = m.vertex(math.Vec3.new(-0.5, 0.0, 0.0), math.Vec3.Z, 0.0, 0.0)
+    let b = m.vertex(math.Vec3.new(0.5, 0.0, 0.0), math.Vec3.Z, 1.0, 0.0)
+    let c = m.vertex(math.Vec3.new(0.0, 0.6, 0.0), math.Vec3.Z, 0.5, 1.0)
+    m.triangle(a, b, c)
+    m
+}
+
+fn spawn_hidden(mut w: bxr.World, mesh: bxr.MeshId, material: bxr.MaterialId) -> bxr.Entity {
+    let e = w.spawn(mesh, material, math.Vec3.ZERO)
+    w.set_shown(e, false)
+    e
+}
+
+/// Stretches a stroke from `a` to `b`, as thick as it needs to be to look `line` thick from `eye`.
+fn draw_stroke(mut w: bxr.World, e: bxr.Entity, eye: math.Vec3, a: math.Vec3, b: math.Vec3, color: u32, line: f32 = LINE) {
+    let mid = a.lerp(b, 0.5)
+    let thick = line * mid.distance(eye)
+    w.set_pos(e, mid)
+    w.set_rot(e, math.Quat.from_rotation_arc(math.Vec3.NEG_Z, b.sub(a)))
+    w.set_scale(e, math.Vec3.new(thick, thick, a.distance(b)))
+    w.set_color(e, color)
+    w.set_shown(e, true)
+}
+
+/// A straight ray with a reticle where it lands.
+pub struct Beam {
+    pub parts: Vec<bxr.Entity>
+    pub reticle: bxr.Entity
+    pub shown: bool
+}
+
+pub fn Beam.new(mut w: bxr.World, look: Look) -> Beam {
+    let parts: Vec<bxr.Entity> = []
+    for _ in 0..BEAM_PARTS { parts.push(spawn_hidden(mut w, look.stroke, look.material)) }
+    let reticle = spawn_hidden(mut w, look.ring, look.material)
+    Beam { parts, reticle, shown: false }
+}
+
+pub fn Beam.show(
+    mut b: Beam, mut w: bxr.World, eye: math.Vec3, from: math.Vec3, to: math.Vec3, normal: math.Vec3,
+    color: u32, pressed: bool,
+) {
+    let n = b.parts.len()
+    for i in 0..n {
+        draw_stroke(
+            mut w, b.parts[i], eye,
+            from.lerp(to, i.to_f32() / n.to_f32()), from.lerp(to, (i + 1).to_f32() / n.to_f32()), color,
+        )
+    }
+    let away = to.distance(eye)
+    let size = RETICLE * away * (if pressed { 0.65 } else { 1.0 })
+    // Lifted a little so it doesn't fight with the surface.
+    w.set_pos(b.reticle, to.lerp(eye, 0.004))
+    w.set_rot(b.reticle, math.Quat.from_rotation_arc(math.Vec3.Z, normal))
+    w.set_scale(b.reticle, math.Vec3.splat(size))
+    w.set_color(b.reticle, color)
+    w.set_shown(b.reticle, true)
+    b.shown = true
+}
+
+pub fn Beam.hide(mut b: Beam, mut w: bxr.World) {
+    if !b.shown { return }
+    for e in b.parts { w.set_shown(e, false) }
+    w.set_shown(b.reticle, false)
+    b.shown = false
+}

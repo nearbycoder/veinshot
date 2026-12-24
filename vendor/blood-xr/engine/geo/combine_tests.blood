@@ -1,0 +1,97 @@
+namespace bxr.geo
+
+test "a squashed and turned part keeps true normals" {
+    let t = math.Transform.from_scale_rotation_translation(math.Vec3.new(3.0, 0.5, 1.0), math.Quat.from_rotation_z(0.7), math.Vec3.new(1.0, 2.0, 3.0))
+    let m = sphere(1.0, 48, 24).transformed(t)
+    solid(m, 4.18879 * 1.5, 0.02)
+    // The normal of an ellipsoid is known exactly: the gradient of its equation.
+    let back = t.inverse()
+    for i in 0..m.vertex_count() {
+        let p = back.transform_point3(m.position(i))
+        let d = math.Vec3.new(1.0, 0.0, 0.0)
+        // Any direction along the surface is square to the normal.
+        let along = p.cross(if p.x.abs() < 0.9 { d } else { math.Vec3.Y }).normalize_or_zero()
+        assert t.transform_vector3(along).normalize_or_zero().dot(m.normal(i)).abs() < 0.001
+    }
+}
+
+test "a mirrored part faces out" {
+    let m = cone(1.0, 2.0).transformed(math.Transform.from_scale(math.Vec3.new(-1.0, 1.0, 1.0)))
+    // Mirroring mirrors the texture too, so this isn't `sound`, but the surface has to be.
+    assert m.is_watertight()
+    assert (m.volume() - cone(1.0, 2.0).volume()).abs() < 0.0001
+    for t in 0..m.triangle_count() {
+        let a = m.indices[t * 3].to_u64()
+        let p = m.position(a)
+        let n = m.position(m.indices[t * 3 + 1].to_u64()).sub(p).cross(m.position(m.indices[t * 3 + 2].to_u64()).sub(p))
+        assert n.dot(m.normal(a)) > 0.0
+    }
+}
+
+test "parts add up" {
+    let m = cuboid(math.Vec3.ONE)
+    m.append(cuboid(math.Vec3.ONE), math.Transform.from_translation(math.Vec3.new(5.0, 0.0, 0.0)))
+    m.append(sphere(1.0), math.Transform.from_translation(math.Vec3.new(0.0, 9.0, 0.0)))
+    solid(m, 2.0 + sphere(1.0).volume(), 0.0001)
+    assert m.triangle_count() == 24 + 528
+    assert m.bounds().max == math.Vec3.new(5.5, 10.0, 1.0)
+}
+
+test "a part flattened to nothing still has normals" {
+    let m = cuboid(math.Vec3.ONE).transformed(math.Transform.from_scale(math.Vec3.new(1.0, 0.0, 1.0)))
+    let up: u64 = 0
+    for i in 0..m.vertex_count() { if m.normal(i) == math.Vec3.Y { up += 1 } }
+    assert up == 4
+}
+
+test "holes are noticed" {
+    let m = cuboid(math.Vec3.ONE)
+    assert m.is_watertight()
+    m.indices.truncate(33)
+    assert !m.is_watertight()
+    assert !plane(1.0, 1.0).is_watertight()
+    // One face turned inside out.
+    let n = cuboid(math.Vec3.ONE)
+    let k = n.indices[0]
+    n.indices[0] = n.indices[1]
+    n.indices[1] = k
+    assert !n.is_watertight()
+}
+
+test "welding undoes flat shading and changes nothing else" {
+    let box = cuboid(math.Vec3.ONE)
+    let m = box.flat_shaded()
+    assert m.vertex_count() == 36
+    m.weld()
+    assert m.vertex_count() == 24
+    solid(m, 1.0, 0.0001)
+}
+
+test "welding positions leaves one skin" {
+    let m = icosphere(1.0, 3)
+    // Euler: a closed surface has two more vertices than half its triangles.
+    m.weld_positions()
+    assert m.vertex_count() == 642
+    assert m.is_watertight()
+    for i in 0..m.vertex_count() { assert m.normal(i).dot(m.position(i)) > 0.999 }
+}
+
+test "welding closes gaps up to its distance and no further" {
+    let gap: f32 = 0.001
+    let m = plane(1.0, 1.0)
+    m.append(plane(1.0, 1.0), math.Transform.from_translation(math.Vec3.new(1.0 + gap, 0.0, 0.0)))
+    m.weld_positions(gap * 0.5)
+    assert m.vertex_count() == 8
+    m.weld_positions(gap * 1.5)
+    assert m.vertex_count() == 6
+}
+
+test "recomputed normals hide the seam and keep hard edges" {
+    let ball = sphere(1.0)
+    ball.recompute_normals()
+    for i in 0..ball.vertex_count() { assert ball.normal(i).dot(ball.position(i)) > 0.995 }
+    let box = cuboid(math.Vec3.ONE)
+    box.recompute_normals()
+    let was = cuboid(math.Vec3.ONE)
+    for i in 0..24u64 { assert box.normal(i).distance(was.normal(i)) < 0.0001 }
+}

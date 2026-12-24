@@ -1,0 +1,44 @@
+namespace bxr.input
+
+fn shape_of(h: Posed, hand: u64) -> HandShape {
+    let b = blank()
+    put_hand(mut b, hand, h)
+    HandShape.measure(Frame.decode(b), hand) ?? HandShape {}
+}
+
+test "every gesture reads the same on a child's and an adult's hand, left and right" {
+    for scale in [0.62f32, 1.0, 1.15] {
+        for hand in 0..2u64 {
+            let h = Posed { scale }
+            assert shape_of(h, hand).gesture == Gesture.None
+            assert shape_of(Posed { index: 0.05, rest: 0.05, ..h }, hand).gesture == Gesture.OpenPalm
+            assert shape_of(Posed { index: 0.05, rest: 0.9, ..h }, hand).gesture == Gesture.Point
+            assert shape_of(Posed { index: 0.9, rest: 0.9, gap: 0.3, ..h }, hand).gesture == Gesture.Fist
+            assert shape_of(Posed { index: 0.9, rest: 0.9, thumb_up: true, ..h }, hand).gesture == Gesture.ThumbsUp
+            // A pinch is measured against the hand, so the same proportions give the same value.
+            assert (shape_of(Posed { gap: 0.335, ..h }, hand).pinch - 0.5).abs() < 0.01
+            assert shape_of(Posed { gap: 0.1, ..h }, hand).pinch == 1.0
+        }
+    }
+}
+
+test "a fist with the thumb on the index finger isn't a pinch" {
+    let s = shape_of(Posed { index: 1.0, rest: 1.0, gap: 0.15 }, RIGHT)
+    assert s.pinch == 0.0
+    assert s.grasp == 1.0
+}
+
+test "the palm normal points out of the palm of either hand" {
+    for hand in 0..2u64 {
+        assert shape_of(RELAXED, hand).palm_normal.distance(math.Vec3.NEG_Y) < 0.001
+    }
+}
+
+test "impossible joints are not a hand" {
+    let b = blank()
+    put_hand(mut b, RIGHT, Posed { scale: 3.0 })
+    assert HandShape.measure(Frame.decode(b), RIGHT).is_none()
+    put_hand(mut b, RIGHT, RELAXED)
+    b[hand_word(RIGHT) + bxr.abi.HAND_JOINTS] = std.f32.NAN
+    assert HandShape.measure(Frame.decode(b), RIGHT).is_none()
+}

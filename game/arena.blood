@@ -1,0 +1,249 @@
+/// The room is built in metres. Pieces keep a stable index even when destroyed,
+/// so a bolt, a grabbed weight or a door link never changes owner mid-frame.
+namespace veinshot
+
+const ROOMS: u64 = 36
+const EMPTY: u64 = 0
+const HEART: u64 = 1
+const BANK: u64 = 2
+const MIRROR: u64 = 3
+const KEY: u64 = 4
+const DOOR: u64 = 5
+const KEG: u64 = 6
+const MINE: u64 = 7
+const GLASS: u64 = 8
+const BAT: u64 = 9
+const GUARD: u64 = 10
+const SHADE: u64 = 11
+const BELL: u64 = 12
+const WEIGHT: u64 = 13
+const SOCKET: u64 = 14
+const ANVIL: u64 = 15
+const RELIC: u64 = 16
+const BOSS: u64 = 17
+const WARD: u64 = 18
+const CRANK: u64 = 19
+const SHUTTER: u64 = 20
+const TURRET: u64 = 21
+const NONE: u64 = 999
+const MAX_PIECES: u64 = 32
+const MAX_BOLTS: u64 = 24
+
+fn v(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+fn clamp(x: f32, lo: f32, hi: f32) -> f32 { std.f32.clamp(x, lo, hi) }
+fn eye() -> math.Vec3 { v(0.0, 1.55, 0.0) }
+
+/// World-space rail travel, or a soft hovering path for the flying sentries.
+@derive(Copy)
+struct Piece {
+    kind: u64
+    pos: math.Vec3
+    home: math.Vec3
+    velocity: math.Vec3 = math.Vec3.ZERO
+    normal: math.Vec3 = math.Vec3.Z
+    travel: math.Vec3 = math.Vec3.ZERO
+    rate: f32 = 0.0
+    phase: f32 = 0.0
+    radius: f32 = 0.48
+    width: f32 = 0.0
+    height: f32 = 0.0
+    hp: i64 = 1
+    full: i64 = 1
+    link: u64 = 0
+    active: bool = true
+    lit: bool = false
+    delay: f32 = 0.0
+    flash: f32 = 0.0
+    shield: f32 = 0.0
+    open: f32 = 0.0
+}
+
+fn Piece.enemy(p: Piece) -> bool {
+    p.kind == BAT || p.kind == GUARD || p.kind == SHADE || p.kind == BOSS || p.kind == TURRET
+}
+
+fn Piece.goal(p: Piece) -> bool {
+    p.kind == HEART || p.kind == BANK || p.enemy() || p.kind == WARD
+}
+
+fn Piece.flat(p: Piece) -> bool { p.width > 0.0 }
+
+fn Piece.solid(p: Piece) -> bool {
+    p.active && p.kind != SOCKET && !(p.lit && (p.kind == KEY || p.kind == BELL || p.kind == CRANK || p.kind == WEIGHT))
+}
+
+fn Piece.rail(mut p: Piece, distance: math.Vec3, rate: f32, phase: f32 = 0.0) {
+    p.travel = distance
+    p.rate = rate
+    p.phase = phase
+}
+
+@derive(Copy)
+struct Bolt {
+    source: u64 = NONE
+    volley: u64 = 0
+    pos: math.Vec3 = math.Vec3.ZERO
+    velocity: math.Vec3 = math.Vec3.ZERO
+    ttl: f32 = 0.0
+    radius: f32 = 0.19
+}
+
+@derive(Copy)
+struct Beam {
+    start: math.Vec3 = math.Vec3.ZERO
+    end: math.Vec3 = math.Vec3.ZERO
+    kind: u64 = 0
+    life: f32 = 0.0
+}
+
+/// Feedback travels to the rendering and sound layers once, after the simulation step.
+@derive(Copy)
+struct Cue {
+    code: u64
+    pos: math.Vec3
+    value: u64 = 0
+}
+
+const FIRE: u64 = 0
+const BREAK: u64 = 1
+const BOUNCE: u64 = 2
+const BLOCK: u64 = 3
+const EXPLODE: u64 = 4
+const SPECIAL: u64 = 5
+const HURT: u64 = 6
+const LOAD: u64 = 7
+const ATTACK: u64 = 8
+const PICKUP: u64 = 9
+const SUCCESS: u64 = 10
+const FOCUS: u64 = 11
+const DEFEAT: u64 = 12
+const TICK: u64 = 13
+const GRAZE: u64 = 14
+
+struct Arena {
+    pieces: Vec<Piece> = []
+    bolts: [Bolt; 24] = [Bolt {}; 24]
+    beams: [Beam; 40] = [Beam {}; 40]
+    beam_at: u64 = 0
+    cues: Vec<Cue> = []
+    elapsed: f32 = 0.0
+    limit: f32 = 0.0
+    par: u64 = 0
+    boss: u64 = NONE
+    phase: u64 = 0
+    next_bell: u64 = 1
+    pattern: u64 = 0
+    volley_id: u64 = 0
+    total: u64 = 0
+    grabbed: u64 = NONE
+    owner: u64 = NONE
+    grab_depth: f32 = 0.0
+    last_grab: math.Vec3 = math.Vec3.ZERO
+    latch: bool = false
+}
+
+fn Arena.add(mut a: Arena, kind: u64, x: f32, y: f32, depth: f32 = 7.5, link: u64 = 0) -> u64 {
+    let i = a.pieces.len()
+    assert i < MAX_PIECES
+    let pos = v(x, y, -depth)
+    let p = Piece { kind, pos, home: pos, link, delay: 2.2 + (i % 4).to_f32() * 0.66 }
+    if kind == BANK { p.radius = 0.57 }
+    if kind == KEY || kind == CRANK { p.radius = 0.44 }
+    if kind == BELL { p.radius = 0.46 }
+    if kind == MINE { p.radius = 0.38 }
+    if kind == KEG { p.radius = 0.43 }
+    if kind == RELIC { p.radius = 0.225 }
+    if kind == WEIGHT { p.radius = 0.40 }
+    if kind == SOCKET { p.radius = 0.60 }
+    if kind == ANVIL { p.radius = 0.50 }
+    if kind == BAT {
+        p.radius = 0.43
+        p.rail(v(0.84,0.33,0.0), 1.4, i.to_f32() * 2.5)
+    }
+    if kind == GUARD { p.radius = 0.59; p.hp = 3 }
+    if kind == SHADE { p.radius = 0.54; p.hp = 2; p.rail(v(1.0,0.26,0.45),0.93,i.to_f32()) }
+    if kind == TURRET { p.radius = 0.55; p.hp = 2 }
+    if kind == WARD { p.radius = 0.45 }
+    if kind == BOSS {
+        p.radius = 0.84
+        p.hp = 9 + link.to_i64() * 3
+        p.delay = 2.6
+        a.boss = i
+    }
+    p.full = p.hp
+    if p.goal() { a.total += 1 }
+    a.pieces.push(p)
+    i
+}
+
+fn Arena.moving(mut a: Arena, kind: u64, x: f32, y: f32, z: f32, dx: f32, dy: f32, rate: f32, offset: f32 = 0.0) {
+    let i = a.add(kind, x, y, z)
+    a.pieces[i].rail(v(dx, dy, 0.0), rate, offset)
+}
+
+fn Arena.panel(mut a: Arena, kind: u64, x: f32, y: f32, d: f32, width: f32, height: f32, link: u64 = 0) -> u64 {
+    let i = a.add(kind, x, y, d, link)
+    a.pieces[i].width = width * 0.5
+    a.pieces[i].height = height * 0.5
+    i
+}
+
+/// The bisector sends the ray from the seated mark through the mirror's center to the target.
+/// Every point away from the center uses true specular reflection too.
+fn mirror_normal(from: math.Vec3, at: math.Vec3, to: math.Vec3) -> math.Vec3 {
+    from.sub(at).normalize_or_zero().add(to.sub(at).normalize_or_zero()).normalize_or_zero()
+}
+
+fn Arena.mirror(mut a: Arena, x: f32, y: f32, depth: f32, target: u64, crank: u64 = 0) -> u64 {
+    let i = a.panel(MIRROR, x, y, depth, 1.95, 1.75, crank)
+    let n = mirror_normal(eye(), a.pieces[i].home, a.pieces[target].home)
+    a.pieces[i].normal = n
+    if crank > 0 { a.pieces[i].phase = 1.0 }
+    i
+}
+
+fn Arena.lock(mut a: Arena, x: f32, y: f32, d: f32, w: f32, h: f32, group: u64 = 1) {
+    let _ = a.panel(DOOR, x, y, d, w, h, group)
+}
+
+fn Arena.glass(mut a: Arena, x: f32, y: f32, d: f32, w: f32, h: f32) {
+    let _ = a.panel(GLASS, x, y, d, w, h)
+}
+
+fn Arena.shutter(mut a: Arena, x: f32, y: f32, d: f32, w: f32, h: f32, travel: f32, rate: f32) {
+    let i = a.panel(SHUTTER, x,y,d,w,h)
+    a.pieces[i].rail(v(travel,0.0,0.0),rate)
+}
+
+fn Arena.weight(mut a: Arena, x: f32, y: f32, socket_x: f32, socket_y: f32, group: u64 = 1) {
+    let _ = a.add(WEIGHT, x, y, 5.8, group)
+    let _ = a.add(SOCKET, socket_x, socket_y, 5.8, group)
+}
+
+fn Arena.cue(mut a: Arena, code: u64, pos: math.Vec3, value: u64 = 0) {
+    if a.cues.len() < 60 { a.cues.push(Cue { code, pos, value }) }
+}
+
+fn Arena.trace(mut a: Arena, start: math.Vec3, end: math.Vec3, kind: u64 = 0) {
+    a.beams[a.beam_at] = Beam { start, end, kind, life: 0.13 }
+    a.beam_at = (a.beam_at + 1) % 40
+}
+
+fn Arena.left(a: Arena) -> u64 {
+    let n = 0u64
+    for p in a.pieces { if p.active && p.goal() { n += 1 } }
+    n
+}
+
+fn Arena.wards(a: Arena) -> u64 {
+    let n = 0u64
+    for p in a.pieces { if p.active && p.kind == WARD { n += 1 } }
+    n
+}
+
+fn Arena.locked(a: Arena, link: u64) -> bool {
+    for p in a.pieces {
+        if ((p.link == link && (p.kind == KEY || p.kind == SOCKET)) || (link == 0 && p.kind == BELL)) && !p.lit { return true }
+    }
+    false
+}

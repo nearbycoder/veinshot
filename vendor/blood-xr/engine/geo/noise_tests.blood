@@ -1,0 +1,72 @@
+namespace bxr.geo
+
+/// Tracks the spread of one kind of noise and its steepest step.
+@derive(Copy)
+struct Spread { low: f32 = 1.0, high: f32 = -1.0, sum: f32 = 0.0, steepest: f32 = 0.0 }
+
+fn Spread.add(mut s: Spread, a: f32, beside: f32) {
+    s.low = std.f32.min(s.low, a)
+    s.high = std.f32.max(s.high, a)
+    s.sum += a
+    s.steepest = std.f32.max(s.steepest, (a - beside).abs())
+}
+
+test "noise is smooth, balanced and fills -1 to 1" {
+    let kinds: Vec<Spread> = Vec.filled(4, Spread {})
+    let count: u64 = 40000
+    let step: f32 = 0.001
+    for i in 0..count {
+        let k = i.to_i32()
+        let p = math.Vec3.new(unit(hash2(1, k, 0)), unit(hash2(1, k, 1)), unit(hash2(1, k, 2))).scale(80.0).sub(math.Vec3.splat(40.0))
+        let q = p.add(math.Vec3.splat(step))
+        kinds[0].add(value2(9, p.x, p.y), value2(9, q.x, q.y))
+        kinds[1].add(value3(9, p), value3(9, q))
+        kinds[2].add(simplex2(9, p.x, p.y), simplex2(9, q.x, q.y))
+        kinds[3].add(simplex3(9, p), simplex3(9, q))
+    }
+    for s in kinds {
+        assert s.low >= -1.0 && s.low < -0.7
+        assert s.high <= 1.0 && s.high > 0.7
+        assert (s.sum / count.to_f32()).abs() < 0.03
+        // A jump at the edge of a cell would show here however small the step.
+        assert s.steepest < 0.02
+    }
+}
+
+test "noise doesn't tear where cells meet" {
+    // Either side of whole numbers, and of zero, where rounding down matters.
+    for i in 0..200u64 {
+        let y = i.to_f32() * 0.37 - 30.0
+        let x = (i % 9).to_f32() - 4.0
+        assert (value2(3, x - 0.0001, y) - value2(3, x + 0.0001, y)).abs() < 0.002
+        assert (simplex2(3, x - 0.0001, y) - simplex2(3, x + 0.0001, y)).abs() < 0.002
+        let a = math.Vec3.new(x - 0.0001, y, 0.5)
+        let b = math.Vec3.new(x + 0.0001, y, 0.5)
+        assert (value3(3, a) - value3(3, b)).abs() < 0.002
+        assert (simplex3(3, a) - simplex3(3, b)).abs() < 0.002
+    }
+}
+
+test "seeds give unrelated noise, and repeat" {
+    let together: f32 = 0.0
+    let alone: f32 = 0.0
+    for i in 0..4000u64 {
+        let x = i.to_f32() * 0.73
+        let a = simplex2(1, x, 0.4)
+        assert a == simplex2(1, x, 0.4)
+        together += a * simplex2(2, x, 0.4)
+        alone += a * a
+    }
+    assert together.abs() < alone * 0.1
+}
+
+test "neighbouring cells hash to unrelated bits" {
+    // Each bit should flip half the time when a cell number goes up by one.
+    let flips: Vec<u32> = Vec.filled(32, 0)
+    for i in 0..4000u64 {
+        let k = i.to_i32() - 2000
+        let d = hash3(5, k, 7, -3) ^ hash3(5, k, 8, -3)
+        for b in 0..32u64 { flips[b] += (d >> b.to_u32()) & 1 }
+    }
+    for f in flips { assert f > 1800 && f < 2200 }
+}

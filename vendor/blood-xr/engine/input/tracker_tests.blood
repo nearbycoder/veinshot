@@ -1,0 +1,390 @@
+namespace bxr.input
+
+/// Fingertip gap, in hand sizes, that sits exactly on the pinch threshold.
+const ON_THE_EDGE: f32 = 0.206
+
+fn degrees_between(a: Pose, b: Pose) -> f32 { turn_between(a.rot, b.rot).length() * 180.0 / std.f32.PI }
+
+test "a pinch hovering on its threshold in noise presses once and lets go once" (seed: u64) {
+    let noise = Noise { state: seed }
+    let b = blank()
+    let t = Tracker.new()
+    let e = Edges {}
+    let naive = 0u32
+    let was = false
+    for i in 0..220u64 {
+        let k = i.to_f32()
+        // Closes slowly, lingers on the threshold for a second, then opens as slowly.
+        let gap = if i < 40 { 0.5 - k * 0.00735 } else if i < 130 { ON_THE_EDGE } else { ON_THE_EDGE + (k - 130.0) * 0.0045 }
+        put_hand(mut b, RIGHT, Posed { gap: gap + noise.next() * 0.03 })
+        tick(mut t, b, RIGHT, mut e)
+        let now = t.hands[RIGHT].shape.pinch > 0.8
+        if now != was { naive += 1 }
+        was = now
+    }
+    assert naive > 10
+    assert e == Edges { select_down: 1, select_up: 1, grab_down: 1, grab_up: 1 }
+}
+
+test "a one-frame glitch neither presses nor lets go" {
+    let b = blank()
+    let t = Tracker.new()
+    let e = Edges {}
+    put_hand(mut b, RIGHT, RELAXED)
+    run(mut t, b, RIGHT, mut e, 5)
+    put_hand(mut b, RIGHT, Posed { gap: 0.05 })
+    tick(mut t, b, RIGHT, mut e)
+    put_hand(mut b, RIGHT, RELAXED)
+    run(mut t, b, RIGHT, mut e, 5)
+    assert e == Edges {}
+    put_hand(mut b, RIGHT, Posed { gap: 0.05 })
+    run(mut t, b, RIGHT, mut e, 5)
+    put_hand(mut b, RIGHT, RELAXED)
+    tick(mut t, b, RIGHT, mut e)
+    put_hand(mut b, RIGHT, Posed { gap: 0.05 })
+    run(mut t, b, RIGHT, mut e, 5)
+    assert e == Edges { select_down: 1, grab_down: 1 }
+}
+
+@derive(Copy, Eq)
+enum Device { Controller, Hand, Gaze, GazeWithHand, Mouse }
+
+/// The same action on each device: rest, press for 30 frames, rest.
+fn act(d: Device) -> (Edges, f32, Source) {
+    let b = blank()
+    let t = Tracker.new()
+    let e = Edges {}
+    let source: Source = .None
+    let held: f32 = 0.0
+    if d == .Mouse { b[bxr.abi.IN_MODE] = 0.0 }
+    for i in 0..60u64 {
+        let on = i >= 15 && i < 45
+        let amount = if on { 1.0 } else { 0.0 }
+        match d {
+            .Controller | .Mouse => put_controller(mut b, RIGHT, RELAXED.at, amount, amount),
+            .Hand | .GazeWithHand => put_hand(mut b, RIGHT, Posed { gap: if on { 0.1 } else { 0.6 } }),
+            .Gaze => {}
+        }
+        if d == .Gaze || d == .GazeWithHand {
+            if on { put_pointer(mut b, 0, RELAXED.at) } else { clear_pointer(mut b, 0) }
+        }
+        tick(mut t, b, RIGHT, mut e)
+        if on { source = t.hands[RIGHT].source }
+        held = std.f32.max(held, t.hands[RIGHT].select.time)
+    }
+    assert t.primary() == RIGHT
+    (e, held, source)
+}
+
+test "one action means the same on every device" {
+    let devices: [Device; 5] = [.Controller, .Hand, .Gaze, .GazeWithHand, .Mouse]
+    let sources: [Source; 5] = [.Controller, .Hand, .Pointer, .Hand, .Mouse]
+    for i in 0..5u64 {
+        let (e, held, source) = act(devices[i])
+        assert e == Edges { select_down: 1, select_up: 1, grab_down: 1, grab_up: 1 }
+        assert (held - 30.0 * DT).abs() < 3.5 * DT
+        assert source == sources[i]
+    }
+}
+
+test "curling the fingers grabs without selecting, and a pinch lets go with fingers curled" {
+    let b = blank()
+    let t = Tracker.new()
+    let e = Edges {}
+    put_hand(mut b, LEFT, RELAXED)
+    run(mut t, b, LEFT, mut e, 5)
+    put_hand(mut b, LEFT, Posed { index: 0.95, rest: 0.95, gap: 0.2 })
+    run(mut t, b, LEFT, mut e, 5)
+    put_hand(mut b, LEFT, RELAXED)
+    run(mut t, b, LEFT, mut e, 5)
+    assert e == Edges { grab_down: 1, grab_up: 1 }
+    // The other fingers curl after the pinch has begun and stay curled when it opens.
+    put_hand(mut b, LEFT, Posed { gap: 0.1 })
+    run(mut t, b, LEFT, mut e, 5)
+    put_hand(mut b, LEFT, Posed { gap: 0.1, rest: 0.95 })
+    run(mut t, b, LEFT, mut e, 5)
+    put_hand(mut b, LEFT, Posed { rest: 0.95 })
+    run(mut t, b, LEFT, mut e, 20)
+    assert e == Edges { select_down: 1, select_up: 1, grab_down: 2, grab_up: 2 }
+}
+
+test "once a headset gazes, a pinch selects along the gaze and only once" {
+    let b = blank()
+    let t = Tracker.new()
+    let e = Edges {}
+    let gaze = Pose { pos: math.Vec3.new(0.0, 1.6, 0.0), rot: math.Quat.from_rotation_y(0.7) }
+    let open = Posed {}
+    let shut = Posed { gap: 0.1 }
+    for round in 0..3u64 {
+        put_hand(mut b, LEFT, open)
+        put_hand(mut b, RIGHT, open)
+        run(mut t, b, LEFT, mut e, 20)
+        put_hand(mut b, LEFT, shut)
+        // The joints touch before the pointer appears, and part after it goes.
+        if round > 0 { run(mut t, b, LEFT, mut e, 4) }
+        assert e.select_down == round.to_u32()
+        put_pointer(mut b, 0, gaze)
+        tick(mut t, b, LEFT, mut e)
+        assert t.hands[LEFT].select.down
+        assert degrees_between(t.hands[LEFT].aim, gaze) < 0.1
+        assert !t.hands[RIGHT].select.held
+        run(mut t, b, LEFT, mut e, 20)
+        clear_pointer(mut b, 0)
+        tick(mut t, b, LEFT, mut e)
+        // The release lands where the gaze was, not on the hand's own ray.
+        assert t.hands[LEFT].select.up
+        assert degrees_between(t.hands[LEFT].aim, gaze) < 0.1
+        run(mut t, b, LEFT, mut e, 30)
+    }
+    assert t.primary() == LEFT
+    assert e == Edges { select_down: 3, select_up: 3, grab_down: 3, grab_up: 3 }
+    // If the headset stops sending pointers, the joints take over again.
+    put_hand(mut b, LEFT, open)
+    run(mut t, b, LEFT, mut e, 20)
+    put_hand(mut b, LEFT, shut)
+    run(mut t, b, LEFT, mut e, 25)
+    assert e.select_down == 4
+}
+
+test "a hand that vanishes briefly keeps hold, and one that stays away cancels" {
+    let b = blank()
+    let t = Tracker.new()
+    let e = Edges {}
+    let shut = Posed { gap: 0.1 }
+    put_hand(mut b, RIGHT, shut)
+    run(mut t, b, RIGHT, mut e, 10)
+    for _ in 0..5u64 {
+        // Sometimes the host drops the hand, sometimes only its joints.
+        clear_hand(mut b, RIGHT)
+        run(mut t, b, RIGHT, mut e, 10)
+        assert t.hands[RIGHT].live && !t.hands[RIGHT].tracked
+        assert t.hands[RIGHT].grip.pos == shut.at.pos
+        put_hand(mut b, RIGHT, shut)
+        b[hand_word(RIGHT) + bxr.abi.HAND_TRACKED] = 1.0
+        run(mut t, b, RIGHT, mut e, 10)
+        put_hand(mut b, RIGHT, shut)
+        run(mut t, b, RIGHT, mut e, 3)
+    }
+    assert e == Edges { select_down: 1, grab_down: 1 }
+    assert t.hands[RIGHT].grab.time > 1.0
+    clear_hand(mut b, RIGHT)
+    run(mut t, b, RIGHT, mut e, 60)
+    assert e == Edges { select_down: 1, select_up: 1, grab_down: 1, grab_up: 1, cancelled: 1 }
+    assert !t.hands[RIGHT].live
+}
+
+/// Root mean square angle from the true direction, over 200 frames of a hand held still.
+fn wobble(filtered: bool, seed: u64) -> f32 {
+    let noise = Noise { state: seed }
+    let b = blank()
+    let t = Tracker.new()
+    let e = Edges {}
+    let sum: f32 = 0.0
+    for i in 0..300u64 {
+        let turn = noise.vec(0.01)
+        let aim = Pose { pos: RELAXED.at.pos, rot: math.Quat.from_euler(.Yxz, turn.x, turn.y, 0.0) }
+        put_hand(mut b, RIGHT, RELAXED)
+        b[hand_word(RIGHT) + bxr.abi.HAND_TRACKED] = 7.0
+        put(mut b, hand_word(RIGHT) + bxr.abi.HAND_AIM, aim)
+        tick(mut t, b, RIGHT, mut e)
+        if i < 100 { continue }
+        let off = degrees_between(if filtered { t.hands[RIGHT].aim } else { aim }, Pose.IDENTITY)
+        sum += off * off
+    }
+    std.f32.sqrt(sum / 200.0)
+}
+
+test "the aim filter removes most of a still hand's jitter" (seed: u64) {
+    let raw = wobble(false, seed)
+    let steady = wobble(true, seed)
+    assert raw > 0.4
+    assert raw / steady > 3.0
+}
+
+test "the aim filter keeps up with a sweep and settles on its target" {
+    let o = PoseFilter {}
+    let yaw: f32 = 0.0
+    let p = Pose.IDENTITY
+    for _ in 0..60u64 {
+        yaw += 2.0 * DT
+        p.rot = math.Quat.from_rotation_y(yaw)
+        o.step(p, DT, SMOOTH_HAND)
+    }
+    // Two radians a second is a brisk sweep across a room.
+    let lag = turn_between(o.step(p, 0.0, SMOOTH_HAND).rot, p.rot).length() / 2.0
+    assert lag < 0.02
+    for _ in 0..60u64 { o.step(p, DT, SMOOTH_HAND) }
+    assert turn_between(o.step(p, 0.0, SMOOTH_HAND).rot, p.rot).length() < 0.001
+}
+
+test "closing the fingers doesn't move the ray off what it was aimed at" {
+    let b = blank()
+    let t = Tracker.new()
+    let e = Edges {}
+    let worst: f32 = 0.0
+    let before: f32 = 0.0
+    let was = Pose.IDENTITY
+    for i in 0..80u64 {
+        // The fingers close over 8 frames and drag the host's ray down by 4 degrees.
+        let k = std.f32.clamp((i.to_f32() - 20.0) / 8.0, 0.0, 1.0)
+        put_hand(mut b, RIGHT, Posed { gap: 0.6 - 0.5 * k })
+        b[hand_word(RIGHT) + bxr.abi.HAND_TRACKED] = 7.0
+        put(mut b, hand_word(RIGHT) + bxr.abi.HAND_AIM, Pose { pos: RELAXED.at.pos, rot: math.Quat.from_rotation_x(-0.07 * k) })
+        tick(mut t, b, RIGHT, mut e)
+        let off = degrees_between(t.hands[RIGHT].aim, Pose.IDENTITY)
+        if t.hands[RIGHT].select.down { before = off }
+        if e.select_down > 0 && i < 34 { worst = std.f32.max(worst, off) }
+        // Letting the ray go again must not be a jump either.
+        if e.select_down > 0 && !t.hands[RIGHT].select.down { assert degrees_between(t.hands[RIGHT].aim, was) < 0.5 }
+        was = t.hands[RIGHT].aim
+    }
+    assert e.select_down == 1
+    assert before < 0.3
+    assert worst < 0.5
+    assert degrees_between(was, Pose.IDENTITY) > 3.5
+}
+
+test "velocity comes from several frames, so noise barely shows" (seed: u64) {
+    let noise = Noise { state: seed }
+    let h = History {}
+    let v = math.Vec3.new(1.5, 2.0, -3.0)
+    let spin = math.Vec3.new(0.0, 6.0, 0.0)
+    let fit: f32 = 0.0
+    let last: f32 = 0.0
+    let was = math.Vec3.ZERO
+    for i in 0..200u64 {
+        let time = i.to_f32() * DT
+        let p = v.scale(time).add(noise.vec(0.002))
+        h.push(Pose { pos: p, rot: math.Quat.from_rotation_y(6.0 * time) }, Pose.IDENTITY, DT)
+        if i > 5 {
+            fit += h.motion().linear.distance_sq(v)
+            last += p.sub(was).scale(1.0 / DT).distance_sq(v)
+            assert h.motion().angular.distance(spin) < 0.01
+        }
+        was = p
+    }
+    assert std.f32.sqrt(last / fit) > 3.0
+}
+
+test "a throw uses the speed from when the fingers began to open" {
+    let b = blank()
+    let t = Tracker.new()
+    let e = Edges {}
+    let at = RELAXED.at
+    for i in 0..40u64 {
+        // The hand swings at 3 m/s, then brakes hard as the fingers open at frame 30.
+        at.pos = at.pos.add(math.Vec3.new(0.0, 0.0, if i <= 30 { -3.0 * DT } else { 0.0 }))
+        put_hand(mut b, RIGHT, Posed { at, gap: if i < 30 { 0.1 } else { 0.6 } })
+        tick(mut t, b, RIGHT, mut e)
+        if t.hands[RIGHT].grab.up {
+            assert i > 30
+            assert t.hands[RIGHT].velocity.distance(math.Vec3.new(0.0, 0.0, -3.0)) < 0.01
+        }
+    }
+    assert e.grab_up == 1
+    // A host that measures velocity itself is believed.
+    b[hand_word(RIGHT) + bxr.abi.HAND_LINEAR_VEL] = 9.0
+    tick(mut t, b, RIGHT, mut e)
+    assert t.hands[RIGHT].velocity == math.Vec3.new(9.0, 0.0, 0.0)
+}
+
+test "a hand without an aim points from the shoulder, wherever the body faces" {
+    for quarter in 0..4u64 {
+        let turn = math.Quat.from_rotation_y(quarter.to_f32() * std.f32.HALF_PI)
+        // Looking up, level and straight down must all find the same shoulder.
+        for pitch in [0.5f32, 0.0, -1.5] {
+            let b = blank()
+            put(mut b, bxr.abi.IN_HEAD, Pose { pos: math.Vec3.new(0.0, 1.6, 0.0), rot: turn.mul(math.Quat.from_rotation_x(pitch)) })
+            // Straight ahead of the right shoulder, with the wrist bent far off to one side.
+            let hand = Pose { pos: math.Vec3.new(0.18, 1.38, -0.5), rot: math.Quat.from_rotation_y(0.9) }
+            let knuckle = hand.point(math.Vec3.new(-0.03, 0.0, -0.095))
+            hand.pos = hand.pos.add(math.Vec3.new(0.18, 1.38, -0.5).sub(knuckle))
+            hand = Pose { pos: turn.mul_vec3(hand.pos), rot: turn.mul(hand.rot) }
+            put_hand(mut b, RIGHT, Posed { at: hand })
+            let t = Tracker.new()
+            t.update(Frame.decode(b))
+            assert t.hands[RIGHT].aim.forward().distance(turn.mul_vec3(math.Vec3.NEG_Z)) < 0.01
+        }
+    }
+}
+
+test "an open palm held to the face opens the menu, and a glance doesn't" {
+    let b = blank()
+    let t = Tracker.new()
+    let e = Edges {}
+    // Fingers up, palm turned back towards the head.
+    let at = Pose { pos: math.Vec3.new(-0.1, 1.5, -0.4), rot: math.Quat.from_rotation_y(std.f32.PI).mul(math.Quat.from_rotation_x(std.f32.HALF_PI)) }
+    let palm = Posed { at, index: 0.05, rest: 0.05 }
+    put_hand(mut b, LEFT, palm)
+    run(mut t, b, LEFT, mut e, 20)
+    assert t.hands[LEFT].palm_to_face
+    assert !t.hands[LEFT].menu.held && t.hands[LEFT].menu.value > 0.5
+    run(mut t, b, LEFT, mut e, 20)
+    assert t.hands[LEFT].menu.held
+    // The headset owns a pinch made at the face.
+    put_hand(mut b, LEFT, Posed { gap: 0.05, ..palm })
+    run(mut t, b, LEFT, mut e, 20)
+    assert t.hands[LEFT].menu.held
+    assert e == Edges {}
+    put_hand(mut b, LEFT, RELAXED)
+    run(mut t, b, LEFT, mut e, 20)
+    assert !t.hands[LEFT].menu.held
+}
+
+test "the movement keys drive the left stick on a flat page" {
+    let b = blank()
+    b[bxr.abi.IN_MODE] = 0.0
+    b[bxr.abi.IN_DESKTOP + bxr.abi.DESK_MOVE_X] = 1.0
+    b[bxr.abi.IN_DESKTOP + bxr.abi.DESK_MOVE_Z] = -1.0
+    let t = Tracker.new()
+    t.update(Frame.decode(b))
+    let s = t.hands[LEFT].stick
+    assert (s.x * s.x + s.y * s.y - 1.0).abs() < 0.001
+    assert s.x > 0.0 && s.y < 0.0
+}
+
+test "tracking two hands allocates nothing" {
+    let b = blank()
+    put_hand(mut b, LEFT, RELAXED)
+    put_hand(mut b, RIGHT, Posed { gap: 0.1 })
+    let t = Tracker.new()
+    let from = std.perf.heap_allocs()
+    let e = Edges {}
+    run(mut t, b, RIGHT, mut e, 100)
+    assert std.perf.heap_allocs() == from
+    assert e.select_down == 1
+}
+
+test "a pointer that names its hand selects with that hand, without any joints" {
+    let b: Vec<f32> = Vec.filled(bxr.abi.IN_WORDS, 0.0)
+    b[bxr.abi.IN_DT] = 0.011
+    b[bxr.abi.IN_MODE] = 2.0
+    put_pointer(mut b, 0, RELAXED.at)
+    b[bxr.abi.IN_POINTERS] = bxr.abi.POINTER_LEFT.to_f32()
+    let t = Tracker.new()
+    t.update(Frame.decode(b))
+    assert t.hands[LEFT].select.held
+    assert !t.hands[RIGHT].select.held
+}
+
+test "teleporting with something in hand is not a throw" {
+    let b: Vec<f32> = Vec.filled(bxr.abi.IN_WORDS, 0.0)
+    b[bxr.abi.IN_DT] = 0.011
+    b[bxr.abi.IN_MODE] = 1.0
+    let t = Tracker.new()
+    let rig = Rig {}
+    for i in 0..30u64 {
+        // A slow drift, so the true speed is known: 1 mm every 11 ms.
+        let at = Pose { pos: math.Vec3.new(0.2 + i.to_f32() * 0.001, 1.2, -0.3), rot: math.Quat.IDENTITY }
+        put_controller(mut b, RIGHT, at, 0.0, 1.0)
+        if i == 20 { rig = Rig { pos: math.Vec3.new(8.0, 0.0, -5.0), yaw: std.f32.HALF_PI } }
+        let f = Frame.decode(b)
+        rig.apply(mut f)
+        t.update(f)
+        let h = t.hands[RIGHT]
+        assert h.velocity.length() < 0.2
+        assert h.aim.pos.distance(f.hands[RIGHT].aim.pos) < 0.05
+        // Drifting along the room's +X, which the turned rig points along the world's -Z.
+        if i == 29 { assert h.velocity.z < -0.05 && h.velocity.x.abs() < 0.02 }
+    }
+}

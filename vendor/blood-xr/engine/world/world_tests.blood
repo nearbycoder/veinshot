@@ -1,0 +1,743 @@
+namespace bxr
+
+fn looking_ahead() -> bxr.input.Frame {
+    let b: Vec<f32> = Vec.filled(bxr.abi.IN_WORDS, 0.0)
+    let f = bxr.input.Frame.decode(b)
+    f.view_count = 1
+    f.views[0] = bxr.input.View {
+        view: math.Mat4.IDENTITY
+        proj: math.Mat4.perspective_rh_no(1.2, 1.0, 0.1, 100.0)
+    }
+    f
+}
+
+struct Buffers {
+    out: Vec<u32>
+    inst: Vec<f32>
+    draws: Vec<u32>
+    events: Vec<u32>
+    env: Vec<f32>
+}
+
+fn buffers() -> Buffers { room(64, 16) }
+
+fn room(instances: u64, draws: u64) -> Buffers {
+    Buffers {
+        out: Vec.filled(bxr.abi.OUT_WORDS, 0)
+        inst: Vec.filled(bxr.abi.INSTANCE_STRIDE * instances, 0.0)
+        draws: Vec.filled(bxr.abi.DRAW_STRIDE * draws, 0)
+        events: Vec.filled(bxr.abi.EVENT_STRIDE * 16, 0)
+        env: Vec.filled(bxr.abi.ENV_WORDS, 0.0)
+    }
+}
+
+fn run(mut w: World, f: bxr.input.Frame, mut b: Buffers) {
+    w.finish(f, mut b.out, mut b.inst, mut b.draws, mut b.events, mut b.env)
+}
+
+/// Depth of every instance in the order the host draws them.
+fn drawn(b: Buffers) -> Vec<f32> {
+    let z: Vec<f32> = []
+    for d in 0..b.out[bxr.abi.OUT_DRAWS].to_u64() {
+        let first = b.draws[d * bxr.abi.DRAW_STRIDE + bxr.abi.DRAW_FIRST].to_u64()
+        let count = b.draws[d * bxr.abi.DRAW_STRIDE + bxr.abi.DRAW_COUNT].to_u64()
+        for i in first..first + count { z.push(-b.inst[i * bxr.abi.INSTANCE_STRIDE + 2]) }
+    }
+    z
+}
+
+fn materials(b: Buffers) -> Vec<u32> {
+    let m: Vec<u32> = []
+    for d in 0..b.out[bxr.abi.OUT_DRAWS].to_u64() { m.push(b.draws[d * bxr.abi.DRAW_STRIDE + bxr.abi.DRAW_MATERIAL]) }
+    m
+}
+
+fn ahead(z: f32) -> math.Vec3 { math.Vec3.new(0.0, 0.0, -z) }
+
+fn near(a: math.Vec3, b: math.Vec3) -> bool { a.distance(b) < 0.0001 }
+
+test "objects behind the viewer are culled and the rest share one draw" {
+    let w = World.new()
+    let cube = w.mesh(bxr.geo.cuboid(math.Vec3.ONE))
+    let plain = w.material(Material {})
+    let _ = w.spawn(cube, plain, math.Vec3.new(0.0, 0.0, -5.0))
+    let _ = w.spawn(cube, plain, math.Vec3.new(1.0, 0.0, -5.0))
+    let _ = w.spawn(cube, plain, math.Vec3.new(0.0, 0.0, 5.0))
+    let f = looking_ahead()
+    let b = buffers()
+    run(mut w, f, mut b)
+    assert b.out[bxr.abi.OUT_DRAWS] == 1
+    assert b.out[bxr.abi.OUT_INSTANCES] == 2
+    assert b.out[bxr.abi.OUT_CULLED] == 1
+    assert b.out[bxr.abi.OUT_TRIANGLES] == 24
+}
+
+test "a despawned handle goes stale and its slot is reused" {
+    let w = World.new()
+    let cube = w.mesh(bxr.geo.cuboid(math.Vec3.ONE))
+    let plain = w.material(Material {})
+    let a = w.spawn(cube, plain, math.Vec3.ZERO)
+    w.despawn(a)
+    let b = w.spawn(cube, plain, math.Vec3.ZERO)
+    assert !w.alive(a)
+    assert w.alive(b)
+    assert a.slot == b.slot
+    assert w.count() == 1
+}
+
+test "a warm frame does not allocate" {
+    let w = World.new()
+    let cube = w.mesh(bxr.geo.cuboid(math.Vec3.ONE))
+    let plain = w.material(Material {})
+    for i in 0..50u64 { let _ = w.spawn(cube, plain, math.Vec3.new(0.0, 0.0, -2.0 - i.to_f32() * 0.1)) }
+    let f = looking_ahead()
+    let b = buffers()
+    run(mut w, f, mut b)
+    let before = std.perf.heap_allocs()
+    w.begin()
+    run(mut w, f, mut b)
+    assert std.perf.heap_allocs() == before
+}
+
+test "a load queued during setup survives until the host reads it" {
+    let w = World.new()
+    let _ = w.load_texture("brick.ktx2")
+    w.begin()
+    let f = looking_ahead()
+    let b = buffers()
+    run(mut w, f, mut b)
+    assert b.out[bxr.abi.OUT_EVENTS] == 1
+    assert b.events[bxr.abi.EV_KIND] == bxr.abi.EVENT_LOAD
+    w.begin()
+    run(mut w, f, mut b)
+    assert b.out[bxr.abi.OUT_EVENTS] == 0
+}
+
+test "a world that saves late is told once when it has to" {
+    let w = World.new()
+    w.saves_late()
+    assert !w.must_save()
+    w.restore("@keep", "now")
+    assert w.must_save()
+    assert !w.must_save()
+}
+
+test "saved values come back" {
+    let w = World.new()
+    let key: [u8] = "best"
+    let value: [u8] = "120"
+    w.restore(key, value)
+    assert (w.saved("best") ?? "") == "120"
+}
+
+test "blended surfaces draw last, farthest first, across materials" {
+    let w = World.new()
+    let cube = w.mesh(bxr.geo.cuboid(math.Vec3.splat(0.1)))
+    let glass = w.material(Material { flags: bxr.abi.MATF_BLEND })
+    let smoke = w.material(Material { flags: bxr.abi.MATF_BLEND })
+    let wall = w.material(Material {})
+    let _ = w.spawn(cube, glass, ahead(3.0))
+    let _ = w.spawn(cube, glass, ahead(7.0))
+    let _ = w.spawn(cube, smoke, ahead(5.0))
+    let _ = w.spawn(cube, glass, ahead(6.0))
+    let _ = w.spawn(cube, wall, ahead(4.0))
+    let b = buffers()
+    run(mut w, looking_ahead(), mut b)
+    assert drawn(b) == [4.0, 7.0, 6.0, 5.0, 3.0]
+    assert materials(b) == [wall.raw, glass.raw, smoke.raw, glass.raw]
+}
+
+test "layers and text outrank distance among blended surfaces" {
+    let w = World.new()
+    let quad = w.mesh(bxr.geo.cuboid(math.Vec3.splat(0.1)))
+    let text = w.material(Material { flags: bxr.abi.MATF_BLEND, shade: bxr.abi.SHADE_TEXT })
+    let button = w.material(Material { flags: bxr.abi.MATF_BLEND, layer: 1 })
+    let panel = w.material(Material { flags: bxr.abi.MATF_BLEND })
+    let _ = w.spawn(quad, text, ahead(2.1))
+    let _ = w.spawn(quad, button, ahead(2.2))
+    let _ = w.spawn(quad, panel, ahead(2.0))
+    let b = buffers()
+    run(mut w, looking_ahead(), mut b)
+    assert materials(b) == [panel.raw, text.raw, button.raw]
+}
+
+test "an additive group is one draw at its own depth among the glass" {
+    let w = World.new()
+    let cube = w.mesh(bxr.geo.cuboid(math.Vec3.splat(0.1)))
+    let glass = w.material(Material { flags: bxr.abi.MATF_BLEND })
+    let spark = w.material(Material { flags: bxr.abi.MATF_BLEND | bxr.abi.MATF_ADDITIVE })
+    for z in [4.0f32, 5.0, 6.0] { let _ = w.spawn(cube, spark, ahead(z)) }
+    let _ = w.spawn(cube, glass, ahead(2.0))
+    let _ = w.spawn(cube, glass, ahead(9.0))
+    let b = buffers()
+    run(mut w, looking_ahead(), mut b)
+    assert materials(b) == [glass.raw, spark.raw, glass.raw]
+    assert drawn(b) == [9.0, 4.0, 5.0, 6.0, 2.0]
+}
+
+test "opaque draws keep a material together and go near to far" {
+    let w = World.new()
+    let a = w.mesh(bxr.geo.cuboid(math.Vec3.splat(0.1)))
+    let c = w.mesh(bxr.geo.cuboid(math.Vec3.splat(0.1)))
+    let far = w.material(Material {})
+    let close = w.material(Material {})
+    let _ = w.spawn(a, far, ahead(9.0))
+    let _ = w.spawn(a, close, ahead(5.0))
+    let _ = w.spawn(c, far, ahead(8.0))
+    let _ = w.spawn(c, close, ahead(1.0))
+    let b = buffers()
+    run(mut w, looking_ahead(), mut b)
+    assert drawn(b) == [1.0, 5.0, 8.0, 9.0]
+}
+
+test "long blended lists come out sorted" {
+    let w = World.new()
+    let cube = w.mesh(bxr.geo.cuboid(math.Vec3.splat(0.01)))
+    let glass = w.material(Material { flags: bxr.abi.MATF_BLEND })
+    for i in 0..400u64 { let _ = w.spawn(cube, glass, ahead(1.0 + ((i * 37) % 400).to_f32() * 0.1)) }
+    let b = room(400, 4)
+    run(mut w, looking_ahead(), mut b)
+    let z = drawn(b)
+    assert z.len() == 400
+    for i in 1..400u64 { assert z[i] < z[i - 1] }
+}
+
+test "sort honours every digit and keeps ties in order" {
+    // Each width needs a different number of passes, so the result lands in either buffer.
+    for bits in [4u64, 9, 17, 31] {
+        let xs: Vec<u64> = []
+        let spare: Vec<u64> = []
+        let x: u64 = 12345
+        for i in 0..300u64 {
+            x = (x * 48271) % 2147483647
+            xs.push((x & ((1u64 << bits) - 1)) << 32 | i)
+        }
+        sort(mut xs, mut spare, 32)
+        for i in 1..300u64 { assert xs[i - 1] < xs[i] }
+    }
+}
+
+test "too many blended draws fall back to one per group" {
+    let w = World.new()
+    let cube = w.mesh(bxr.geo.cuboid(math.Vec3.splat(0.1)))
+    let one = w.material(Material { flags: bxr.abi.MATF_BLEND })
+    let two = w.material(Material { flags: bxr.abi.MATF_BLEND })
+    for i in 0..20u64 { let _ = w.spawn(cube, if i % 2 == 0 { one } else { two }, ahead(2.0 + i.to_f32())) }
+    let b = room(64, 4)
+    run(mut w, looking_ahead(), mut b)
+    assert b.out[bxr.abi.OUT_DRAWS] == 2
+    assert drawn(b).len() == 20
+    assert w.dropped() == 0
+}
+
+test "full buffers leave things out instead of overrunning" {
+    let w = World.new()
+    let glass = w.material(Material { flags: bxr.abi.MATF_BLEND })
+    let spark = w.material(Material { flags: bxr.abi.MATF_ADDITIVE })
+    let wall = w.material(Material {})
+    for i in 0..6u64 {
+        let cube = w.mesh(bxr.geo.cuboid(math.Vec3.splat(0.1)))
+        for m in [glass, spark, wall] {
+            for k in 0..3u64 { let _ = w.spawn(cube, m, ahead(2.0 + (i + k * 6).to_f32())) }
+        }
+    }
+    let f = looking_ahead()
+    for instances in 0..56u64 {
+        for draws in 0..8u64 {
+            let b = room(instances, draws)
+            run(mut w, f, mut b)
+            let shown = drawn(b).len()
+            assert shown <= instances
+            assert b.out[bxr.abi.OUT_DRAWS].to_u64() <= draws
+            assert w.dropped() == 54 - shown
+        }
+    }
+}
+
+test "events that do not fit arrive on later frames with their text" {
+    let w = World.new()
+    for i in 0..20u64 { let _ = w.load_texture("${i}.ktx2") }
+    let f = looking_ahead()
+    let b = buffers()
+    let got: Vec<str> = []
+    for _ in 0..3u64 {
+        w.begin()
+        run(mut w, f, mut b)
+        for e in 0..b.out[bxr.abi.OUT_EVENTS].to_u64() {
+            let buf: [u8; 16] = [0; 16]
+            let n = w.copy_text(b.events[e * bxr.abi.EVENT_STRIDE + 1], mut buf).to_u64()
+            got.push(std.text.from_utf8_slice(buf[0..n])?)
+        }
+    }
+    assert got.len() == 20
+    assert got[0] == "0.ktx2"
+    assert got[19] == "19.ktx2"
+}
+
+test "churn of every kind settles to zero allocations" {
+    let w = World.new()
+    let cube = w.mesh(bxr.geo.cuboid(math.Vec3.ONE))
+    let plain = w.material(Material {})
+    let glass = w.material(Material { flags: bxr.abi.MATF_BLEND })
+    let root = w.spawn(cube, plain, ahead(5.0))
+    let f = looking_ahead()
+    let b = room(512, 64)
+    let held: Vec<Entity> = Vec.with_capacity(100)
+    let before: u64 = 0
+    for frame in 0..6u64 {
+        if frame == 3 { before = std.perf.heap_allocs() }
+        w.begin()
+        for i in 0..100u64 {
+            let e = w.spawn(cube, if i % 2 == 0 { plain } else { glass }, ahead(3.0 + i.to_f32() * 0.1))
+            if i % 3 == 0 { w.set_parent(e, .Some(root)) }
+            held.push(e)
+        }
+        let puff = w.spawn_batch(cube, glass, 40)
+        let pos = w.positions(puff)
+        for i in 0..pos.len { pos[i] = ahead(4.0) }
+        run(mut w, f, mut b)
+        assert b.out[bxr.abi.OUT_INSTANCES] == 141
+        for e in held { w.despawn(e) }
+        held.clear()
+        w.despawn_batch(puff)
+    }
+    assert std.perf.heap_allocs() == before
+    assert w.count() == 1
+}
+
+test "a child follows its parent, however deep and whatever the order of ties" {
+    let w = World.new()
+    let cube = w.mesh(bxr.geo.cuboid(math.Vec3.splat(0.1)))
+    let plain = w.material(Material {})
+    let hand = w.spawn(cube, plain, math.Vec3.new(1.0, 0.0, 0.0))
+    let arm = w.spawn(cube, plain, math.Vec3.new(1.0, 0.0, 0.0))
+    let body = w.spawn(cube, plain, math.Vec3.new(0.0, 0.0, -5.0))
+    w.set_parent(hand, .Some(arm))
+    w.set_parent(arm, .Some(body))
+    w.set_rot(body, math.Quat.from_rotation_y(std.f32.PI / 2.0))
+    w.set_scale(body, math.Vec3.splat(2.0))
+    assert near(w.world_pos(hand), math.Vec3.new(0.0, 0.0, -9.0))
+    assert near(w.pos(hand), math.Vec3.X)
+    assert near(w.world_scale(hand), math.Vec3.splat(2.0))
+    let b = buffers()
+    run(mut w, looking_ahead(), mut b)
+    let z = drawn(b)
+    z.sort_by { x, y => std.Ord.cmp(x.to_bits(), y.to_bits()) }
+    assert z.len() == 3
+    assert (z[2] - 9.0).abs() < 0.0001
+}
+
+test "attach keeps an entity where it is, set_parent does not" {
+    let w = World.new()
+    let cube = w.mesh(bxr.geo.cuboid(math.Vec3.ONE))
+    let plain = w.material(Material {})
+    let hand = w.spawn(cube, plain, math.Vec3.new(1.0, 2.0, 3.0))
+    w.set_rot(hand, math.Quat.from_euler(.Yxz, 0.4, 1.1, -0.3))
+    w.set_scale(hand, math.Vec3.splat(0.5))
+    let cup = w.spawn(cube, plain, math.Vec3.new(-1.0, 0.0, 2.0))
+    w.attach(cup, .Some(hand))
+    assert near(w.world_pos(cup), math.Vec3.new(-1.0, 0.0, 2.0))
+    assert near(w.world_scale(cup), math.Vec3.ONE)
+    w.set_pos(hand, math.Vec3.ZERO)
+    assert near(w.world_pos(cup), math.Vec3.new(-2.0, -2.0, -1.0))
+    w.attach(cup, .None)
+    assert near(w.pos(cup), math.Vec3.new(-2.0, -2.0, -1.0))
+    assert w.parent_of(cup).is_none()
+    w.set_parent(cup, .Some(hand))
+    assert near(w.pos(cup), math.Vec3.new(-2.0, -2.0, -1.0))
+    assert !near(w.world_pos(cup), math.Vec3.new(-2.0, -2.0, -1.0))
+}
+
+test "despawning a parent takes the family, and siblings survive each other" {
+    let w = World.new()
+    let cube = w.mesh(bxr.geo.cuboid(math.Vec3.ONE))
+    let plain = w.material(Material {})
+    let root = w.spawn(cube, plain, ahead(5.0))
+    let kids: Vec<Entity> = []
+    for _ in 0..5u64 {
+        let kid = w.spawn(cube, plain, math.Vec3.ZERO)
+        w.set_parent(kid, .Some(root))
+        kids.push(kid)
+    }
+    let grandchild = w.spawn(cube, plain, math.Vec3.ZERO)
+    w.set_parent(grandchild, .Some(kids[1]))
+    w.despawn(kids[2])
+    w.set_parent(kids[4], .None)
+    assert w.count() == 6
+    // An ancestor can't become a child of its own family.
+    w.set_parent(root, .Some(grandchild))
+    assert w.parent_of(root).is_none()
+    w.despawn(root)
+    assert w.count() == 1
+    assert w.alive(kids[4])
+    assert !w.alive(grandchild)
+}
+
+test "hiding a parent hides its children until it is shown again" {
+    let w = World.new()
+    let cube = w.mesh(bxr.geo.cuboid(math.Vec3.ONE))
+    let plain = w.material(Material {})
+    let root = w.spawn(cube, plain, ahead(5.0))
+    let kid = w.spawn(cube, plain, math.Vec3.ZERO)
+    w.set_parent(kid, .Some(root))
+    let f = looking_ahead()
+    let b = buffers()
+    w.set_shown(root, false)
+    run(mut w, f, mut b)
+    assert b.out[bxr.abi.OUT_INSTANCES] == 0
+    assert b.out[bxr.abi.OUT_CULLED] == 0
+    assert w.shown(kid)
+    assert w.pick(math.Vec3.ZERO, math.Vec3.NEG_Z, 50.0).is_none()
+    w.set_parent(kid, .None)
+    w.set_pos(kid, ahead(4.0))
+    run(mut w, f, mut b)
+    assert b.out[bxr.abi.OUT_INSTANCES] == 1
+}
+
+test "a batch grows through its slices and frees its slots as a whole" {
+    let w = World.new()
+    let cube = w.mesh(bxr.geo.cuboid(math.Vec3.splat(0.1)))
+    let plain = w.material(Material {})
+    let _ = w.spawn(cube, plain, ahead(5.0))
+    let flock = w.spawn_batch(cube, plain, 10)
+    let _ = w.spawn(cube, plain, ahead(5.0))
+    // Far off to the side: only its new size brings it into view.
+    w.edit_batch(flock) { mut pos, mut rot, mut scale =>
+        for i in 0..pos.len {
+            pos[i] = math.Vec3.new(20.0, 0.0, -5.0)
+            rot[i] = math.Quat.IDENTITY
+            scale[i] = math.Vec3.splat(if i < 4 { 400.0 } else { 1.0 })
+        }
+    }
+    let f = looking_ahead()
+    let b = buffers()
+    run(mut w, f, mut b)
+    assert b.out[bxr.abi.OUT_INSTANCES] == 6
+    w.show_first(flock, 3)
+    run(mut w, f, mut b)
+    assert b.out[bxr.abi.OUT_INSTANCES] == 5
+    let .Some(third) = w.batch_entity(flock, 2) else { return assert false }
+    w.despawn(third)
+    // The gap belongs to the batch, so a new entity must not land in it.
+    let other = w.spawn(cube, plain, ahead(5.0))
+    assert other.slot != third.slot
+    let slots = w.slots()
+    w.despawn_batch(flock)
+    assert w.count() == 3
+    assert !w.batch_alive(flock)
+    let _ = w.spawn_batch(cube, plain, 10)
+    assert w.slots() == slots
+}
+
+test "pick turns and stretches boxes and skips what it should" {
+    let w = World.new()
+    let plank = w.mesh(bxr.geo.cuboid(math.Vec3.new(4.0, 0.2, 0.2)))
+    let plain = w.material(Material {})
+    let a = w.spawn(plank, plain, ahead(10.0))
+    let up = math.Vec3.new(0.0, 1.5, 0.0)
+    // Inside the plank's sphere, but above the plank.
+    assert w.pick(up, math.Vec3.NEG_Z, 50.0).is_none()
+    w.set_rot(a, math.Quat.from_rotation_z(std.f32.PI / 2.0))
+    let .Some(hit) = w.pick(up, math.Vec3.new(0.0, 0.0, -3.0), 50.0) else { return assert false }
+    assert hit.entity == a
+    assert (hit.distance - 9.9).abs() < 0.001
+    assert w.pick(up, math.Vec3.NEG_Z, 9.0).is_none()
+    assert w.pick(up, math.Vec3.Z, 50.0).is_none()
+    // Nearer, but the ray starts inside it.
+    let room = w.mesh(bxr.geo.cuboid(math.Vec3.splat(8.0)))
+    let _ = w.spawn(room, plain, math.Vec3.ZERO)
+    assert (w.pick(up, math.Vec3.NEG_Z, 50.0) ?? hit).entity == a
+    // A child moved this frame is found where it is now.
+    let kid = w.spawn(plank, plain, math.Vec3.new(0.0, 0.0, 4.0))
+    w.set_parent(kid, .Some(a))
+    assert (w.pick(up, math.Vec3.NEG_Z, 50.0) ?? hit).entity == kid
+    w.set_pickable(kid, false)
+    assert (w.pick(up, math.Vec3.NEG_Z, 50.0) ?? hit).entity == a
+    // As is one stretched through a batch.
+    let flock = w.spawn_batch(plank, plain, 5)
+    w.edit_batch(flock) { mut pos, mut _rot, mut scale =>
+        for i in 0..pos.len { pos[i] = ahead(5.0 + i.to_f32()); scale[i] = math.Vec3.new(1.0, -200.0, 1.0) }
+    }
+    assert (w.pick(math.Vec3.new(0.0, 15.0, 0.0), math.Vec3.NEG_Z, 50.0) ?? hit).entity.slot == (w.batch_entity(flock, 0) ?? a).slot
+}
+
+test "a mesh changed in place changes culling, counts and revision" {
+    let w = World.new()
+    let loading = w.load_mesh("tree.glb")
+    let plain = w.material(Material {})
+    let e = w.spawn(loading, plain, math.Vec3.new(20.0, 0.0, -5.0))
+    let f = looking_ahead()
+    let b = buffers()
+    run(mut w, f, mut b)
+    assert b.out[bxr.abi.OUT_DRAWS] == 0
+    let rev = b.out[bxr.abi.OUT_MESH_REV]
+    w.loaded(bxr.abi.LOAD_MESH, loading.raw, 30.0, 7)
+    run(mut w, f, mut b)
+    assert b.out[bxr.abi.OUT_TRIANGLES] == 7
+    w.update_mesh(loading, bxr.geo.cuboid(math.Vec3.ONE))
+    run(mut w, f, mut b)
+    assert b.out[bxr.abi.OUT_CULLED] == 1
+    assert b.out[bxr.abi.OUT_MESH_REV] > rev
+    let glass = w.material(Material { flags: bxr.abi.MATF_BLEND })
+    w.set_material(e, glass)
+    w.set_pos(e, ahead(5.0))
+    run(mut w, f, mut b)
+    assert materials(b) == [glass.raw]
+    assert w.mesh_of(e) == loading
+}
+
+test "clear empties the world but keeps its handles honest" {
+    let w = World.new()
+    let cube = w.mesh(bxr.geo.cuboid(math.Vec3.ONE))
+    let plain = w.material(Material {})
+    let old = w.spawn(cube, plain, ahead(5.0))
+    let flock = w.spawn_batch(cube, plain, 9)
+    w.set_name(old, "old")
+    w.clear()
+    let new = w.spawn(cube, plain, ahead(5.0))
+    assert new.slot == old.slot
+    assert !w.alive(old)
+    assert !w.batch_alive(flock)
+    assert w.find("old").is_none()
+    let b = buffers()
+    run(mut w, looking_ahead(), mut b)
+    assert b.out[bxr.abi.OUT_INSTANCES] == 1
+}
+
+test "a name leaves with its entity" {
+    let w = World.new()
+    let cube = w.mesh(bxr.geo.cuboid(math.Vec3.ONE))
+    let plain = w.material(Material {})
+    let a = w.spawn(cube, plain, ahead(5.0))
+    w.set_name(a, "lamp")
+    assert w.find("lamp") == Option.Some(a)
+    w.despawn(a)
+    let b = w.spawn(cube, plain, ahead(5.0))
+    assert a.slot == b.slot
+    assert w.name(b) == ""
+    assert w.find("lamp").is_none()
+    assert w.find("").is_none()
+}
+
+/// A world with a bit of everything, whose meshes were made in a different order when `swapped`.
+fn furnished(swapped: bool) -> World {
+    let w = World.new()
+    let size: f32 = if swapped { 2.0 } else { 1.0 }
+    let first = w.mesh(bxr.geo.cuboid(math.Vec3.splat(size)))
+    let second = w.mesh(bxr.geo.cuboid(math.Vec3.splat(3.0 - size)))
+    w.name_mesh(if swapped { second } else { first }, "small")
+    w.name_mesh(if swapped { first } else { second }, "large")
+    w
+}
+
+test "a snapshot brings back entities, family, batches and materials, even into a new build" {
+    let w = furnished(false)
+    let large = w.find_mesh("large") ?? MeshId { raw: 9 }
+    let red = w.material(Material { roughness: 0.25, layer: 3 })
+    w.name_material(red, "red")
+    let gone = w.spawn(large, red, math.Vec3.ZERO)
+    let root = w.spawn(large, red, ahead(5.0))
+    let kid = w.spawn(large, red, math.Vec3.X)
+    w.set_parent(kid, .Some(root))
+    w.set_name(kid, "kid")
+    w.set_color(kid, 7)
+    w.set_shown(root, false)
+    w.despawn(gone)
+    let flock = w.spawn_batch(large, red, 6)
+    let bytes = w.snapshot()
+
+    w.despawn(root)
+    w.despawn_batch(flock)
+    w.update_material(red, Material {})
+    let later = w.spawn(large, red, ahead(1.0))
+    assert w.apply_snapshot(bytes)
+    assert w.snapshot().len() == bytes.len()
+    assert !w.alive(later)
+    assert !w.alive(gone)
+    assert w.parent_of(kid) == Option.Some(root)
+    assert w.find("kid") == Option.Some(kid)
+    assert w.color(kid) == 7
+    assert !w.shown(root)
+    assert near(w.pos(kid), math.Vec3.X)
+    assert w.material_at(red).roughness == 0.25
+    let pos = w.positions(flock)
+    pos[5] = ahead(3.0)
+    let e = w.spawn(large, red, ahead(1.0))
+    assert e.slot == gone.slot
+    assert e != later
+
+    let fresh = furnished(true)
+    assert fresh.apply_snapshot(bytes)
+    assert fresh.count() == 8
+    assert fresh.mesh_name(fresh.mesh_of(kid)) == "large"
+    assert fresh.material_at(fresh.material_of(kid)).layer == 3
+}
+
+test "a damaged snapshot changes nothing and never traps" {
+    let w = furnished(false)
+    let red = w.material(Material {})
+    let small = w.find_mesh("small") ?? MeshId { raw: 9 }
+    let a = w.spawn(small, red, ahead(5.0))
+    let b = w.spawn(small, red, ahead(5.0))
+    w.set_parent(b, .Some(a))
+    w.set_color(a, 0)
+    let _ = w.spawn_batch(small, red, 2)
+    let bytes = w.snapshot()
+    for n in 0..bytes.len() {
+        let target = furnished(false)
+        assert !target.apply_snapshot(bytes[0..n])
+        assert target.count() == 0
+        assert target.material_count() == 0
+    }
+    for i in 0..bytes.len() {
+        for bad in [255u8, 1u8] {
+            let broken = bytes.clone()
+            broken[i] = broken[i] ^ bad
+            let target = furnished(false)
+            if target.apply_snapshot(broken) {
+                let out = buffers()
+                run(mut target, looking_ahead(), mut out)
+            } else {
+                assert target.count() == 0
+            }
+        }
+    }
+    // Make `a` the child of its own child: its parent is the first word that is all ones.
+    let knot: Vec<u8> = bytes.clone()
+    let at: u64 = 0
+    while knot[at] & knot[at + 1] & knot[at + 2] & knot[at + 3] != 255 { at += 1 }
+    knot[at] = b.slot.to_u8()
+    for k in 1..4u64 { knot[at + k] = 0 }
+    let target = furnished(false)
+    assert !target.apply_snapshot(knot)
+    let empty = World.new()
+    assert !empty.apply_snapshot(bytes)
+}
+
+test "an eye whose view reaches higher still sees what the other can't" {
+    let w = World.new()
+    let cube = w.mesh(bxr.geo.cuboid(math.Vec3.splat(0.1)))
+    let plain = w.material(Material {})
+    let _ = w.spawn(cube, plain, math.Vec3.new(0.0, 4.2, -5.0))
+    let f = looking_ahead()
+    f.view_count = 2
+    f.views[1] = f.views[0]
+    let b = buffers()
+    run(mut w, f, mut b)
+    assert b.out[bxr.abi.OUT_INSTANCES] == 0
+    // Tilt only the right display up by a fifth of a radian.
+    f.views[1].view = math.Mat4.from_rotation_x(-0.2)
+    run(mut w, f, mut b)
+    assert b.out[bxr.abi.OUT_INSTANCES] == 1
+}
+
+test "on a flat page the host learns how far the thing under the cursor is" {
+    let w = World.new()
+    let white = w.material(Material {})
+    let ball = w.mesh(bxr.geo.cuboid(math.Vec3.splat(0.1)))
+    let _ = w.spawn(ball, white, math.Vec3.new(0.0, 0.0, -1.0))
+    let _ = w.spawn(ball, white, math.Vec3.new(1.0, 0.0, -4.0))
+    let f = looking_ahead()
+    f.hands[1].kind = bxr.abi.HAND_CONTROLLER
+    // Close beside the eye, and aimed far beyond the near ball.
+    f.hands[1].aim.pos = math.Vec3.new(0.1, 0.0, 0.0)
+    let b = buffers()
+    w.begin()
+    run(mut w, f, mut b)
+    assert (f32.from_bits(b.out[bxr.abi.OUT_POINTED]) - math.Vec2.new(0.1, 0.95).length()).abs() < 0.001
+
+    // What a hand found itself counts for more.
+    w.begin()
+    w.point_at(2.0)
+    run(mut w, f, mut b)
+    assert f32.from_bits(b.out[bxr.abi.OUT_POINTED]) == 2.0
+
+    // In a headset the hand is where it is.
+    f.mode = bxr.abi.MODE_VR
+    w.begin()
+    run(mut w, f, mut b)
+    assert f32.from_bits(b.out[bxr.abi.OUT_POINTED]) == 0.0
+}
+
+test "a mesh's box is known, or its sphere's once a file has loaded" {
+    let w = World.new()
+    let (lo, hi) = w.mesh_bounds(w.mesh(bxr.geo.cuboid(math.Vec3.new(1.0, 2.0, 4.0))))
+    assert lo == math.Vec3.new(-0.5, -1.0, -2.0)
+    assert hi == math.Vec3.new(0.5, 1.0, 2.0)
+    let rock = w.load_mesh("rock.glb")
+    let (none, same) = w.mesh_bounds(rock)
+    assert none == same
+    w.loaded(bxr.abi.LOAD_MESH, rock.raw, 1.5, 12)
+    let (_, corner) = w.mesh_bounds(rock)
+    assert corner == math.Vec3.splat(1.5)
+    let e = w.spawn(rock, w.material(Material {}), math.Vec3.ZERO)
+    assert w.pickable(e)
+    w.set_pickable(e, false)
+    assert !w.pickable(e)
+}
+
+test "a mesh that is rewritten every frame allocates nothing and is only as long as what was written" {
+    let w = World.new()
+    let skin = w.stream_mesh(4, 6, 1.0)
+    let plain = w.material(Material {})
+    let _ = w.spawn(skin, plain, ahead(5.0))
+    let f = looking_ahead()
+    let b = buffers()
+    run(mut w, f, mut b)
+    // Nothing has been written, so nothing is drawn.
+    assert b.out[bxr.abi.OUT_DRAWS] == 0
+    let mesh_rev = b.out[bxr.abi.OUT_MESH_REV]
+    let info = [0u32, 0, 0, 0, 0]
+    let before: u64 = 0
+    for frame in 0..5u64 {
+        if frame == 2 { before = std.perf.heap_allocs() }
+        let rev = b.out[bxr.abi.OUT_STREAM_REV]
+        let long = frame % 2
+        w.begin()
+        w.write_stream(skin) { mut verts, mut indices =>
+            verts[8] = 7.0
+            indices[0] = 1
+            (3 + long, 3 + long * 3)
+        }
+        run(mut w, f, mut b)
+        assert b.out[bxr.abi.OUT_TRIANGLES] == 1 + long.to_u32()
+        assert b.out[bxr.abi.OUT_STREAM_REV] != rev
+        // The page doesn't look through every mesh again for this.
+        assert b.out[bxr.abi.OUT_MESH_REV] == mesh_rev
+        w.mesh_info(skin.raw, mut info)
+        assert info[bxr.abi.MESH_VERTEX_ROOM] == 4 && info[bxr.abi.MESH_INDEX_ROOM] == 6
+    }
+    assert std.perf.heap_allocs() == before
+    let verts: Vec<f32> = []
+    let indices: Vec<u32> = []
+    for _ in 0..24u64 { verts.push(0.0) }
+    for _ in 0..3u64 { indices.push(9) }
+    w.copy_mesh(skin.raw, mut verts, mut indices)
+    assert verts[8] == 7.0 && indices[0] == 1
+    // An empty one stops being drawn.
+    w.begin()
+    w.write_stream(skin) { mut _verts, mut _indices => (0, 0) }
+    run(mut w, f, mut b)
+    assert b.out[bxr.abi.OUT_DRAWS] == 0
+}
+
+test "a live view keeps whole instances under its triangle and draw allowances" {
+    let w=World.new()
+    w.limit_view=true
+    let plate=w.mesh(bxr.geo.plane(1.0,1.0,64))
+    let paint=w.material(Material {})
+    for _ in 0..40u64 { let _=w.spawn(plate,paint,ahead(4.0)) }
+    let b=room(256,256)
+    run(mut w,looking_ahead(),mut b)
+    assert b.out[bxr.abi.OUT_TRIANGLES]<=200000 && b.out[bxr.abi.OUT_TRIANGLES]>180000
+    assert w.dropped>0
+    let other=World.new()
+    other.limit_view=true
+    let mat=other.material(Material {})
+    for _ in 0..135u64 {
+        let tile=other.mesh(bxr.geo.quad(1.0,1.0))
+        let _=other.spawn(tile,mat,ahead(3.0))
+    }
+    run(mut other,looking_ahead(),mut b)
+    assert b.out[bxr.abi.OUT_DRAWS]==120 && other.dropped==15
+}

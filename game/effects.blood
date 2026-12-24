@@ -1,0 +1,181 @@
+/// Bounded transient pools keep the cost of a chain reaction independent
+/// of how many previous targets were smashed or rooms have been visited.
+namespace veinshot
+
+@derive(Copy)
+struct Spark {
+    entity: bxr.Entity
+    vel: math.Vec3 = ORIGIN
+    spin: math.Quat = STILL
+    radius: f32 = 0.01
+    life: f32 = 0.0
+}
+
+@derive(Copy)
+struct Ripple {
+    entity: bxr.Entity
+    size: f32 = 0.0
+    life: f32 = 0.0
+}
+
+struct Effects {
+    sparks: Vec<Spark> = []
+    waves: Vec<Ripple> = []
+    bolts: Vec<bxr.Entity> = []
+    traces: Vec<bxr.Entity> = []
+    ray: [bxr.Entity; 2] = [ROOT; 2]
+    reflected: bxr.Entity = ROOT
+    cross: [bxr.Entity; 2] = [ROOT; 2]
+    at: u64 = 0
+    ring: u64 = 0
+    seed: u64 = 8
+}
+
+fn Effects.new(mut w: bxr.World,a: Art) -> Effects {
+    let fx = Effects {}
+    for i in 0..162u64 {
+        let e = a.put(mut w,ROOT,SHARD,METAL,RED,ORIGIN)
+        w.set_shown(e,false)
+        fx.sparks.push(Spark { entity: e })
+    }
+    for i in 0..12u64 {
+        let e = a.put(mut w,ROOT,HALO,VAPOR,WHITE,ORIGIN,UNIT,face())
+        w.set_shown(e,false)
+        fx.waves.push(Ripple { entity: e })
+    }
+    for i in 0..MAX_BOLTS {
+        let e = a.put(mut w,ROOT,SHARD,LIGHT,0xff4002,ORIGIN,size(0.32))
+        a.part(mut w,e,ORB,MIST,EMBER,ORIGIN,size(2.8))
+        a.part(mut w,e,HALO,LIGHT,AMBER,ORIGIN,size(1.34),face())
+        w.set_shown(e,false)
+        fx.bolts.push(e)
+    }
+    for i in 0..40u64 {
+        let e = a.put(mut w,ROOT,BEAM,VAPOR,WHITE,ORIGIN)
+        w.set_shown(e,false)
+        fx.traces.push(e)
+    }
+    for i in 0..2u64 {
+        fx.ray[i] = a.put(mut w,ROOT,BEAM,VAPOR,RED,ORIGIN)
+        fx.cross[i] = a.put(mut w,ROOT,ORB,LIGHT,WHITE,ORIGIN,size(0.047))
+        w.set_shown(fx.ray[i],false)
+        w.set_shown(fx.cross[i],false)
+    }
+    fx.reflected = a.put(mut w,ROOT,BEAM,VAPOR,BLUE,ORIGIN)
+    w.set_shown(fx.reflected,false)
+    fx
+}
+
+fn Effects.reset(mut fx: Effects, mut w: bxr.World) {
+    for i in 0..fx.sparks.len() { fx.sparks[i].life = 0.0; w.set_shown(fx.sparks[i].entity,false) }
+    for i in 0..fx.waves.len() { fx.waves[i].life = 0.0; w.set_shown(fx.waves[i].entity,false) }
+}
+
+fn Effects.burst(mut fx: Effects, mut w: bxr.World, a: Art, where: math.Vec3, color: u32, count: u64, scale: f32, glass: bool) {
+    for i in 0..count {
+        let e = fx.sparks[fx.at].entity
+        let s = fx.seed
+        let d = v(chance(s)*2.0-1.0,chance(s+1)*2.0-0.5,chance(s+2)*1.5-0.38)
+        let hot = i % 3 == 0
+        let radius = (0.046+chance(s+3)*0.13)*scale
+        let spin = math.Quat.from_euler(.Yxz,s.to_f32()*0.153,chance(s+5)*6.0,chance(s+8)*6.0)
+        fx.sparks[fx.at] = Spark { entity: e, vel: d.scale(1.96+chance(s+6)*4.22),spin,radius,life: 0.4+chance(s+7)*0.64 }
+        w.set_look(e, a.mesh[if glass { BLADE } else if hot { BOX } else { SHARD }],
+                   a.mat[if hot { LIGHT } else if glass { PANE } else { METAL }])
+        w.set_color(e,ink(if hot && i % 2 == 0 { AMBER } else { color }))
+        w.set_pos(e,where.add(d.scale(0.19)))
+        w.set_rot(e,spin)
+        w.set_scale(e,v(radius*0.72,radius*1.28,radius*0.58))
+        w.set_shown(e,true)
+        fx.at = (fx.at+1)%fx.sparks.len()
+        fx.seed = (s+9)%999983
+    }
+    let e = fx.waves[fx.ring].entity
+    fx.waves[fx.ring].life = 0.31
+    fx.waves[fx.ring].size = scale * 1.72
+    w.set_pos(e,where)
+    w.set_color(e,ink(color))
+    w.set_shown(e,true)
+    w.set_scale(e,size(0.14))
+    fx.ring = (fx.ring+1)%fx.waves.len()
+}
+
+fn Effects.step(mut fx: Effects, mut w: bxr.World, a: Art, r: Run, profile: Profile, gun: Gun, hand: u64, dt: f32) {
+    let reduced = profile.options[OPT_MOTION] > 0 || profile.options[OPT_PERF] == 1
+    for i in 0..fx.sparks.len() {
+        let s = fx.sparks[i]
+        if s.life <= 0.0 { continue }
+        let life = s.life - dt
+        fx.sparks[i].life = life
+        let e = s.entity
+        if life <= 0.0 { w.set_shown(e,false); continue }
+        let pos = w.pos(e).add(s.vel.scale(dt))
+        let velocity = s.vel
+        velocity.y -= dt*11.81
+        if pos.y < -0.25 { velocity.y = velocity.y.abs()*0.42; pos.y = -0.25 }
+        fx.sparks[i].vel = velocity
+        let radius = s.radius * std.f32.min(1.0,life*3.0)
+        w.set_scale(e,v(radius*0.48,radius*1.42,radius*0.41))
+        w.set_pos(e,pos)
+        w.set_rot(e,s.spin.mul(rx(life*10.5)))
+    }
+    for i in 0..fx.waves.len() {
+        let b = fx.waves[i]
+        if b.life <= 0.0 { continue }
+        fx.waves[i].life -= dt
+        let t = (0.31-b.life)*3.2258
+        let d = b.size*(0.09+1.39*t)
+        w.set_scale(b.entity,v(d,(1.0-t)*0.6,d))
+        let c = w.color(b.entity) & 0xffffff
+        w.set_color(b.entity,c | ((255.0f32*(1.0-t)).to_u32()<<24))
+        if fx.waves[i].life <= 0.0 { w.set_shown(b.entity,false) }
+    }
+    for i in 0..MAX_BOLTS {
+        let b = r.arena.bolts[i]
+        let e = fx.bolts[i]
+        w.set_shown(e,b.ttl > 0.0 && r.state == PLAY)
+        if b.ttl > 0.0 {
+            w.set_pos(e,b.pos)
+            w.set_scale(e,size(b.radius*1.82))
+            w.set_rot(e,rz(b.ttl*3.4))
+        }
+    }
+    for i in 0..40u64 {
+        let t = r.arena.beams[i]
+        let e = fx.traces[i]
+        if t.life <= 0.0 || r.state == VIEWER { w.set_shown(e,false); continue }
+        let start = if t.kind == 0 { gun.muzzle } else { t.start }
+        let color = if t.kind == 2 { AQUA } else if t.kind == 1 { BLUE } else { gun_color(r.gun) }
+        line(mut w,e,start,t.end,0.011+t.life*0.115)
+        w.set_color(e,ink(color,(t.life*1830.0).to_u32()))
+    }
+    let budget = if reduced { 6u64 } else { 17u64 }
+    for c in r.arena.cues {
+        let at = c.pos
+        match c.code {
+            0 => {
+                let spec = weapon(c.value)
+                w.sound_near(spec.sound,0.71,spec.tone*(0.97+chance(r.attempts)*0.065))
+                w.haptic(hand.to_u32(),if c.value == HORNET { 0.28 } else { 0.63 },38.0)
+            }
+            1 => {
+                let glass = c.value == GLASS
+                fx.burst(mut w,a,at,if glass { 0x88caff } else { RED },budget*2,1.18,glass)
+                w.sound(if glass { 6 } else { 9 },at,1.0,0.96+chance(fx.seed)*0.26)
+            }
+            2 => { fx.burst(mut w,a,at,BLUE,budget,0.6,false); w.sound(5,at,0.88,1.0) }
+            3 => { fx.burst(mut w,a,at,STEEL,budget/2,0.36,false); w.sound(8,at,0.66,0.54) }
+            4 => { fx.burst(mut w,a,at,EMBER,budget*3,2.26,false); w.sound(7,at,1.0,0.83) }
+            5 => { fx.burst(mut w,a,at,AMBER,budget,0.58,false); w.sound(8,at,0.95,0.84+0.15*c.value.to_f32()) }
+            6 => { w.sound_near(9,1.0,0.67); w.haptic(hand.to_u32(),0.78,112.0) }
+            7 => w.sound_near(4,0.8,1.04)
+            8 => w.sound(11,at,0.62,1.21)
+            9 => { fx.burst(mut w,a,at,GOLD,budget*2,1.11,false); w.sound(10,at,1.0,1.28) }
+            10 => { w.sound_near(10,0.91,1.0); w.haptic(hand.to_u32(),0.35,75.0) }
+            11 => w.sound_near(11,0.96,0.58)
+            12 => w.sound_near(7,0.74,0.47)
+            13 => w.sound_near(8,0.42,1.12)
+            _ => { fx.burst(mut w,a,at,RED,budget,0.68,false); w.sound(9,at,0.65,1.22) }
+        }
+    }
+}

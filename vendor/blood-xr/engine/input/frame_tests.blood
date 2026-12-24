@@ -1,0 +1,68 @@
+namespace bxr.input
+
+test "decode reads the right hand from the second record" {
+    let b: Vec<f32> = Vec.filled(bxr.abi.IN_WORDS, 0.0)
+    let at = bxr.abi.IN_HANDS + bxr.abi.HAND_STRIDE
+    b[at + bxr.abi.HAND_KIND] = 2.0
+    b[at + bxr.abi.HAND_TRIGGER] = 0.75
+    b[at + bxr.abi.HAND_AIM + 6] = 1.0
+    let f = Frame.decode(b)
+    assert f.hands[0].kind == bxr.abi.HAND_NONE
+    assert f.hands[1].kind == bxr.abi.HAND_TRACKED_HAND
+    assert f.hands[1].trigger == 0.75
+    assert f.hands[1].aim.forward() == math.Vec3.new(0.0, 0.0, -1.0)
+}
+
+test "decode reads joints, pointers, light and planes" {
+    let b = blank()
+    put_hand(mut b, LEFT, RELAXED)
+    put_hand(mut b, RIGHT, Posed { scale: 0.62 })
+    put_pointer(mut b, 1, RELAXED.at)
+    for k in 0..10u64 { b[bxr.abi.IN_LIGHT + k] = 1.0 + k.to_f32() }
+    b[bxr.abi.IN_PLANE_COUNT] = 32.0
+    let last = bxr.abi.IN_PLANES + 31 * bxr.abi.PLANE_STRIDE
+    put(mut b, last, RELAXED.at)
+    b[last + 7] = 0.5
+    b[last + 8] = 2.0
+    b[last + 9] = 3.0
+    b[last + 10] = 77.0
+    let f = Frame.decode(b)
+    // The little fingertip is the last joint, so it catches a wrong stride.
+    let left = f.joint_pos(LEFT, JOINT_LITTLE_TIP).sub(RELAXED.at.pos)
+    let right = f.joint_pos(RIGHT, JOINT_LITTLE_TIP).sub(RELAXED.at.pos)
+    assert (left.x + 0.04).abs() < 0.0001
+    assert (right.x - 0.04 * 0.62).abs() < 0.0001
+    assert f.joint_radius(RIGHT, JOINT_LITTLE_TIP) == 0.008
+    assert !f.pointers[0].active
+    assert f.pointers[1].active && f.pointers[1].pose.pos == RELAXED.at.pos
+    assert f.light.valid
+    assert f.light.dir == math.Vec3.new(2.0, 3.0, 4.0)
+    assert f.light.ambient == math.Vec3.new(8.0, 9.0, 10.0)
+    let p = f.plane(31)
+    assert p.pose.pos == RELAXED.at.pos
+    assert p.half == math.Vec2.new(0.5, 2.0)
+    assert p.label == 3 && p.id == 77
+}
+
+test "a controller's frame carries no joints" {
+    let b = blank()
+    put_hand(mut b, LEFT, RELAXED)
+    put_controller(mut b, LEFT, RELAXED.at, 0.0, 0.0)
+    let f = Frame.decode(b)
+    assert !f.has_joints(LEFT)
+    assert f.joint_radius(LEFT, JOINT_WRIST) == 0.0
+}
+
+test "decode reads what the person chose, and thins a crowd by it" {
+    let b = blank()
+    let at = bxr.abi.IN_CHOICES
+    // A host without a menu says nothing.
+    assert Frame.decode(b).choices.turning == 2
+    let words: [f32; 8] = [1.0, 2.0, 1.0, 2.6, 1.0, 0.0, 1.0, 0.4]
+    for i in 0..8u64 { b[at + i] = words[i] }
+    let c = Frame.decode(b).choices
+    assert c == Choices { moved: true, movement: 2, turning: 1, walk_speed: 2.6, darken: true, run_by_hand: false, quality: bxr.abi.QUALITY_SMOOTH, volume: 0.4 }
+    assert c.plenty() < 1.0
+    b[at + bxr.abi.CHOICE_QUALITY] = bxr.abi.QUALITY_SHARP.to_f32()
+    assert Frame.decode(b).choices.plenty() > 1.0
+}

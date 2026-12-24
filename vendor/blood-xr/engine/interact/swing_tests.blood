@@ -1,0 +1,517 @@
+/// The recogniser against made-up people: joggers of several sizes, and everything else hands do.
+///
+/// The paths have what real ones have: joint noise, hands that vanish behind the hips, a head that bobs
+/// and sways, arms that don't match, and frames that come at 72, 90 or 120 a second.
+namespace bxr.interact
+
+@derive(Copy)
+struct Dice { state: u64 }
+
+/// Uniform in -1..1.
+@overflow(wrap)
+fn Dice.next(mut n: Dice) -> f32 {
+    n.state = n.state * 6364136223846793005 + 1442695040888963407
+    ((n.state >> 40).to_f32() / 8388608.0) - 1.0
+}
+
+fn Dice.range(mut n: Dice, lo: f32, hi: f32) -> f32 { lo + (hi - lo) * (n.next() * 0.5 + 0.5) }
+fn Dice.vec(mut n: Dice, size: f32) -> math.Vec3 {
+    let x = n.next()
+    let y = n.next()
+    math.Vec3.new(x, y, n.next()).scale(size)
+}
+
+fn dice(seed: u64) -> Dice {
+    let d = Dice { state: seed * 7919 + 17 }
+    for _ in 0..4u64 { let _ = d.next() }
+    d
+}
+
+/// What a pretend person is doing. Each is a path for both hands over time.
+@derive(Copy, Eq)
+enum Act {
+    Jog, Stroll, March, Rest, Talk, Weigh, Wave, WaveBoth, Clap, Reach, ReachBoth, Conduct, Drum, Throw, Underarm
+    Turn, LookAbout, WalkAbout, Box, Pass, Stretch, Stand, Type, Point, Fidget, Steer, Climb, Dance
+}
+
+const IDLE_ACTS: [Act; 25] = [
+    Act.Rest, Act.Talk, Act.Weigh, Act.Wave, Act.WaveBoth, Act.Clap, Act.Reach, Act.ReachBoth, Act.Conduct, Act.Drum
+    Act.Throw, Act.Underarm, Act.Turn, Act.LookAbout, Act.WalkAbout, Act.Box, Act.Pass, Act.Stretch, Act.Stand, Act.Type, Act.Point
+    Act.Fidget, Act.Steer, Act.Climb, Act.Dance
+]
+
+/// One person, with habits of their own.
+@derive(Copy)
+struct Person {
+    dice: Dice
+    /// 1 is an adult.
+    size: f32
+    /// Height of the eyes when standing or sitting.
+    eyes: f32
+    /// The way they face in the room.
+    yaw: f32
+    /// Full swings a second and how far each hand goes, end to end.
+    beat: f32
+    sweep: f32
+    /// How uneven the arms are, and how far apart their halves of the swing are in time.
+    lean: f32
+    lag: f32
+    phase: f32
+    lift: f32
+    noise: f32
+    quirk: [f32; 6]
+    seated: bool
+}
+
+fn person(seed: u64) -> Person {
+    let d = dice(seed)
+    let size = if seed % 4 == 3 { d.range(0.62, 0.8) } else { d.range(0.88, 1.08) }
+    let seated = seed % 5 == 4
+    let quirk: [f32; 6] = [0.0; 6]
+    for i in 0..6u64 { quirk[i] = d.next() }
+    Person {
+        size, seated, quirk
+        eyes: if seated { 1.15 } else { 1.62 } * (0.35 + 0.65 * size)
+        yaw: d.range(-3.1, 3.1)
+        beat: d.range(1.15, 1.7), sweep: d.range(0.24, 0.42) * size
+        lean: d.range(-0.25, 0.25), lag: d.range(-0.35, 0.35)
+        phase: if d.next() > 0.0 { 0.0 } else { std.f32.PI }
+        lift: d.range(0.2, 0.8), noise: d.range(0.0005, 0.003)
+        dice: d
+    }
+}
+
+/// 0 before `a`, 1 after `b`, and smooth between, as arms move.
+fn rise(t: f32, a: f32, b: f32) -> f32 { std.f32.smoothstep(0.0, 1.0, std.f32.clamp((t - a) / (b - a), 0.0, 1.0)) }
+
+fn vec(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+fn sin(x: f32) -> f32 { std.f32.sin(x) }
+
+/// A few slow waves on top of each other: aimless movement.
+fn wander(t: f32, a: f32, b: f32) -> f32 { sin(t * (2.1 + a) + b * 9.0) * 0.6 + sin(t * (3.7 + b) + a * 7.0) * 0.4 }
+
+/// Where someone's hands and head are `t` seconds in, facing -Z at the origin. Right hand positive x.
+struct Moment { left: math.Vec3, right: math.Vec3, head: math.Vec3, look: f32, body: f32, step: math.Vec3 }
+
+fn Person.moment(p: Person, act: Act, t: f32) -> Moment {
+    let q = p.quirk
+    // Elbows bent, hands ahead of the hips.
+    let l = vec(-0.23, -0.52, -0.2)
+    let r = vec(0.23, -0.52, -0.2)
+    let m = Moment { left: l, right: r, head: math.Vec3.ZERO, look: 0.0, body: 0.0, step: math.Vec3.ZERO }
+    match act {
+        .Jog | .Stroll | .March => {
+            let beat = if act == .Jog { p.beat } else if act == .March { p.beat * 0.85 } else { 0.75 + 0.1 * q[1] }
+            let wide = if act == .March { p.sweep * 1.25 } else { p.sweep }
+            // The first move is from the middle, and people take a moment to reach their pace.
+            let a = t * beat * std.f32.TAU + p.phase
+            let grow = 0.75 + 0.25 * rise(t, 0.0, 1.2)
+            let reach = wide / p.size * 0.5 * grow
+            let fl = sin(a) * reach * (1.0 + p.lean)
+            let fr = -sin(a + p.lag * rise(t, 0.0, 0.5)) * reach * (1.0 - p.lean)
+            m.left = l.add(vec(fl * 0.2, fl * p.lift, -fl))
+            m.right = r.add(vec(-fr * 0.2, fr * p.lift, -fr))
+            m.head = vec(sin(a) * 0.015, sin(a * 2.0).abs() * 0.03, 0.0)
+        }
+        .Stand => {
+            m.left = vec(-0.24, -0.85, 0.0)
+            m.right = vec(0.24, -0.85, 0.0)
+        }
+        .Rest => {
+            m.left = l.add(vec(wander(t, q[0], q[1]) * 0.02, wander(t, q[2], q[3]) * 0.02, wander(t, q[3], q[4]) * 0.03))
+            m.right = r.add(vec(wander(t, q[1], q[2]) * 0.02, wander(t, q[4], q[0]) * 0.02, wander(t, q[5], q[2]) * 0.03))
+        }
+        .Talk => {
+            // Hands going about their own business in front of the chest, livelier at times.
+            let lively = 0.6 + 0.6 * sin(t * 0.7 + q[0] * 3.0)
+            let w = 1.4 + 0.5 * q[5]
+            m.left = vec(-0.16, -0.40, -0.32).add(vec(
+                wander(t * w, q[0], q[1]) * 0.10, wander(t * w, q[2], q[3]) * 0.12, wander(t * w, q[3], q[4]) * 0.08).scale(lively))
+            m.right = vec(0.16, -0.38, -0.32).add(vec(
+                wander(t * w, q[1], q[5]) * 0.11, wander(t * w, q[4], q[0]) * 0.13, wander(t * w, q[5], q[2]) * 0.09).scale(lively))
+        }
+        .Weigh => {
+            // "On the one hand, on the other": up and down in turn.
+            let a = sin(t * (5.0 + 2.0 * q[0]))
+            m.left = vec(-0.2, -0.42 + a * 0.12, -0.33 - a * 0.03)
+            m.right = vec(0.2, -0.42 - a * 0.12, -0.33 + a * 0.03)
+        }
+        .Wave => {
+            let a = sin(t * (11.0 + 4.0 * q[0]))
+            let up = rise(t, 0.2, 0.7) - rise(t, 3.0, 3.5)
+            m.right = r.lerp(vec(0.28 + a * 0.13, 0.02, -0.28), up)
+        }
+        .WaveBoth => {
+            let a = sin(t * (10.0 + 4.0 * q[0]))
+            m.left = vec(-0.35 + a * 0.13, 0.1, -0.25)
+            m.right = vec(0.35 + a * 0.13, 0.1, -0.25)
+        }
+        .Clap => {
+            let gap = 0.03 + 0.11 * (1.0 + sin(t * (16.0 + 8.0 * q[0])))
+            m.left = vec(-gap, -0.36, -0.33 + gap * 0.15 * q[1])
+            m.right = vec(gap, -0.34, -0.33 - gap * 0.15 * q[1])
+        }
+        .Reach => {
+            // Out and back every couple of seconds, with some counterweight in the other arm.
+            let u = std.f32.rem_euclid(t, 1.9)
+            let out = rise(u, 0.1, 0.5) - rise(u, 0.8, 1.3)
+            let far = vec(0.05 + q[0] * 0.15, -0.25 + q[1] * 0.2, -0.62)
+            m.right = r.lerp(far, out)
+            m.left = l.add(vec(0.0, 0.0, out * 0.05 * (1.0 + q[2])))
+            m.head = vec(0.0, -0.02 * out, -0.07 * out)
+        }
+        .ReachBoth => {
+            let u = std.f32.rem_euclid(t, 2.1)
+            m.left = l.lerp(vec(-0.12, -0.3, -0.6), rise(u, 0.1, 0.5) - rise(u, 0.9, 1.3))
+            m.right = r.lerp(vec(0.12, -0.3, -0.6), rise(u, 0.16, 0.6) - rise(u, 0.8, 1.35))
+        }
+        .Conduct => {
+            // Four in a bar, both hands mirrored, sometimes with one leading.
+            let a = t * (7.0 + 2.0 * q[0])
+            let side = sin(a * 0.5) * 0.16
+            let up = sin(a) * 0.15
+            m.left = vec(-0.25 - side, -0.28 + up, -0.38 - up * 0.2)
+            m.right = vec(0.25 + side * (1.0 + 0.3 * q[1]), -0.28 + sin(a + 0.3 * q[2]) * 0.15, -0.38 - up * 0.2)
+        }
+        .Drum => {
+            let a = t * (12.0 + 6.0 * q[0])
+            m.left = vec(-0.15, -0.5 + sin(a) * 0.09, -0.4 + sin(a) * 0.025)
+            m.right = vec(0.15, -0.5 - sin(a) * 0.09, -0.4 - sin(a) * 0.025)
+        }
+        .Throw => {
+            // Wind up behind the ear, then through. The other arm points and swings back a little.
+            let u = std.f32.rem_euclid(t, 2.2)
+            let wind = rise(u, 0.1, 0.6)
+            let through = rise(u, 0.65, 0.85)
+            let back = rise(u, 1.2, 1.8)
+            m.right = r.lerp(vec(0.35, 0.05, 0.15), wind).lerp(vec(0.05, -0.3, -0.62), through).lerp(r, back)
+            m.left = l.lerp(vec(-0.15, -0.3, -0.42), wind).lerp(vec(-0.25, -0.5, -0.1), through).lerp(l, back)
+        }
+        .Underarm => {
+            let u = std.f32.rem_euclid(t, 2.4)
+            let wind = rise(u, 0.1, 0.55)
+            let through = rise(u, 0.6, 0.85)
+            let back = rise(u, 1.3, 2.0)
+            m.right = r.lerp(vec(0.25, -0.65, 0.3), wind).lerp(vec(0.15, -0.3, -0.5), through).lerp(r, back)
+            let counter = 0.02 + 0.05 * (1.0 + q[1])
+            m.left = l.add(vec(0.0, 0.0, (through - wind) * counter + (wind - back) * counter * 0.5))
+        }
+        .Turn => {
+            // Turning on the spot, hands in front, one way and then the other.
+            m.body = sin(t * (1.8 + q[0])) * (1.2 + 0.4 * q[1])
+            m.look = sin(t * (1.8 + q[0]) + 0.25) * (1.2 + 0.4 * q[1])
+        }
+        .LookAbout => { m.look = sin(t * (2.6 + q[0])) * 1.1 }
+        .WalkAbout => {
+            // Really walking about the room, arms and all.
+            let a = t * (5.6 + q[0])
+            let f = sin(a) * 0.16
+            m.left = l.add(vec(0.0, f * 0.3, -f))
+            m.right = r.add(vec(0.0, -f * 0.3, f))
+            m.step = vec(0.0, 0.0, -t * (0.85 + 0.25 * q[1]))
+            m.head = vec(sin(a) * 0.02, sin(a * 2.0).abs() * 0.03, 0.0)
+        }
+        .Box => {
+            // One, two: guard at the chin, fists out in turn.
+            let u = std.f32.rem_euclid(t * (1.5 + 0.3 * q[0]), 1.0)
+            let one = rise(u, 0.0, 0.2) - rise(u, 0.2, 0.45)
+            let two = rise(u, 0.4, 0.62) - rise(u, 0.62, 0.95)
+            m.left = vec(-0.12, -0.18, -0.25).lerp(vec(-0.02, -0.16, -0.68), one)
+            m.right = vec(0.12, -0.18, -0.22).lerp(vec(0.02, -0.16, -0.68), two)
+        }
+        .Pass => {
+            // Something from one hand to the other, side to side.
+            let a = sin(t * (4.0 + q[0]))
+            m.left = vec(-0.18 + a * 0.12, -0.42, -0.36 + a * 0.03 * q[1])
+            m.right = vec(0.18 + a * 0.12, -0.42, -0.36 - a * 0.03 * q[1])
+        }
+        .Stretch => {
+            let u = rise(t, 0.3, 1.2) - rise(t, 2.5, 3.4)
+            m.left = vec(-0.24, -0.85, 0.0).lerp(vec(-0.3, 0.45, 0.0), u)
+            m.right = vec(0.24, -0.85, 0.0).lerp(vec(0.3, 0.45, 0.05), u)
+        }
+        .Type => {
+            m.left = vec(-0.1 + wander(t * 3.0, q[0], q[1]) * 0.04, -0.45 + sin(t * 23.0) * 0.012, -0.42 + wander(t * 3.0, q[2], q[3]) * 0.025)
+            m.right = vec(0.1 + wander(t * 3.0, q[4], q[1]) * 0.04, -0.45 + sin(t * 19.0) * 0.012, -0.42 + wander(t * 3.0, q[5], q[3]) * 0.025)
+        }
+        .Fidget => {
+            // Big, quick and aimless in every direction, each hand by itself. Nobody talks like this.
+            let w = 2.2 + 0.8 * q[5]
+            m.left = vec(-0.22, -0.45, -0.28).add(vec(wander(t * w, q[0], q[1]), wander(t * w, q[2], q[3]), wander(t * w, q[3], q[4])).scale(0.15))
+            m.right = vec(0.22, -0.45, -0.28).add(vec(wander(t * w, q[1], q[5]), wander(t * w, q[4], q[0]), wander(t * w, q[5], q[2])).scale(0.15))
+        }
+        .Steer => {
+            // A wheel, turned to and fro.
+            let a = sin(t * (3.0 + q[0])) * 0.9
+            m.left = vec(-0.19 * std.f32.cos(a), -0.45 - 0.19 * sin(a), -0.42 + 0.05 * sin(a))
+            m.right = vec(0.19 * std.f32.cos(a), -0.45 + 0.19 * sin(a), -0.42 - 0.05 * sin(a))
+        }
+        .Climb => {
+            let a = sin(t * (4.0 + q[0]))
+            m.left = vec(-0.15, -0.2 + 0.28 * a, -0.4 - 0.04 * a)
+            m.right = vec(0.15, -0.2 - 0.28 * a, -0.4 + 0.04 * a)
+        }
+        .Dance => {
+            // Fists going up and down in turn while the whole body twists.
+            let a = t * (10.0 + 3.0 * q[0])
+            m.body = sin(a * 0.5) * 0.4
+            m.look = sin(a * 0.5) * 0.15
+            m.left = vec(-0.2, -0.38 + sin(a) * 0.12, -0.28 - sin(a) * 0.03)
+            m.right = vec(0.2, -0.38 - sin(a) * 0.12, -0.28 + sin(a) * 0.03)
+        }
+        .Point => {
+            let u = std.f32.rem_euclid(t, 2.6)
+            let up = rise(u, 0.1, 0.5) - rise(u, 1.6, 2.1)
+            m.right = r.lerp(vec(0.1 + 0.2 * wander(t, q[0], q[1]), -0.2, -0.55), up)
+        }
+    }
+    m
+}
+
+/// How well the hands are seen.
+@derive(Copy)
+struct Sight {
+    /// Chance of a frame losing a hand, for 1 to 5 frames.
+    drops: f32 = 0.0
+    /// A hand farther back than this from the head is out of view.
+    behind: f32 = 1000.0
+    /// This hand is never seen after this many seconds.
+    lose: u64 = 2
+    lose_at: f32 = 1000.0
+}
+
+/// What the recogniser made of it.
+@derive(Copy)
+struct Told {
+    started: Option<f32> = .None
+    runs: u32 = 0
+    /// Metres it moved the player, and how far off ahead that was at worst, in radians.
+    metres: f32 = 0.0
+    astray: f32 = 0.0
+    /// Fastest, and slowest once at pace.
+    fastest: f32 = 0.0
+    slowest: f32 = 1000.0
+    /// The largest change of speed in a second, speeding up.
+    push: f32 = 0.0
+    stopped: Option<f32> = .None
+    /// Metres after the hands stopped.
+    glide: f32 = 0.0
+}
+
+/// Watches someone do `act` for `time` seconds, then hold still for one more. `look` turns only the head.
+fn watch(p0: Person, act: Act, time: f32, hz: f32, sight: Sight, look: f32 = 0.0) -> Told {
+    let p = p0
+    let s = Swing {}
+    let run = Run {}
+    let told = Told {}
+    let dt = 1.0 / hz
+    let hidden: [u64; 2] = [0; 2]
+    // They stand ready for a moment first, wherever the act begins.
+    let lead: f32 = 0.6
+    let frames = ((time + lead + 1.0) * hz).to_u64()
+    let before: f32 = 0.0
+    for i in 0..frames {
+        let clock = i.to_f32() * dt - lead
+        let t = std.f32.clamp(clock, 0.0, time)
+        let m = p.moment(act, t)
+        let body = math.Quat.from_rotation_y(p.yaw + m.body)
+        let turned = if look == 0.0 { 0.0 } else { look * sin(t * 1.7) }
+        let head = bxr.input.Pose {
+            pos: math.Quat.from_rotation_y(p.yaw).mul_vec3(m.head.add(m.step)).add(math.Vec3.new(0.4, p.eyes, -0.3))
+            rot: math.Quat.from_rotation_y(p.yaw + m.look + turned).mul(math.Quat.from_rotation_x(-0.15))
+        }
+        let arms: [Arm; 2] = [Arm {}; 2]
+        let neck = head.pos.sub(math.Quat.from_rotation_y(p.yaw).mul_vec3(math.Vec3.new(m.head.x, 0.0, 0.0)))
+        for h in 0..2u64 {
+            let local = (if h == 0 { m.left } else { m.right }).scale(p.size)
+            // Moments before a jerk of noise, tracking sometimes gives up altogether.
+            if hidden[h] > 0 { hidden[h] -= 1 }
+            else if sight.drops > 0.0 && p.dice.range(0.0, 1.0) < sight.drops { hidden[h] = 1 + p.dice.range(0.0, 4.99).to_u64() }
+            let seen = hidden[h] == 0 && local.z < sight.behind && !(sight.lose == h && clock > sight.lose_at)
+            arms[h] = Arm { at: neck.add(body.mul_vec3(local)).add(p.dice.vec(p.noise)), seen }
+        }
+        let speed = s.step(run, arms, head, p.size, dt)
+        let was = told.metres
+        told.metres += speed * dt
+        if clock > time { told.glide += told.metres - was }
+        if s.running && told.started is .None { told.started = .Some(clock) }
+        if s.running && s.time <= dt * 1.5 { told.runs += 1 }
+        if clock > time && !s.running && speed < 0.1 && told.stopped is .None { told.stopped = .Some(clock - time) }
+        told.fastest = std.f32.max(told.fastest, speed)
+        told.push = std.f32.max(told.push, (speed - before) / dt)
+        before = speed
+        if s.running {
+            told.astray = std.f32.max(told.astray, bxr.input.wrap_angle(s.yaw - p.yaw).abs())
+            if clock > 1.5 && clock < time { told.slowest = std.f32.min(told.slowest, speed) }
+        }
+    }
+    told
+}
+
+const RATES: [f32; 3] = [72.0, 90.0, 120.0]
+
+/// People in a tally. The numbers in docs/GUIDE.md come from 60.
+const PEOPLE: u64 = 12
+
+/// Prints how well runs start and stop: `blood test engine/interact -k "tally of runs" --show-output`.
+test "tally of runs" {
+    let people = PEOPLE
+    for act in [Act.Jog, Act.Stroll, Act.March] {
+        for bad in [false, true] {
+            let missed: u32 = 0
+            let late: f32 = 0.0
+            let swings: f32 = 0.0
+            let sum: f32 = 0.0
+            let halt: f32 = 0.0
+            let worst_halt: f32 = 0.0
+            let glide: f32 = 0.0
+            let extra: u32 = 0
+            let astray: f32 = 0.0
+            let slow: f32 = 100.0
+            let fast: f32 = 0.0
+            let push: f32 = 0.0
+            let n: f32 = 0.0
+            for seed in 0..people {
+                for hz in RATES {
+                    let p = person(seed)
+                    let sight = if bad { Sight { drops: 0.01, behind: -0.06 } } else { Sight {} }
+                    let told = watch(p, act, 5.0, hz, sight)
+                    n += 1.0
+                    let at = told.started ?? 99.0
+                    if at > 1.5 { missed += 1; continue }
+                    let beat = if act == .Jog { p.beat } else if act == .March { p.beat * 0.85 } else { 0.75 + 0.1 * p.quirk[1] }
+                    late = std.f32.max(late, at)
+                    sum += at
+                    swings += at * beat
+                    let stop = told.stopped ?? 9.0
+                    halt += stop
+                    worst_halt = std.f32.max(worst_halt, stop)
+                    glide = std.f32.max(glide, told.glide)
+                    extra += told.runs - 1
+                    astray = std.f32.max(astray, told.astray)
+                    slow = std.f32.min(slow, told.slowest)
+                    fast = std.f32.max(fast, told.fastest)
+                    push = std.f32.max(push, told.push)
+                }
+            }
+            let got = n - missed.to_f32()
+            dbg("act ${act.name()} bad=${bad}: missed ${missed}/${n} start mean ${sum / got}s = ${swings / got} swings, worst ${late}s; stop mean ${halt / got} worst ${worst_halt} glide ${glide}; restarts ${extra}; astray ${astray}; speed ${slow}..${fast}; push ${push}")
+        }
+    }
+}
+
+/// Prints how often anything else starts one.
+test "tally of false starts" {
+    let people = PEOPLE
+    for act in IDLE_ACTS {
+        let began: u32 = 0
+        let metres: f32 = 0.0
+        let n: u32 = 0
+        for seed in 0..people {
+            for hz in RATES {
+                for bad in [false, true] {
+                    let told = watch(person(seed), act, 8.0, hz, if bad { Sight { drops: 0.015 } } else { Sight {} })
+                    n += 1
+                    began += told.runs
+                    metres = std.f32.max(metres, told.metres)
+                }
+            }
+        }
+        dbg("idle ${act.name()}: ${began} starts in ${n} tries of 8 s, at most ${metres} m")
+    }
+}
+
+fn Act.name(a: Act) -> str {
+    match a {
+        .Jog => "Jog", .Stroll => "Stroll", .March => "March", .Rest => "Rest", .Talk => "Talk", .Weigh => "Weigh"
+        .Wave => "Wave", .WaveBoth => "WaveBoth", .Clap => "Clap", .Reach => "Reach", .ReachBoth => "ReachBoth"
+        .Conduct => "Conduct", .Drum => "Drum", .Throw => "Throw", .Underarm => "Underarm", .Turn => "Turn"
+        .LookAbout => "LookAbout", .WalkAbout => "WalkAbout", .Box => "Box", .Pass => "Pass", .Stretch => "Stretch"
+        .Stand => "Stand", .Type => "Type", .Point => "Point", .Fidget => "Fidget"
+        .Steer => "Steer", .Climb => "Climb", .Dance => "Dance"
+    }
+}
+
+fn Person.swings(p: Person, act: Act) -> f32 {
+    match act { .Jog => p.beat, .March => p.beat * 0.85, _ => 0.75 + 0.1 * p.quirk[1] }
+}
+
+test "a jog starts within about half a swing, keeps going and stops with the hands" (seed: u64) {
+    let p = person(seed)
+    for act in [Act.Jog, Act.March] {
+        for hz in RATES {
+            let told = watch(p, act, 4.0, hz, Sight {})
+            let .Some(at) = told.started else { assert false; return }
+            assert at * p.swings(act) < 0.65
+            assert told.runs == 1
+            assert told.slowest > 1.2 && told.fastest < 4.01
+            assert told.push < GATHER + 0.01
+            let .Some(end) = told.stopped else { assert false; return }
+            assert end < 0.42
+        }
+    }
+}
+
+test "a stroll is slower than a jog" (seed: u64) {
+    let p = person(seed)
+    p.size = 1.0
+    p.sweep = 0.34
+    let stroll = watch(p, .Stroll, 5.0, 90.0, Sight {})
+    let jog = watch(p, .Jog, 5.0, 90.0, Sight {})
+    assert stroll.runs == 1
+    assert stroll.metres > 3.0 && stroll.metres < jog.metres * 0.8
+}
+
+test "looking about while running doesn't bend the way" (seed: u64) {
+    for hz in RATES {
+        // 70 degrees to either side.
+        let told = watch(person(seed), .Jog, 6.0, hz, Sight {}, 1.2)
+        assert told.started.is_some() && told.runs == 1
+        assert told.astray < 0.3
+    }
+}
+
+test "a run survives hands that vanish behind the hips" (seed: u64) {
+    for hz in RATES {
+        let told = watch(person(seed), .Jog, 6.0, hz, Sight { drops: 0.01, behind: -0.06 })
+        assert (told.started ?? 99.0) < 1.5
+        assert told.runs <= 3
+        assert told.metres > 6.0
+    }
+}
+
+test "one hand carries a run for a moment, not for ever" (seed: u64) {
+    let told = watch(person(seed), .Jog, 6.0, 90.0, Sight { lose: seed % 2, lose_at: 2.0 })
+    assert told.runs == 1
+    let whole = watch(person(seed), .Jog, 6.0, 90.0, Sight {})
+    assert told.metres > whole.metres * 0.3 && told.metres < whole.metres * 0.75
+}
+
+test "nothing else hands do starts a run" (seed: u64) {
+    for act in IDLE_ACTS {
+        for hz in RATES {
+            for drops in [0.0f32, 0.015] {
+                let told = watch(person(seed), act, 8.0, hz, Sight { drops })
+                // Wild fidgeting with both hands does pass for a swing now and then.
+                assert told.runs == 0 || act == .Fidget
+                assert told.metres < 4.0
+            }
+        }
+    }
+}
+
+test "a busy hand can't run, and one that comes free starts from nothing" {
+    let p = person(1)
+    let s = Swing {}
+    let head = bxr.input.Pose { pos: math.Vec3.new(0.0, p.eyes, 0.0), rot: math.Quat.IDENTITY }
+    for i in 0..180u64 {
+        let t = i.to_f32() / 90.0
+        let m = p.moment(.Jog, t)
+        let arms = [
+            Arm { at: head.pos.add(m.left), seen: true }, Arm { at: head.pos.add(m.right), seen: true, barred: t < 1.0 }
+        ]
+        let speed = s.step(Run {}, arms, head, 1.0, 1.0 / 90.0)
+        if t < 1.05 { assert speed == 0.0 }
+    }
+    assert s.speed > 1.0
+}

@@ -1,0 +1,244 @@
+/// Building one mesh out of many, and repairing normals and shared vertices.
+namespace bxr.geo
+
+const NONE: u32 = 0xffff_ffff
+
+/// Adds a copy of `other`, moved by `transform`. Normals stay right under non-uniform scale, and a
+/// mirroring transform keeps its triangles facing out.
+pub fn Mesh.append(mut m: Mesh, other: Mesh, transform: math.Transform = math.Transform.IDENTITY) {
+    let base = m.vertex_count().to_u32()
+    // The cofactor matrix carries normals: it is the inverse transpose times the determinant, and
+    // unlike the inverse it exists when a part is squashed flat.
+    let cx = transform.y_axis.cross(transform.z_axis)
+    let cy = transform.z_axis.cross(transform.x_axis)
+    let cz = transform.x_axis.cross(transform.y_axis)
+    let mirrored = transform.x_axis.dot(cx) < 0.0
+    let sign: f32 = if mirrored { -1.0 } else { 1.0 }
+    for i in 0..other.vertex_count() {
+        let n = other.normal(i)
+        let turned = cx.scale(n.x).add(cy.scale(n.y)).add(cz.scale(n.z)).scale(sign)
+        let uv = other.uv(i)
+        let _ = m.vertex(transform.transform_point3(other.position(i)), turned.normalize_or_zero(), uv.x, uv.y)
+    }
+    for t in 0..other.triangle_count() {
+        let a = base + other.indices[t * 3]
+        let b = base + other.indices[t * 3 + 1]
+        let c = base + other.indices[t * 3 + 2]
+        if mirrored { m.triangle(a, c, b) } else { m.triangle(a, b, c) }
+    }
+}
+
+/// A copy moved by `transform`, with the same guarantees as [`Mesh.append`].
+pub fn Mesh.transformed(m: Mesh, transform: math.Transform) -> Mesh {
+    let out = Mesh.new()
+    out.append(m, transform)
+    out
+}
+
+/// A copy where every triangle has its own three vertices and faces one way: the low-poly look.
+/// It has three vertices per triangle, so use it on small meshes.
+pub fn Mesh.flat_shaded(m: Mesh) -> Mesh {
+    let out = Mesh.new()
+    for t in 0..m.triangle_count() {
+        let a = m.indices[t * 3].to_u64()
+        let b = m.indices[t * 3 + 1].to_u64()
+        let c = m.indices[t * 3 + 2].to_u64()
+        let pa = m.position(a)
+        let pb = m.position(b)
+        let pc = m.position(c)
+        let n = pb.sub(pa).cross(pc.sub(pa)).normalize_or_zero()
+        // A triangle with no area has no direction to face, and draws nothing.
+        if n == math.Vec3.ZERO { continue }
+        let ua = m.uv(a)
+        let ub = m.uv(b)
+        let uc = m.uv(c)
+        let first = out.vertex(pa, n, ua.x, ua.y)
+        let _ = out.vertex(pb, n, ub.x, ub.y)
+        let _ = out.vertex(pc, n, uc.x, uc.y)
+        out.triangle(first, first + 1, first + 2)
+    }
+    out
+}
+
+/// The angle at `a` in the triangle `a`, `b`, `c`.
+priv fn corner_angle(a: math.Vec3, b: math.Vec3, c: math.Vec3) -> f32 {
+    let u = b.sub(a).normalize_or_zero()
+    let v = c.sub(a).normalize_or_zero()
+    std.f32.acos(std.f32.clamp(u.dot(v), -1.0, 1.0))
+}
+
+/// Works normals out again from the triangles, each weighted by its angle at the vertex.
+///
+/// Vertices at the same place are smoothed together when their surfaces meet at less than `crease`
+/// radians. That hides the seam where a texture wraps, and leaves the edges of a box sharp.
+pub fn Mesh.recompute_normals(mut m: Mesh, crease: f32 = 1.0) {
+    let count = m.vertex_count()
+    let own: Vec<math.Vec3> = Vec.filled(count, math.Vec3.ZERO)
+    for t in 0..m.triangle_count() {
+        let a = m.indices[t * 3].to_u64()
+        let b = m.indices[t * 3 + 1].to_u64()
+        let c = m.indices[t * 3 + 2].to_u64()
+        let pa = m.position(a)
+        let pb = m.position(b)
+        let pc = m.position(c)
+        let n = pb.sub(pa).cross(pc.sub(pa)).normalize_or_zero()
+        own[a] = own[a].add(n.scale(corner_angle(pa, pb, pc)))
+        own[b] = own[b].add(n.scale(corner_angle(pb, pc, pa)))
+        own[c] = own[c].add(n.scale(corner_angle(pc, pa, pb)))
+    }
+    // Vertices at one place form a list that starts at the lowest of them.
+    let group = cluster(m, 0.0, false)
+    let next: Vec<u32> = Vec.filled(count, NONE)
+    for i in 0..count {
+        let g = group[i].to_u64()
+        if g != i {
+            next[i] = next[g]
+            next[g] = i.to_u32()
+        }
+    }
+    let limit = std.f32.cos(crease)
+    for i in 0..count {
+        let mine = own[i].normalize_or_zero()
+        if mine == math.Vec3.ZERO { continue }
+        let sum = math.Vec3.ZERO
+        let at = group[i]
+        while at != NONE {
+            let other = own[at.to_u64()]
+            if at.to_u64() == i || mine.dot(other.normalize_or_zero()) > limit { sum = sum.add(other) }
+            at = next[at.to_u64()]
+        }
+        let n = sum.normalize_or_zero()
+        m.set_normal(i, if n == math.Vec3.ZERO { mine } else { n })
+    }
+}
+
+/// Merges vertices within `distance` metres that also share a normal and a UV, so nothing looks
+/// different. Drops triangles that lose their area.
+pub fn Mesh.weld(mut m: Mesh, distance: f32 = 0.00001) {
+    let keep = cluster(m, distance, true)
+    m.merge(keep)
+}
+
+/// Merges vertices within `distance` metres whatever their normal and UV, then smooths the normals.
+/// It joins a mesh into one skin, and gives up hard edges and the texture seam.
+pub fn Mesh.weld_positions(mut m: Mesh, distance: f32 = 0.00001) {
+    let keep = cluster(m, distance, false)
+    m.merge(keep)
+    m.recompute_normals()
+}
+
+/// True if the surface has no holes: each edge joins exactly two triangles that wind the same way.
+/// Vertices count as joined only when their positions are exactly equal.
+pub fn Mesh.is_watertight(m: Mesh) -> bool {
+    let id = cluster(m, 0.0, false)
+    let forward: Vec<u64> = []
+    let back: Vec<u64> = []
+    for t in 0..m.triangle_count() {
+        for k in 0..3u64 {
+            let a = id[m.indices[t * 3 + k].to_u64()].to_u64()
+            let b = id[m.indices[t * 3 + (k + 1) % 3].to_u64()].to_u64()
+            if a == b { return false }
+            forward.push((a << 32) | b)
+            back.push((b << 32) | a)
+        }
+    }
+    forward.sort()
+    back.sort()
+    for i in 0..forward.len() {
+        if forward[i] != back[i] { return false }
+        if i > 0 && forward[i] == forward[i - 1] { return false }
+    }
+    forward.len() > 0
+}
+
+/// For each vertex, the lowest-numbered vertex it can merge with, which is itself if there is none.
+/// Kept vertices are more than `distance` apart. With `whole`, normals and UVs have to match too.
+fn cluster(m: Mesh, distance: f32, whole: bool) -> Vec<u32> {
+    let count = m.vertex_count()
+    let size: u64 = 16
+    while size < count { size *= 2 }
+    let heads: Vec<u32> = Vec.filled(size, NONE)
+    let next: Vec<u32> = Vec.filled(count, NONE)
+    let out: Vec<u32> = Vec.with_capacity(count)
+    let e = if count == 0 { math.Vec3.ZERO } else { m.bounds().extents() }
+    let widest = std.f32.max(e.x, std.f32.max(e.y, e.z))
+    // Cells wider than the search distance keep a search to eight cells at most.
+    let per_metre = 1.0 / std.f32.max(std.f32.max(distance * 4.0, widest / 1024.0), 0.000001)
+    let reach = math.Vec3.splat(distance)
+    for i in 0..count {
+        let p = m.position(i)
+        let lo = p.sub(reach).scale(per_metre).floor()
+        let hi = p.add(reach).scale(per_metre).floor()
+        let found = NONE
+        let z = lo.z
+        while z <= hi.z {
+            let y = lo.y
+            while y <= hi.y {
+                let x = lo.x
+                while x <= hi.x {
+                    let at = heads[bucket(x, y, z, size)]
+                    while at != NONE {
+                        if at < found && matches(m, i, at.to_u64(), distance, whole) { found = at }
+                        at = next[at.to_u64()]
+                    }
+                    x += 1.0
+                }
+                y += 1.0
+            }
+            z += 1.0
+        }
+        if found == NONE {
+            let home = p.scale(per_metre).floor()
+            let b = bucket(home.x, home.y, home.z, size)
+            next[i] = heads[b]
+            heads[b] = i.to_u32()
+            out.push(i.to_u32())
+        } else {
+            out.push(found)
+        }
+    }
+    out
+}
+
+priv fn bucket(x: f32, y: f32, z: f32, size: u64) -> u64 {
+    hash3(0, x.to_i32_sat(), y.to_i32_sat(), z.to_i32_sat()).to_u64() & (size - 1)
+}
+
+priv fn matches(m: Mesh, a: u64, b: u64, distance: f32, whole: bool) -> bool {
+    if m.position(a).distance_sq(m.position(b)) > distance * distance { return false }
+    !whole || (m.normal(a).dot(m.normal(b)) > 0.9999 && m.uv(a).distance_sq(m.uv(b)) < 0.0000000001)
+}
+
+/// Points every index at the vertex `keep` names for it, then drops what is no longer used.
+priv fn Mesh.merge(mut m: Mesh, keep: Vec<u32>) {
+    let at: u64 = 0
+    for t in 0..m.triangle_count() {
+        let a = keep[m.indices[t * 3].to_u64()]
+        let b = keep[m.indices[t * 3 + 1].to_u64()]
+        let c = keep[m.indices[t * 3 + 2].to_u64()]
+        if a == b || b == c || c == a { continue }
+        m.indices[at] = a
+        m.indices[at + 1] = b
+        m.indices[at + 2] = c
+        at += 3
+    }
+    m.indices.truncate(at)
+    m.compact()
+}
+
+/// Renumbers vertices in the order the triangles first use them, and drops the rest.
+fn Mesh.compact(mut m: Mesh) {
+    let place: Vec<u32> = Vec.filled(m.vertex_count(), NONE)
+    let verts: Vec<f32> = Vec.with_capacity(m.verts.len())
+    let used: u32 = 0
+    for i in 0..m.indices.len() {
+        let old = m.indices[i].to_u64()
+        if place[old] == NONE {
+            place[old] = used
+            used += 1
+            for k in 0..bxr.abi.VERTEX_STRIDE { verts.push(m.verts[old * bxr.abi.VERTEX_STRIDE + k]) }
+        }
+        m.indices[i] = place[old]
+    }
+    m.verts = move verts
+}

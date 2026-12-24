@@ -1,0 +1,451 @@
+/// Primitives. Round ones turn about Y, and every one is centred on the origin.
+///
+/// Defaults are lean, because a headset draws everything twice. Each shape says how many triangles
+/// it costs. Texture `v` runs up, and wrapped textures start at the back (-Z) and run to the right.
+namespace bxr.geo
+
+/// A rectangle facing +Z. 2 triangles.
+pub fn quad(w: f32, h: f32) -> Mesh {
+    let m = Mesh.new()
+    let n = math.Vec3.Z
+    let a = m.vertex(math.Vec3.new(-0.5 * w, -0.5 * h, 0.0), n, 0.0, 0.0)
+    let b = m.vertex(math.Vec3.new(0.5 * w, -0.5 * h, 0.0), n, 1.0, 0.0)
+    let c = m.vertex(math.Vec3.new(0.5 * w, 0.5 * h, 0.0), n, 1.0, 1.0)
+    let d = m.vertex(math.Vec3.new(-0.5 * w, 0.5 * h, 0.0), n, 0.0, 1.0)
+    m.triangle(a, b, c)
+    m.triangle(a, c, d)
+    m
+}
+
+/// A floor facing +Y, `w` metres along X and `d` along Z. 2 triangles, or 2 * segments^2.
+pub fn plane(w: f32, d: f32, segments: u64 = 1) -> Mesh {
+    let m = Mesh.new()
+    let n = std.num.max(segments, 1)
+    for i in 0..=n {
+        let v = i.to_f32() / n.to_f32()
+        for j in 0..=n {
+            let u = j.to_f32() / n.to_f32()
+            let _ = m.vertex(math.Vec3.new((u - 0.5) * w, 0.0, (0.5 - v) * d), math.Vec3.Y, u, v)
+        }
+    }
+    grid(mut m, 0, n, n)
+    m
+}
+
+/// Two triangles for each cell of a grid of vertices, `across` by `along` cells, starting at `first`.
+/// Across, then along, turns counter-clockwise seen from outside.
+fn grid(mut m: Mesh, first: u32, across: u64, along: u64) {
+    let row = across.to_u32() + 1
+    for i in 0..along {
+        for j in 0..across {
+            let a = first + i.to_u32() * row + j.to_u32()
+            m.triangle(a, a + 1, a + row + 1)
+            m.triangle(a, a + row + 1, a + row)
+        }
+    }
+}
+
+/// One ring of a shape turned about Y: where it is, which way it faces, and its texture `v`.
+@derive(Copy)
+struct Ring {
+    r: f32,
+    y: f32,
+    nr: f32,
+    ny: f32,
+    v: f32,
+    /// Starts a new surface, so that two rings at one place make a hard edge.
+    cut: bool = false,
+}
+
+/// Sine and cosine for each step round a circle from the back. The last is exactly the first, so a
+/// shape closes without a crack.
+fn circle(segments: u64) -> Vec<math.Vec2> {
+    let out: Vec<math.Vec2> = Vec.with_capacity(segments + 1)
+    for j in 0..segments { out.push(turn(j.to_f32() / segments.to_f32())) }
+    out.push(out[0])
+    out
+}
+
+priv fn turn(u: f32) -> math.Vec2 {
+    let (s, c) = std.f32.sin_cos((u * 2.0 - 1.0) * std.f32.PI)
+    math.Vec2.new(s, c)
+}
+
+/// Joins rings into a surface. Outside is on the right of the way they run. A ring of no radius is a
+/// pole, and gets one vertex for each triangle that meets there so the texture isn't pinched.
+fn revolve(mut m: Mesh, rings: [Ring], segments: u64) {
+    let around = circle(segments)
+    let before: u32 = 0
+    for i in 0..rings.len {
+        let k = rings[i]
+        let first = m.vertex_count().to_u32()
+        let pole = k.r == 0.0
+        for j in 0..(if pole { segments } else { segments + 1 }) {
+            let u = (j.to_f32() + (if pole { 0.5 } else { 0.0 })) / segments.to_f32()
+            let at = around[j]
+            let facing = if pole { turn(u) } else { at }
+            let n = math.Vec3.new(k.nr * facing.x, k.ny, k.nr * facing.y)
+            let _ = m.vertex(math.Vec3.new(k.r * at.x, k.y, k.r * at.y), n, u, k.v)
+        }
+        if i > 0 && !k.cut && !(pole && rings[i - 1].r == 0.0) {
+            let from_pole = rings[i - 1].r == 0.0
+            for j in 0..segments.to_u32() {
+                let a = before + j
+                let b = first + j
+                if from_pole {
+                    m.triangle(a, b + 1, b)
+                } else if pole {
+                    m.triangle(a, a + 1, b)
+                } else {
+                    m.triangle(a, a + 1, b + 1)
+                    m.triangle(a, b + 1, b)
+                }
+            }
+        }
+        before = first
+    }
+}
+
+/// Fills a convex loop of `count` vertices that starts at `first`, with count - 2 triangles. It joins
+/// every other vertex, then every other one of those, which keeps triangles as fat as they can be.
+fn fill(mut m: Mesh, first: u32, count: u32) {
+    let step: u32 = 1
+    while step < count {
+        let i: u32 = 0
+        while i + step < count {
+            let far = if i + step * 2 < count { i + step * 2 } else { 0 }
+            if far != i { m.triangle(first + i, first + i + step, first + far) }
+            i += step * 2
+        }
+        step *= 2
+    }
+}
+
+/// A flat circle at height `y`, facing up or down.
+priv fn lid(mut m: Mesh, radius: f32, y: f32, segments: u64, up: bool) {
+    let around = circle(segments)
+    let first = m.vertex_count().to_u32()
+    let side: f32 = if up { 1.0 } else { -1.0 }
+    for j in 0..segments {
+        let at = around[if up { j } else { segments - 1 - j }]
+        let p = math.Vec3.new(radius * at.x, y, radius * at.y)
+        let _ = m.vertex(p, math.Vec3.Y.scale(side), 0.5 + 0.5 * at.x, 0.5 - 0.5 * at.y * side)
+    }
+    fill(mut m, first, segments.to_u32())
+}
+
+/// A flat circle facing +Y. segments - 2 triangles: 30.
+pub fn disc(radius: f32, segments: u64 = 32) -> Mesh {
+    let m = Mesh.new()
+    lid(mut m, radius, 0.0, std.num.max(segments, 3), true)
+    m
+}
+
+/// A flat ring facing +Y. Its texture runs round in `u`, and in `v` from the outer edge to the inner.
+/// 2 * segments triangles: 64.
+pub fn ring(inner: f32, outer: f32, segments: u64 = 32) -> Mesh {
+    let m = Mesh.new()
+    revolve(mut m, [
+        Ring { r: outer, y: 0.0, nr: 0.0, ny: 1.0, v: 0.0 },
+        Ring { r: std.f32.max(inner, 0.0), y: 0.0, nr: 0.0, ny: 1.0, v: 1.0 },
+    ], std.num.max(segments, 3))
+    m
+}
+
+/// A ball. 2 * segments * (rings - 1) triangles: 528.
+pub fn sphere(radius: f32, segments: u64 = 24, rings: u64 = 12) -> Mesh {
+    let m = Mesh.new()
+    let n = std.num.max(rings, 2)
+    let rows: Vec<Ring> = Vec.with_capacity(n + 1)
+    for i in 0..=n {
+        let v = i.to_f32() / n.to_f32()
+        rows.push(arc(radius, 0.0, if i == n { 1.0 } else { v * 2.0 - 1.0 }, v))
+    }
+    revolve(mut m, rows, std.num.max(segments, 3))
+    m
+}
+
+/// A ring of a ball centred at height `y`; `t` runs from -1 at its south pole to 1 at its north.
+priv fn arc(radius: f32, y: f32, t: f32, v: f32) -> Ring {
+    let (s, c) = std.f32.sin_cos(t * std.f32.HALF_PI)
+    if t.abs() == 1.0 { Ring { r: 0.0, y: y + t * radius, nr: 0.0, ny: t, v } } else { Ring { r: radius * c, y: y + radius * s, nr: c, ny: s, v } }
+}
+
+/// A ball made of near-equal triangles, with no pinched poles: 20 * 4^subdivisions of them, 320 by
+/// default. The best start for displacement. A triangle that crosses the texture's seam has `u` a
+/// little above 1, so its texture should repeat.
+pub fn icosphere(radius: f32, subdivisions: u64 = 2) -> Mesh {
+    let m = ico(subdivisions)
+    for i in 0..m.vertex_count() {
+        let n = m.position(i)
+        m.set_normal(i, n)
+        m.set_position(i, n.scale(radius))
+    }
+    wrap_uv(mut m)
+    m
+}
+
+/// The unit icosphere: shared vertices, no UVs.
+priv fn ico(subdivisions: u64) -> Mesh {
+    let m = Mesh.new()
+    // Corners of three golden rectangles.
+    let a: f32 = 0.5257311
+    let b: f32 = 0.8506508
+    for p in [
+        math.Vec3.new(-a, b, 0.0), math.Vec3.new(a, b, 0.0), math.Vec3.new(-a, -b, 0.0), math.Vec3.new(a, -b, 0.0),
+        math.Vec3.new(0.0, -a, b), math.Vec3.new(0.0, a, b), math.Vec3.new(0.0, -a, -b), math.Vec3.new(0.0, a, -b),
+        math.Vec3.new(b, 0.0, -a), math.Vec3.new(b, 0.0, a), math.Vec3.new(-b, 0.0, -a), math.Vec3.new(-b, 0.0, a),
+    ] { let _ = m.vertex(p, p, 0.0, 0.0) }
+    m.indices = [
+        0, 11, 5, 0, 5, 1, 0, 1, 7, 0, 7, 10, 0, 10, 11, 1, 5, 9, 5, 11, 4, 11, 10, 2, 10, 7, 6, 7, 1, 8,
+        3, 9, 4, 3, 4, 2, 3, 2, 6, 3, 6, 8, 3, 8, 9, 4, 9, 5, 2, 4, 11, 6, 2, 10, 8, 6, 7, 9, 8, 1,
+    ]
+    for _ in 0..subdivisions {
+        let old = std.mem.take(mut m.indices)
+        let halves: Map<u64, u32> = Map.new()
+        for t in 0..old.len() / 3 {
+            let x = old[t * 3]
+            let y = old[t * 3 + 1]
+            let z = old[t * 3 + 2]
+            let xy = half(mut m, mut halves, x, y)
+            let yz = half(mut m, mut halves, y, z)
+            let zx = half(mut m, mut halves, z, x)
+            m.triangle(x, xy, zx)
+            m.triangle(xy, y, yz)
+            m.triangle(zx, yz, z)
+            m.triangle(xy, yz, zx)
+        }
+    }
+    m
+}
+
+/// The vertex halfway along an edge, made the first time either of its triangles asks.
+priv fn half(mut m: Mesh, mut halves: Map<u64, u32>, a: u32, b: u32) -> u32 {
+    let key = (std.num.min(a, b).to_u64() << 32) | std.num.max(a, b).to_u64()
+    if halves.lookup(key) is .Some(found) { return found }
+    let p = m.position(a.to_u64()).add(m.position(b.to_u64())).normalize_or_zero()
+    let made = m.vertex(p, p, 0.0, 0.0)
+    halves.insert(key, made)
+    made
+}
+
+priv fn at_pole(p: math.Vec3) -> bool { p.x * p.x + p.z * p.z < p.y * p.y * 0.00000001 }
+
+/// Longitude and latitude as UVs. Splits the vertices of triangles that cross the back or a pole.
+fn wrap_uv(mut m: Mesh) {
+    for i in 0..m.vertex_count() {
+        let p = m.position(i).normalize_or_zero()
+        let u = 0.5 + std.f32.atan2(p.x, p.z) / std.f32.TAU
+        m.set_uv(i, math.Vec2.new(u, 0.5 + std.f32.asin(std.f32.clamp(p.y, -1.0, 1.0)) / std.f32.PI))
+    }
+    let shared = m.vertex_count()
+    // The twin of a shared vertex on the far side of the seam.
+    let twin: Vec<u32> = Vec.filled(shared, NONE)
+    for t in 0..m.triangle_count() {
+        let high: f32 = 0.0
+        for k in 0..3u64 {
+            let i = m.indices[t * 3 + k].to_u64()
+            if !at_pole(m.position(i)) { high = std.f32.max(high, m.uv(i).x) }
+        }
+        let sum: f32 = 0.0
+        let pole: u64 = 3
+        for k in 0..3u64 {
+            let i = m.indices[t * 3 + k].to_u64()
+            let p = m.position(i)
+            if at_pole(p) {
+                pole = k
+                continue
+            }
+            let uv = m.uv(i)
+            if high - uv.x > 0.5 {
+                if twin[i] == NONE { twin[i] = m.vertex(p, m.normal(i), uv.x + 1.0, uv.y) }
+                m.indices[t * 3 + k] = twin[i]
+                uv.x += 1.0
+            }
+            sum += uv.x
+        }
+        if pole < 3 {
+            // At a pole any longitude will do, so take the middle of the triangle's.
+            let i = m.indices[t * 3 + pole].to_u64()
+            m.indices[t * 3 + pole] = m.vertex(m.position(i), m.normal(i), sum * 0.5, m.uv(i).y)
+        }
+    }
+    m.compact()
+}
+
+/// A cylinder standing on Y, with lids. 4 * segments - 4 triangles: 92.
+pub fn cylinder(radius: f32, height: f32, segments: u64 = 24) -> Mesh {
+    let m = Mesh.new()
+    let n = std.num.max(segments, 3)
+    let h = height * 0.5
+    revolve(mut m, [
+        Ring { r: radius, y: -h, nr: 1.0, ny: 0.0, v: 0.0 },
+        Ring { r: radius, y: h, nr: 1.0, ny: 0.0, v: 1.0 },
+    ], n)
+    lid(mut m, radius, h, n, true)
+    lid(mut m, radius, -h, n, false)
+    m
+}
+
+/// A cone pointing up Y, with a base. Its middle height is at the origin.
+/// 2 * segments - 2 triangles: 46.
+pub fn cone(radius: f32, height: f32, segments: u64 = 24) -> Mesh {
+    let m = Mesh.new()
+    let n = std.num.max(segments, 3)
+    let h = height * 0.5
+    let slope = math.Vec2.new(height, radius).normalize_or_zero()
+    revolve(mut m, [
+        Ring { r: radius, y: -h, nr: slope.x, ny: slope.y, v: 0.0 },
+        Ring { r: 0.0, y: h, nr: slope.x, ny: slope.y, v: 1.0 },
+    ], n)
+    lid(mut m, radius, -h, n, false)
+    m
+}
+
+/// A cylinder with round ends, standing on Y. `height` is from end to end, and never less than twice
+/// the radius. 256 triangles.
+pub fn capsule(radius: f32, height: f32, segments: u64 = 16) -> Mesh {
+    let m = Mesh.new()
+    let n = std.num.max(segments, 3)
+    let steps = std.num.max((n + 2) / 4, 1)
+    let straight = std.f32.max(height * 0.5 - radius, 0.0)
+    // `v` follows the surface, so a texture isn't stretched along the straight part.
+    let bend = radius * std.f32.HALF_PI
+    let length = 2.0 * (bend + straight)
+    let rows: Vec<Ring> = []
+    for i in 0..=steps {
+        let t = i.to_f32() / steps.to_f32()
+        rows.push(arc(radius, -straight, t - 1.0, bend * t / length))
+    }
+    // Without a straight part the two halves share their widest ring.
+    for i in (if straight > 0.0 { 0u64 } else { 1u64 })..=steps {
+        let t = i.to_f32() / steps.to_f32()
+        rows.push(arc(radius, straight, t, 1.0 - bend * (1.0 - t) / length))
+    }
+    revolve(mut m, rows, n)
+    m
+}
+
+/// A ring doughnut lying flat: `major` metres from its middle to the middle of the tube, `minor` the
+/// tube's radius. 2 * segments * sides triangles: 768.
+pub fn torus(major: f32, minor: f32, segments: u64 = 32, sides: u64 = 12) -> Mesh {
+    let m = Mesh.new()
+    let n = std.num.max(sides, 3)
+    let rows: Vec<Ring> = Vec.with_capacity(n + 1)
+    for i in 0..=n {
+        // From the inside of the ring, under and round, and back to exactly the same place.
+        let (s, c) = std.f32.sin_cos(((i % n).to_f32() / n.to_f32() * 2.0 - 1.0) * std.f32.PI)
+        rows.push(Ring { r: major + minor * c, y: minor * s, nr: c, ny: s, v: i.to_f32() / n.to_f32() })
+    }
+    revolve(mut m, rows, std.num.max(segments, 3))
+    m
+}
+
+/// A box with rounded edges and corners. They catch the light, so it looks far more solid in a
+/// headset than [`cuboid`]. `size` is the outside, and `radius` is at most half its shortest side.
+///
+/// Each edge turns in 2 * segments steps. 12 * (2 * segments + 1)^2 triangles: 108, or 300 with two
+/// segments, for something held up close. Each face has the whole texture, as on a cuboid.
+pub fn rounded_box(size: math.Vec3, radius: f32, segments: u64 = 1) -> Mesh {
+    let m = Mesh.new()
+    let h = size.scale(0.5)
+    let r = std.f32.clamp(radius, 0.0, std.f32.max(std.f32.min(h.x, std.f32.min(h.y, h.z)), 0.0))
+    if r == 0.0 { return cuboid(size) }
+    let k = std.num.max(segments, 1)
+    let x = math.Vec3.X
+    let y = math.Vec3.Y
+    let z = math.Vec3.Z
+    pillow(mut m, x, z.neg(), y, h, r, k)
+    pillow(mut m, x.neg(), z, y, h, r, k)
+    pillow(mut m, y, x, z.neg(), h, r, k)
+    pillow(mut m, y.neg(), x, z, h, r, k)
+    pillow(mut m, z, x, y, h, r, k)
+    pillow(mut m, z.neg(), x.neg(), y, h, r, k)
+    m
+}
+
+/// One face of a rounded box, out to the middle of its bends: `n` points out, `u` cross `v` is `n`.
+priv fn pillow(mut m: Mesh, n: math.Vec3, u: math.Vec3, v: math.Vec3, half: math.Vec3, r: f32, k: u64) {
+    let core = half.sub(math.Vec3.splat(r))
+    let first = m.vertex_count().to_u32()
+    let last = 2 * k + 1
+    for i in 0..=last {
+        for j in 0..=last {
+            let d = n.add(u.scale(lean(j, k))).add(v.scale(lean(i, k)))
+            let dir = d.scale(1.0 / length_any_order(d))
+            // Which corner of the inner box this vertex bends around.
+            let corner = n.add(u.scale(if j <= k { -1.0 } else { 1.0 })).add(v.scale(if i <= k { -1.0 } else { 1.0 }))
+            let p = corner.mul(core).add(dir.scale(r))
+            let _ = m.vertex(p, dir, 0.5 + 0.5 * p.dot(u) / half.dot(u.abs()), 0.5 + 0.5 * p.dot(v) / half.dot(v.abs()))
+        }
+    }
+    let row = last.to_u32() + 1
+    for i in 0..last {
+        // With no flat part between the bends, the middle strip has no width.
+        if i == k && core.dot(v.abs()) == 0.0 { continue }
+        for j in 0..last {
+            if j == k && core.dot(u.abs()) == 0.0 { continue }
+            let a = first + i.to_u32() * row + j.to_u32()
+            // Split towards the corner, so all four corners bend alike.
+            if (i < k) == (j < k) {
+                m.triangle(a, a + 1, a + row + 1)
+                m.triangle(a, a + row + 1, a + row)
+            } else {
+                m.triangle(a, a + 1, a + row)
+                m.triangle(a + 1, a + row + 1, a + row)
+            }
+        }
+    }
+}
+
+/// How far a vertex leans towards the next face, as a slope from -1 to 1.
+priv fn lean(i: u64, k: u64) -> f32 {
+    if i == 0 { return -1.0 }
+    if i == 2 * k + 1 { return 1.0 }
+    if i <= k { return -std.f32.tan((k - i).to_f32() / k.to_f32() * std.f32.PI * 0.25) }
+    std.f32.tan((i - k - 1).to_f32() / k.to_f32() * std.f32.PI * 0.25)
+}
+
+/// The same length, to the last bit, whichever order the axes come in. Faces that meet work out
+/// their shared vertices on different axes, and any difference would be a crack.
+priv fn length_any_order(d: math.Vec3) -> f32 {
+    let a = d.x * d.x
+    let b = d.y * d.y
+    let c = d.z * d.z
+    let low = std.f32.min(a, std.f32.min(b, c))
+    let high = std.f32.max(a, std.f32.max(b, c))
+    let middle = std.f32.max(std.f32.min(a, b), std.f32.min(std.f32.max(a, b), c))
+    std.f32.sqrt(low + middle + high)
+}
+
+/// A box one metre across for materials with `MATF_ROUND`, which rounds its edges by the instance param.
+/// 12 * (2 * segments + 1)^2 triangles: 108.
+pub fn soft_box(segments: u64 = 1) -> Mesh {
+    let m = rounded_box(math.Vec3.ONE, 0.25, segments)
+    // Every vertex of a rounded box belongs to one corner.
+    for i in 0..m.vertex_count() {
+        let p = m.position(i)
+        m.set_position(i, math.Vec3.new(half_sign(p.x), half_sign(p.y), half_sign(p.z)))
+    }
+    m
+}
+
+priv fn half_sign(v: f32) -> f32 { if v < 0.0 { -0.5 } else { 0.5 } }
+
+/// A rod one metre wide and tall for materials with `MATF_ROUND`. Rounded as far as it goes it is a
+/// capsule, or a ball. segments * (4 + 4 * rim) triangles: 240.
+pub fn soft_rod(segments: u64 = 20, rim: u64 = 2) -> Mesh {
+    let m = Mesh.new()
+    let rings: Vec<Ring> = [Ring { r: 0.0, y: -0.5, nr: 0.0, ny: -1.0, v: 0.0 }]
+    for end in 0..2u64 {
+        let y: f32 = if end == 0 { -0.5 } else { 0.5 }
+        for i in 0..=rim {
+            let share = i.to_f32() / rim.to_f32()
+            let (s, c) = std.f32.sin_cos((if end == 0 { share - 1.0 } else { share }) * std.f32.HALF_PI)
+            rings.push(Ring { r: 0.5, y, nr: c, ny: s, v: end.to_f32() })
+        }
+    }
+    rings.push(Ring { r: 0.0, y: 0.5, nr: 0.0, ny: 1.0, v: 1.0 })
+    revolve(mut m, rings, segments)
+    m
+}

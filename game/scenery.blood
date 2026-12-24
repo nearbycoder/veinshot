@@ -1,0 +1,324 @@
+/// The galleries surround the player on all sides. Dark sightlines through
+/// their centre are reserved for the targets, including from the teleport pads.
+namespace veinshot
+
+struct Hall {
+    root: bxr.Entity = ROOT
+    district: u64 = NONE
+    wheels: Vec<bxr.Entity> = []
+    lights: Vec<bxr.Entity> = []
+    flames: Vec<bxr.Entity> = []
+    dust: Vec<bxr.Entity> = []
+    tint: u32 = RED
+    pulse: bxr.Entity = ROOT
+}
+
+fn atmosphere(id: u64) -> bxr.Env {
+    let env = bxr.Env {
+        sun_dir: v(0.46,-0.76,-0.49)
+        sun_color: v(1.25,1.06,0.99)
+        sky_top: v(0.009,0.007,0.018)
+        sky_horizon: v(0.27,0.021,0.029)
+        sky_ground: v(0.015,0.008,0.013)
+        fog_start: 10.9
+        fog_end: 39.0
+        exposure: 1.04
+    }
+    if id == 1 { env.sky_horizon = v(0.4,0.08,0.024); env.sun_color = v(1.39,0.75,0.39) }
+    if id == 2 { env.sky_horizon = v(0.058,0.182,0.214); env.sun_color = v(0.65,0.96,1.36) }
+    if id == 3 { env.sky_horizon = v(0.189,0.054,0.252); env.sun_color = v(1.26,0.91,1.57) }
+    if id == 4 { env.sky_horizon = v(0.28,0.11,0.035); env.sun_color = v(1.25,1.12,0.78) }
+    if id == 5 { env.sky_horizon = v(0.48,0.018,0.024); env.sun_color = v(1.64,0.77,0.61) }
+    env.sky_horizon = env.sky_horizon.scale(0.48)
+    env.sun_color = env.sun_color.scale(0.76)
+    env
+}
+
+fn Hall.rebuild(mut h: Hall, mut w: bxr.World, a: Art, id: u64) {
+    if h.district == id { return }
+    w.despawn(h.root)
+    h.root = a.node(mut w)
+    h.district = id
+    h.wheels.clear()
+    h.lights.clear()
+    h.flames.clear()
+    h.dust.clear()
+    h.pulse = ROOT
+    let colors = [0xff1704u32,0xff6005,0x078dee,0xc52fff,0xff8b19,0xff0108]
+    let skies = [0xb6adbbu32,0xffe1cf,0xdbfeff,0x8a60be,0xb28561,0xef3348]
+    let horizon = [FIRMAMENT,PANORAMA,PANORAMA+1,PANORAMA+2,PANORAMA,FIRMAMENT]
+    let basin = [RIVER,REFLECTION,REFLECTION+1,REFLECTION+2,REFLECTION,RIVER]
+    let water = [0x600308u32,0x441204,0x7aced7,0x623585,0x5e2407,0xb5060e]
+    h.tint = colors[id]
+    w.env = atmosphere(id)
+    let root = h.root
+    a.part(mut w,root,SKY,horizon[id],skies[id],v(0.0,1.2,0.0),size(42.0))
+    a.part(mut w,root,BOX,basin[id],water[id],v(0.0,-0.54,-3.0),v(58.0,0.23,56.0))
+    // The round brass firing platform, with a safety margin beyond the teleport area.
+    a.part(mut w,root,ROD,ROCK,0x858291,v(0.0,-0.44,0.0),v(7.5,0.85,7.5))
+    a.part(mut w,root,ROD,METAL,BLACK,v(0.0,-0.024,0.0),v(7.4,0.031,7.4))
+    a.part(mut w,root,DISK,ROCK,0x777681,v(0.0,0.0,0.0),size(6.88))
+    for r in [6.9f32,6.4,2.4,2.1] {
+        a.part(mut w,root,HALO,METAL,BRASS,v(0.0,0.011,0.0),v(r,0.26,r))
+    }
+    for i in 0..36u64 {
+        let angle = i.to_f32()*6.283185/36.0
+        a.part(mut w,root,BOX,METAL,BRASS,v(3.33*angle.sin(),0.003,3.33*angle.cos()),v(0.032,0.018,0.21),ry(angle))
+    }
+    a.part(mut w,root,DROP,GILT,GOLD,v(0.0,0.015,0.0),v(1.0,1.59,0.013),rx(-1.5708))
+    // The dais breaks into steps, so low targets still read against shadow.
+    for j in 0..5u64 {
+        let k = j.to_f32()
+        a.part(mut w,root,BOX,ROCK,0x615563,v(0.0,-0.49+k*0.105,-11.6-k*0.69),v(13.6-k*1.2,0.45,1.75))
+        a.part(mut w,root,BOX,METAL,BRASS,v(0.0,-0.287+k*0.105,-10.73-k*0.69),v(13.6-k*1.2,0.047,0.068))
+    }
+    for side in [-1.0f32,1.0] {
+        a.part(mut w,root,BOX,ROCK,0x736d77,v(6.85*side,-0.225,-6.44),v(4.78,0.58,23.2))
+        a.part(mut w,root,BOX,METAL,BRASS,v(4.52*side,0.072,-6.44),v(0.081,0.075,23.2))
+        a.part(mut w,root,BOX,BRIGHT,h.tint,v(4.44*side,-0.17,-6.44),v(0.092,0.062,23.2))
+        for i in 0..6u64 {
+            let z = 4.0 - i.to_f32()*4.0
+            let x = side*(if i < 2 { 4.82f32 } else { 5.98f32 })
+            pillar(mut w,a,root,v(x,0.0,z),i % 2 == 0)
+            if i == 0 { continue }
+            let at = v(6.0*side,4.58,z+2.0)
+            a.part(mut w,root,ARCH,ROCK,0x766b70,at,v(4.24,3.93,1.25),ry(1.570796))
+            a.part(mut w,root,ARCH,METAL,BRASS,at.add(v(-0.65*side,0.0,0.0)),v(4.15,3.84,0.081),ry(1.570796))
+            if i % 2 == 1 {
+                h.sconce(mut w,a,v(side*4.82,1.62,z-0.25))
+                a.part(mut w,root,ORB,COLUMN,h.tint,v(side*5.2,3.3,z-1.5),v(2.6,12.0,2.6),rz(-side*0.41))
+            }
+            if i < 3 { continue }
+            h.window(mut w,a,v(8.0*side,4.35,z+1.85),2.84,ry(-1.57*side))
+        }
+        // Two raised braziers frame the view over the reservoir.
+        h.brazier(mut w,a,v(4.14*side,-0.28,-5.15))
+        h.brazier(mut w,a,v(5.11*side,-0.28,-10.22))
+        for i in 0..4u64 {
+            let f = i.to_f32()
+            let x = side*(5.63+1.59*f)
+            let height = 8.1 + 1.99*f
+            a.part(mut w,root,BOX,ROCK,0x524857,v(x,height*0.5,-17.81),v(1.04,height,2.2))
+            a.part(mut w,root,SPIKE,METAL,IRON,v(x,height+1.94,-17.81),v(1.42,4.67,1.42))
+            a.part(mut w,root,BOX,BRIGHT,h.tint,v(x,height*0.6,-16.69),v(0.12,3.6,0.069))
+        }
+        if id == 0 || id == 5 {
+            h.banner(mut w,a,v(5.87*side,6.0,-11.18),0.83,side)
+        }
+        h.chain(mut w,a,v(3.89*side,4.08,-7.62),18,0.18)
+        h.chain(mut w,a,v(6.59*side,2.0,-15.55),19,0.25)
+    }
+    for z in [-15.72f32,-8.0,0.0,4.0] {
+        if z < -14.0 && (id == 1 || id >= 3) { continue }
+        let width = if z < -3.0 { 12.22f32 } else { 9.88f32 }
+        let at = v(0.0,4.63,z)
+        a.part(mut w,root,ARCH,ROCK,0x776572,at,v(width,5.35,1.14))
+        a.part(mut w,root,ARCH,METAL,BRASS,at,v(width-0.73,4.91,1.2))
+        a.part(mut w,root,ARCH,METAL,BLACK,at,v(width-1.12,4.80,1.21))
+        a.part(mut w,root,ARCH,METAL,BRASS,at,v(width-1.4,4.71,1.22))
+    }
+    a.part(mut w,root,BOX,ROCK,0x6b636f,v(0.0,5.11,5.28),v(19.1,12.53,0.76))
+    h.window(mut w,a,v(0.0,4.85,4.86),5.45,ry(3.14159))
+    h.landmark(mut w,a,id)
+    for i in 0..83u64 {
+        let p = v(12.6*chance(i*8+4)-6.3,6.0*chance(i*8+5),2.5-16.2*chance(i*8+6))
+        let s = 0.009 + chance(i*8+7)*0.024
+        h.dust.push(a.put(mut w,root,SHARD,LIGHT,if i % 4 == 0 { AMBER } else { h.tint },p,v(s,1.78*s,s)))
+    }
+}
+
+priv fn pillar(mut w: bxr.World, a: Art, root: bxr.Entity, base: math.Vec3, banner: bool) {
+    a.part(mut w,root,BOX,ROCK,0x564d58,base.add(v(0.0,4.76,0.0)),v(1.04,9.57,1.05))
+    for dx in [-0.48f32,0.48] {
+        for dz in [-0.46f32,0.46] {
+            a.part(mut w,root,HEX,METAL,IRON,base.add(v(dx,4.17,dz)),v(0.31,8.35,0.31))
+            a.part(mut w,root,HEX,METAL,BRASS,base.add(v(dx,4.46,dz)),v(0.38,0.15,0.38))
+        }
+    }
+    for y in [0.18f32,0.52,4.52,4.8,8.52] {
+        a.part(mut w,root,BOX,ROCK,0x887885,base.add(v(0.0,y,0.0)),v(1.47,0.31,1.47))
+        a.part(mut w,root,BOX,METAL,if banner { BRASS } else { STEEL },base.add(v(0.0,y+0.15,0.0)),v(1.51,0.087,1.51))
+    }
+}
+
+fn Hall.window(h: Hall, mut w: bxr.World, a: Art, pos: math.Vec3, diameter: f32, rot: math.Quat) {
+    let q = rot.mul(face())
+    let z = rot.mul_vec3(math.Vec3.Z)
+    a.part(mut w,h.root,DISK,ROSE,WHITE,pos,size(diameter),q)
+    a.part(mut w,h.root,RIM,METAL,BRASS,pos.add(z.scale(0.05)),size(diameter*1.04),q)
+    a.part(mut w,h.root,HALO,METAL,IRON,pos,size(diameter*1.18),q)
+    a.part(mut w,h.root,ORB,COLUMN,h.tint,pos.add(z.scale(0.17)),v(diameter*1.6,diameter*1.6,0.69),rot)
+}
+
+fn Hall.chain(h: Hall, mut w: bxr.World, a: Art, p: math.Vec3, count: u64, span: f32) {
+    for i in 0..count {
+        let rot = if i % 2 == 0 { 0.0f32 } else { 1.4f32 }
+        a.part(mut w,h.root,RIM,METAL,IRON,p.add(v(0.0,i.to_f32()*span,0.0)),v(span*0.77,span*1.54,span*1.34),ry(rot).mul(face()))
+    }
+    a.part(mut w,h.root,BLADE,METAL,BRASS,p.add(v(0.0,-0.29,0.0)),v(0.32,0.57,0.1),rz(3.14159))
+}
+
+fn Hall.banner(h: Hall, mut w: bxr.World, a: Art, at: math.Vec3, s: f32, side: f32) {
+    let b = a.node(mut w,h.root,at)
+    w.set_scale(b,size(s))
+    w.set_rot(b,ry(-0.22*side))
+    a.part(mut w,b,BOX,METAL,BRASS,v(0.0,1.61,0.0),v(2.1,0.12,0.12))
+    a.part(mut w,b,FLAG,CLOTH,WINE,ORIGIN,v(1.76,3.28,0.058))
+    for x in [-0.79f32,0.79] { a.part(mut w,b,BOX,METAL,BRASS,v(x,0.15,0.04),v(0.024,2.82,0.017)) }
+    a.part(mut w,b,HALO,METAL,GOLD,v(0.0,-0.05,0.052),size(1.24),face())
+    a.part(mut w,b,DROP,GILT,GOLD,v(0.0,0.05,0.064),v(0.7,1.03,0.022))
+    a.part(mut w,b,BLADE,METAL,GOLD,v(0.0,-0.78,0.062),v(0.33,0.61,0.029),rz(3.14159))
+}
+
+fn Hall.sconce(mut h: Hall, mut w: bxr.World, a: Art, p: math.Vec3) {
+    a.part(mut w,h.root,HEX,METAL,IRON,p,v(0.46,1.85,0.46))
+    for dy in [-0.42f32,0.42] {
+        a.part(mut w,h.root,HEX,METAL,BRASS,p.add(v(0.0,dy,0.0)),v(0.65,0.093,0.65))
+    }
+    a.part(mut w,h.root,ROD,WICK,h.tint,p,v(0.545,0.76,0.545))
+    for j in 0..6u64 {
+        let angle = j.to_f32()*1.0472
+        let offset = v(0.283*angle.sin(),0.0,0.283*angle.cos())
+        a.part(mut w,h.root,BOX,METAL,IRON,p.add(offset),v(0.041,0.787,0.041),ry(angle))
+    }
+    a.part(mut w,h.root,SPIKE,METAL,BRASS,p.add(v(0.0,0.61,0.0)),v(0.71,0.38,0.71))
+    h.lights.push(a.put(mut w,h.root,ORB,MIST,h.tint,p,size(1.88)))
+}
+
+fn Hall.brazier(mut h: Hall, mut w: bxr.World, a: Art, p: math.Vec3) {
+    a.part(mut w,h.root,HEX,ROCK,0x635a62,p.add(v(0.0,0.62,0.0)),v(0.7,1.5,0.7))
+    for y in [0.4f32,1.15,1.31] {
+        a.part(mut w,h.root,HEX,METAL,BRASS,p.add(v(0.0,y,0.0)),v(0.96,0.09,0.96))
+    }
+    a.part(mut w,h.root,SPIKE,METAL,IRON,p.add(v(0.0,1.19,0.0)),v(1.31,0.75,1.31),rx(3.14159))
+    a.part(mut w,h.root,RIM,METAL,BRASS,p.add(v(0.0,1.56,0.0)),v(1.35,2.1,1.35))
+    a.part(mut w,h.root,DISK,LIGHT,AMBER,p.add(v(0.0,1.59,0.0)),size(1.16))
+    for i in 0..9u64 {
+        let t = i.to_f32()*2.39996
+        let r = 0.42 * chance(i + 121)
+        let center = p.add(v(t.cos()*r,1.76+chance(i + 249)*0.19,t.sin()*r))
+        let heat = if i%3 == 0 { AMBER } else { h.tint }
+        h.flames.push(a.put(mut w,h.root,HORN,WICK,heat,center,v(0.35,0.68+chance(i+627)*0.36,0.14),rz(t.sin()*0.31)))
+        if i == 2 { h.lights.push(a.put(mut w,h.root,ORB,MIST,heat,center,v(1.54,2.47,1.54))) }
+    }
+    h.lights.push(a.put(mut w,h.root,ORB,MIST,h.tint,p.add(v(0.0,1.99,0.0)),size(3.02)))
+}
+
+fn Hall.wheel(mut h: Hall, mut w: bxr.World, a: Art, at: math.Vec3, r: f32, slot: u64) {
+    let e = a.node(mut w,h.root,at)
+    w.set_scale(e,size(r))
+    h.wheels.push(e)
+    a.part(mut w,e,GEAR,METAL,if slot % 2 == 0 { IRON } else { BRASS },ORIGIN,v(1.0,1.0,0.098))
+    a.part(mut w,e,ROD,METAL,BLACK,v(0.0,0.0,0.045),v(0.73,0.049,0.73),face())
+    a.part(mut w,e,HALO,BRIGHT,h.tint,v(0.0,0.0,0.07),size(0.61),face())
+    a.part(mut w,e,RIM,METAL,GOLD,v(0.0,0.0,0.089),size(0.21),face())
+    for i in 0..6u64 {
+        a.part(mut w,e,BOX,METAL,if i%2 == 0 { BRASS } else { STEEL },v(0.0,0.0,0.086),v(0.76,0.025,0.041),rz(0.523599*i.to_f32()))
+    }
+}
+
+fn Hall.landmark(mut h: Hall, mut w: bxr.World, a: Art, id: u64) {
+    let root = h.root
+    if id == 0 {
+        for side in [-1.0f32,1.0] {
+            h.window(mut w,a,v(7.98*side,5.97,-15.67),3.58,ry(-side*0.24))
+            for i in 0..11u64 {
+                let at = v(side*(1.85+chance(i+4)*2.75),0.32,-12.6+chance(i+6)*0.35)
+                let height = 0.26+chance(i+8)*0.67
+                a.part(mut w,root,ROD,CLOTH,BONE,at,v(0.16,height,0.16))
+                a.part(mut w,root,DROP,LIGHT,GOLD,at.add(v(0.0,height*0.5+0.104,0.0)),v(0.105,0.25,0.065))
+            }
+        }
+    } else if id == 1 {
+        for s in [-1.0f32,1.0] {
+            h.wheel(mut w,a,v(s*6.44,4.82,-12.38),5.82,0)
+            h.wheel(mut w,a,v(s*4.65,1.77,-13.13),3.27,1)
+            for i in 0..5u64 {
+                let x = s*(2.06+0.78*i.to_f32())
+                let y = 2.52+i.to_f32()*0.89
+                a.part(mut w,root,ROD,METAL,IRON,v(x,0.41*y,-16.55),v(0.73,y,0.73))
+                for f in [0.08f32,0.81,0.89] {
+                    a.part(mut w,root,ROD,METAL,BRASS,v(x,y*f,-16.55),v(0.83,0.17,0.83))
+                }
+                a.part(mut w,root,ORB,COLUMN,h.tint,v(x,y,-16.55),v(1.08,5.5,1.05))
+            }
+        }
+    } else if id == 2 {
+        for i in 0..23u64 {
+            let x = (i.to_f32()-11.0)*0.64
+            let height = 1.88 + x.abs()*0.77 + (i%3).to_f32()*0.58
+            a.part(mut w,root,ROD,METAL,STEEL,v(x,height*0.5,-14.74),v(0.55,height,0.55))
+            a.part(mut w,root,ROD,METAL,GOLD,v(x,height*0.91,-14.74),v(0.63,0.17,0.63))
+            a.part(mut w,root,BOX,BRIGHT,h.tint,v(x,height*0.91-0.21,-14.46),v(0.28,0.18,0.05))
+        }
+        h.window(mut w,a,v(0.0,6.47,-17.17),5.64,STILL)
+        for s in [-1.0f32,1.0] {
+            for i in 0..4u64 {
+                let y = i.to_f32()*0.22
+                a.part(mut w,root,RIM,METAL,BRASS,v(3.9*s,4.57+y,-8.56),v(1.35-y,1.6,1.35-y))
+            }
+            a.part(mut w,root,ORB,CRYSTAL,h.tint,v(3.9*s,4.77,-8.56),v(0.77,0.85,0.77))
+        }
+    } else if id == 3 {
+        for i in 0..24u64 {
+            let x = 0.62*i.to_f32()-7.15
+            let length = chance(i+61)*4.5+1.5
+            let q = rz((chance(i+63)-0.5)*0.95)
+            a.part(mut w,root,SHARD,PANE,0xbfaaff,v(x,0.56,-12.78),v(1.12,length,1.2),q)
+            a.part(mut w,root,SHARD,BRIGHT,h.tint,v(x,0.0,-12.78),v(0.18,length*0.83,0.23),q)
+            if i%3 == 0 { h.window(mut w,a,v(x*1.19,5.26,-17.41),1.83,q) }
+        }
+    } else if id == 4 {
+        h.wheel(mut w,a,v(0.0,6.96,-18.3),10.41,0)
+        for side in [-1.0f32,1.0] {
+            h.wheel(mut w,a,v(side*5.47,3.53,-14.72),5.56,1)
+            h.wheel(mut w,a,v(side*3.52,0.37,-13.87),3.39,0)
+            h.chain(mut w,a,v(2.98*side,5.03,-11.9),22,0.22)
+        }
+        for i in 0..12u64 {
+            let t = i.to_f32()*0.523599
+            a.part(mut w,root,BOX,LIGHT,AMBER,v(3.51*t.sin(),6.96+3.51*t.cos(),-16.32),v(0.105,0.59,0.065),rz(-t))
+        }
+    } else {
+        let center = v(0.0,4.79,-16.16)
+        for i in 0..3u64 {
+            a.part(mut w,root,RIM,METAL,if i==1 { BRASS } else { IRON },center,size(6.3+1.5*i.to_f32()),face())
+        }
+        for j in 0..16u64 {
+            let t = j.to_f32()*0.392699
+            let start = center.add(v(2.14*t.sin(),2.14*t.cos(),0.0))
+            let end = v(t.sin()*10.0,4.0+t.cos()*7.5,-14.0)
+            a.bar(mut w,root,start,end,0.41,IRON)
+            a.bar(mut w,root,start.add(v(0.0,0.0,0.24)),end.add(v(0.0,0.0,0.24)),0.076,RED,BRIGHT)
+        }
+        h.pulse = a.node(mut w,root,center)
+        a.part(mut w,h.pulse,DROP,BRIGHT,WINE,ORIGIN,v(3.97,5.68,0.87))
+        a.part(mut w,h.pulse,DROP,GILT,GOLD,v(0.0,0.0,0.55),v(3.51,5.21,0.31))
+        a.part(mut w,h.pulse,DROP,LIGHT,RED,v(0.0,0.0,0.84),v(2.61,4.03,0.21))
+        a.part(mut w,h.pulse,ORB,MIST,RED,ORIGIN,size(10.27))
+    }
+}
+
+fn Hall.step(h: Hall, mut w: bxr.World, time: f32, dt: f32, still: bool) {
+    if still { return }
+    for i in 0..h.flames.len() {
+        let t = time*7.36+i.to_f32()*6.91
+        let wave = (t*0.91).sin()
+        w.set_scale(h.flames[i],v(0.351+wave*0.038,0.82+(t*1.41).sin()*0.19+wave*0.13,0.14))
+        w.set_rot(h.flames[i],rz(t.sin()*0.22+wave*0.29))
+    }
+    for i in 0..h.lights.len() { w.set_param(h.lights[i],0.26*(time*6.51 + i.to_f32()*3.36).sin()) }
+    for i in 0..h.wheels.len() {
+        let speed: f32 = if i%2 == 0 { 0.132 } else { -0.168 }
+        w.set_rot(h.wheels[i],rz(time*speed))
+    }
+    if h.pulse.gen > 0 { w.set_scale(h.pulse,size(1.0+0.061*(time*4.9).sin())) }
+    for i in 0..h.dust.len() {
+        let e = h.dust[i]
+        let pos = w.pos(e)
+        pos.y += dt * (0.16 + 0.13*(i%5).to_f32())
+        pos.x += dt * 0.21 * (time*1.8+i.to_f32()*1.2).cos()
+        if pos.y > 6.0 { pos.y = 0.0 }
+        w.set_pos(e,pos)
+    }
+}
