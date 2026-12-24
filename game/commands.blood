@@ -144,7 +144,7 @@ fn option_name(i: u64) -> str {
         5 => "Aim assist"
         6 => "Muzzle flash"
         7 => "Target palette"
-        8 => "Auto reload"
+        8 => "Reload style"
         9 => "Ambient motion"
         10 => "Sound"
         11 => "Music"
@@ -166,6 +166,7 @@ fn option_value(key: u64, i: u64) -> str {
         5 => if i == 0 { "Off" } else if i == 1 { "Light" } else { "Strong" }
         6 => if i == 0 { "On" } else { "Off" }
         7 => if i == 0 { "Crimson" } else { "Amber" }
+        8 => if i == 0 { "Manual" } else if i == 1 { "Automatic" } else { "Point down (XR)" }
         9 => if i == 0 { "Full" } else { "Reduced" }
         10 | 11 => "${i*10}%"
         12 => if i == 0 { "Standard" } else { "Large" }

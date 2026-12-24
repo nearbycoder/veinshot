@@ -10,6 +10,7 @@
   "engines": {"node": ">=22.14"},
   "scripts": {
     "build": "node scripts/build.mjs",
+    "bundle": "npm run build && python3 scripts/bundle.py",
     "start": "node scripts/serve.mjs",
     "dev": "npm run build && npm start",
     "test": "node scripts/test.mjs",
@@ -20,6 +21,7 @@
     "capture": "node scripts/capture.mjs",
     "trailer": "node scripts/trailer.mjs",
     "perf": "node scripts/bench.mjs",
+    "perf:gles": "node native/benchmark.mjs",
     "android": "node native/build.mjs"
   },
   "devDependencies": {

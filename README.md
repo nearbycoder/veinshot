@@ -5,7 +5,7 @@
   <a href="https://nearbycoder.github.io/veinshot/play/?go=campaign"><b>Play now</b></a> ·
   <a href="https://nearbycoder.github.io/veinshot/">Explore the game</a> ·
   <a href="https://nearbycoder.github.io/veinshot/assets/trailer.mp4">Watch gameplay</a> ·
-  <a href="https://github.com/nearbycoder/veinshot/releases">Development APKs</a>
+  <a href="https://github.com/nearbycoder/veinshot/releases">Web ZIP and development APKs</a>
 </p>
 
 [![The Collector guarding the Red Abbey, captured from the game](assets/previews/room-5.webp)](https://nearbycoder.github.io/veinshot/play/)
@@ -25,7 +25,7 @@ Saint Vey has bottled the city's blood. His six Keepers have the keys. You have 
 | --- | --- | --- | --- |
 | Fire or choose | Click or tap | Trigger | Pinch |
 | Move a weight | Hold and drag | Aim and hold grip or trigger | Pinch and move |
-| Reload | R or tap ammo | Gun-hand grip away from weights, A or X | Aim at Reload on the desk |
+| Reload | R or tap ammo | Gun-hand grip away from weights, A or X, optional point down | Aim at Reload on the desk or enable point down |
 | Change gun | Q/E, wheel, 1–8 or weapon button | Stick click | Swap on the desk |
 | Focus | Space, right click or Focus | Off-hand trigger | Off-hand pinch or Focus |
 | Pause | Escape, P or pause icon | B, Y or Pause | Pause on the desk |
@@ -39,6 +39,10 @@ The web build uses WebAssembly, WebGL 2 and Web Audio. Desktop and touch play wo
 The [native OpenXR host](docs/native.md) also builds separate ARM64 development APKs for Quest and Android XR. They package the Blood game, renderer, sounds and textures locally. They are development builds signed with a test key.
 
 **Validation boundary.** Automated checks exercise Chromium desktop and touch input, simulated Quest 3 WebXR controllers and hands, native Linux GLES rendering, spatial mixing, and Android compilation and packaging. The OpenXR session has also run against a simulated Monado headset and two controllers. Physical Quest 3, Quest 3S and Android XR play sessions are still needed. The game requests 90 Hz where available. No on-headset frame rate, comfort or store certification is claimed. See [testing](docs/testing.md).
+
+## Self-host a release
+
+Download [the current static site](https://github.com/nearbycoder/veinshot/releases/latest/download/veinshot-web.zip). Extract it into a dedicated directory. From that directory run `python3 -m http.server 4173 --bind 127.0.0.1` and visit [the local game](http://localhost:4173/play/). To play on a separate headset, upload the extracted files to an HTTPS static host. Keep subdirectories intact and serve the module as `application/wasm`. Opening the HTML from a filesystem URL skips the required HTTP origin.
 
 ## Build locally
 
@@ -59,11 +63,13 @@ Open [localhost:4173](http://localhost:4173/). The following commands run from t
 | Command | Purpose |
 | --- | --- |
 | `npm run build` | Compile Blood 0.0.19 and assemble a complete static site in `dist/` |
+| `npm run bundle` | Rebuild and verify `reports/site/veinshot-web.zip` with Python 3 |
 | `npm start` | Serve that directory on loopback |
 | `npm test` | Check Blood, simulate rooms and loadouts, rebuild, then test the distribution and host |
 | `./node_modules/.bin/playwright-core install --only-shell chromium` | Install the browser used in end-to-end tests |
 | `npm run e2e` | Exercise the site, flat game, emulated WebXR and offline cache |
 | `npm run perf` | Measure simulation and draw-list generation without a GPU |
+| `npm run perf:gles` | Measure two complete GPU passes per frame on Linux |
 | `npm run native:test` | Compare native Blood against WASM and render stereo views on Linux |
 | `npm run openxr:test` | Exercise OpenXR with an [optional simulated Monado runtime](docs/native.md#openxr-session-check) |
 | `npm run android` | Build and verify both development APKs with the [Android prerequisites](docs/native.md) |

@@ -142,7 +142,15 @@ test "an invalid or future save never indexes outside the profile" {
 /// A test player at the standard seated mark. It can only point at something
 /// visible, fire the starting revolver, wait, use focus, or drag along a gantry.
 /// This catches impossible mirror lanes and accidental overlaps after art edits.
-priv fn priority(r: Run, id: u64) -> u64 {
+priv fn shot_mark(r: Run, piece: Piece, from: math.Vec3) -> math.Vec3 {
+    if from != eye() && piece.kind == MIRROR {
+        let mark = r.arena.bank_mark(piece,from)
+        if mark.any() { return mark.pos }
+    }
+    piece.pos
+}
+
+priv fn priority(r: Run, id: u64, from: math.Vec3) -> u64 {
     let piece = r.arena.pieces[id]
     let k = piece.kind
     if k == TURRET || k == BAT || k == SHADE && !r.protected(piece) { return 99 }
@@ -154,9 +162,10 @@ priv fn priority(r: Run, id: u64) -> u64 {
     if k == ANVIL && !piece.lit { return 85 }
     if k == KEG && r.arena.boss == NONE { return 90 }
     if k == MIRROR && piece.phase < 0.1 {
-        let dir = piece.pos.sub(eye()).normalize_or_zero()
+        let at = shot_mark(r,piece,from)
+        let dir = at.sub(from).normalize_or_zero()
         let outgoing = reflect(dir,piece.plane())
-        let next = r.arena.cast(piece.pos,outgoing,0.065,id)
+        let next = r.arena.cast(at,outgoing,0.065,id)
         if next.any() && !next.bolt && r.arena.pieces[next.id].goal() { return 82 }
     }
     if k == BOSS && r.arena.wards() > 0 { return 0 }
@@ -166,15 +175,15 @@ priv fn priority(r: Run, id: u64) -> u64 {
     0
 }
 
-priv fn decide(r: Run, want_cup: bool) -> u64 {
+priv fn decide(r: Run, want_cup: bool, from: math.Vec3) -> u64 {
     let best = 0u64
     let chosen = NONE
     for i in 0..r.arena.pieces.len() {
         let p = r.arena.pieces[i]
         if !p.solid() { continue }
-        let score = if want_cup && p.kind == RELIC { 110u64 } else { priority(r,i) }
+        let score = if want_cup && p.kind == RELIC { 110u64 } else { priority(r,i,from) }
         if score <= best { continue }
-        let hit = r.arena.cast(eye(),p.pos.sub(eye()).normalize_or_zero(),0.065)
+        let hit = r.arena.cast(from,shot_mark(r,p,from).sub(from).normalize_or_zero(),0.065)
         if hit.any() && !hit.bolt && hit.id == i { best = score; chosen = i }
     }
     chosen
@@ -226,7 +235,7 @@ priv fn play_room(mut r: Run, mut p: Profile, want_cup: bool, delay: u64 = 31, s
             cooldown = delay-3
             continue
         }
-        let id = decide(r,want_cup)
+        let id = decide(r,want_cup,eye())
         if id == NONE { continue }
         let q = r.arena.pieces[id]
         if q.kind == WEIGHT {
@@ -433,4 +442,218 @@ test "a year of daily runs carries health and gifts through each five-room cours
         }
         assert r.state == FINISHED && p.day == date && p.records[DAILY] == r.points
     }
+}
+
+test "every survival layout stays winnable at maximum wave speed" {
+    let failed = 0u64
+    for n in 0..ROOMS {
+        let p = Profile {}
+        let r = Run.new()
+        r.begin(p,ENDLESS,0)
+        r.round = 50
+        r.open_room(p,n)
+        assert r.arena.pieces.len() <= MAX_PIECES
+        play_room(mut r,mut p,false)
+        if r.state != WON {
+            failed += 1
+            dbg("Wave ${n+1}, hp ${r.hp}, clock ${r.clock}, shots ${r.attempts}")
+            for q in r.arena.pieces {
+                if q.active && q.goal() { dbg("    kind ${q.kind}, x ${q.pos.x}, y ${q.pos.y}, z ${q.pos.z}") }
+            }
+        }
+    }
+    assert failed == 0
+}
+
+test "the XR mirror dial unfolds every fixed shield for either hand at different heights" {
+    let checked = 0u64
+    for room in 0..ROOMS {
+        let r = Run.new()
+        r.open_room(Profile {},room)
+        for p in r.arena.pieces {
+            if p.kind != MIRROR { continue }
+            let target = r.arena.pieces[p.mirror_target]
+            assert target.kind != WARD || room == 23 || room == 35
+            let mirror = p
+            if p.phase > 0.0 { assert !r.arena.bank_mark(p,eye()).any() }
+            mirror.phase = 0.0
+            for x in [-0.55f32,-0.21,0.15,0.55] {
+                for y in [0.98f32,1.31,1.66] {
+                    let from = v(x,y,-0.175)
+                    let mark = r.arena.bank_mark(mirror,from)
+                    if !mark.any() { dbg("Unavailable mirror in room ${room+1} at $x, $y") }
+                    assert mark.any()
+                    let dir = mark.pos.sub(from).normalize_or_zero()
+                    let bounce = reflect(dir,mirror.plane())
+                    assert bounce.dot(target.pos.sub(mark.pos).normalize_or_zero()) > 0.9999
+                    assert mark.pos.sub(mirror.pos).dot(mirror.plane()).abs() < 0.001
+                    checked += 1
+                }
+            }
+        }
+    }
+    assert checked == 204
+}
+
+// Run the same encounter strategy through tracked poses and the VR desk.
+// No direct commands, damage events, room loads or injected unlocks.
+priv fn xr_tour(hand: u64, height: f32, standing: bool) -> bool {
+    let w = bxr.World.new()
+    let g = setup(mut w)
+    g.profile.options[OPT_HAND] = 1 - hand
+    if standing { g.profile.options[OPT_HEIGHT] = 1 }
+    let rest = v(0.0,1.5,-5.0)
+    for i in 0..18u64 { vr_frame(mut w,mut g,rest,false,false,height,hand) }
+    vr_frame(mut w,mut g,g.desk.place.point(v(-0.29,0.197,0.052)),true,false,height,hand)
+    for n in 0..ROOMS {
+        for j in 0..15u64 { vr_frame(mut w,mut g,rest,false,false,height,hand) }
+        if g.run.state != PLAY || g.run.room != n || g.run.attempts != 0 {
+            dbg("Unexpected room ${g.run.room+1} in state ${g.run.state} at step ${n+1}")
+            return false
+        }
+        let from = w.rig.point_to_world(v(if hand == 0 { -0.21 } else { 0.15 },height-0.24,-0.175))
+        let cooldown = 0u64
+        for frame in 0..6000u64 {
+            if g.run.state != PLAY { break }
+            if cooldown > 0 || g.run.ready > 0.0 || g.run.reloading > 0.0 {
+                if cooldown > 0 { cooldown -= 1 }
+                vr_frame(mut w,mut g,rest,false,false,height,hand)
+                continue
+            }
+            let id = decide(g.run,true,from)
+            if id == NONE {
+                vr_frame(mut w,mut g,rest,false,false,height,hand)
+                continue
+            }
+            let piece = g.run.arena.pieces[id]
+            let mark = shot_mark(g.run,piece,from)
+            vr_frame(mut w,mut g,mark,true,false,height,hand)
+            if piece.kind == WEIGHT {
+                let socket = rest
+                for p in g.run.arena.pieces {
+                    if p.kind == SOCKET && p.link == piece.link { socket = p.pos }
+                }
+                for f in 0..26u64 {
+                    let t = (f.to_f32()+1.0) / 26.0
+                    let spot = mark.add(socket.sub(mark).scale(t))
+                    vr_frame(mut w,mut g,spot,true,false,height,hand)
+                }
+                vr_frame(mut w,mut g,socket,false,false,height,hand)
+            }
+            cooldown = 30
+        }
+        if (g.run.state != WON && g.run.state != FINISHED) || !g.run.found {
+            dbg("Controller $hand at $height, chamber ${n+1}, state ${g.run.state}, hp ${g.run.hp}, trophy ${g.run.found}, attempts ${g.run.attempts}")
+            for piece in g.run.arena.pieces {
+                if piece.solid() { dbg("  kind ${piece.kind}, hp ${piece.hp}, x ${piece.pos.x}, y ${piece.pos.y}") }
+            }
+            return false
+        }
+        if g.run.state == WON {
+            for f in 0..108u64 { vr_frame(mut w,mut g,rest,false,false,height,hand) }
+            let tile = g.desk.place.point(v(0.0,0.102-(n%3).to_f32()*0.143,0.052))
+            vr_frame(mut w,mut g,tile,true,false,height,hand)
+        }
+    }
+    g.run.state == FINISHED && g.profile.cleared() == ROOMS && g.profile.cups() == ROOMS
+}
+
+test "seated and standing VR tours win through the controller, including the desk and socket drags" {
+    let seated = xr_tour(1,1.14,false)
+    let standing = xr_tour(0,1.78,true)
+    assert seated && standing
+}
+
+test "every predicted Keeper launch survives a frame crossing and aims at the current head" {
+    for district in 0..6u64 {
+        for phase in 0..3u64 {
+            for side in 0..2u64 {
+                let r = Run.new()
+                r.open_room(Profile {},district*6+5)
+                r.began = true
+                let a = r.arena.boss
+                r.arena.phase = phase
+                r.arena.pattern = side
+                r.arena.elapsed = 11.11
+                r.arena.pieces[a].delay = 0.713
+                let count = r.arena.volley_size(district)
+                let shots = [Emission {}; 4]
+                for j in 0..count { shots[j] = r.arena.emission(r.arena.pieces[a],j) }
+                for frame in 0..14u64 { r.animate(0.05,eye()) }
+                assert r.arena.bolts[0].ttl == 0.0
+                let head = v(0.42,1.65,-0.26)
+                r.animate(0.052,head)
+                for j in 0..count {
+                    let b = r.arena.bolts[j]
+                    let s = shots[j]
+                    assert b.source == a && b.ttl > 0.0
+                    assert s.origin.distance(b.pos) < 0.0002
+                    assert (b.velocity.length()-s.speed).abs() < 0.0002
+                    let dir = head.add(s.offset).sub(b.pos).normalize_or_zero()
+                    assert dir.dot(b.velocity.normalize_or_zero()) > 0.9999
+                }
+                assert r.arena.bolts[count].ttl <= 0.0
+            }
+        }
+    }
+}
+
+test "survival keeps offering useful choices after two district tours" {
+    let p = Profile {}
+    let r = Run.new()
+    r.day = 21101
+    r.begin(p,ENDLESS,0)
+    for turn in 0..76u64 {
+        assert r.state == PLAY && r.round == turn
+        assert r.room/6 == turn/6%6
+        assert (r.room%6 == 5) == (turn%6 == 5)
+        play_room(mut r,mut p,false)
+        if r.state != WON { dbg("Halted in wave ${turn+1}, hp ${r.hp}, time ${r.time}, ammo ${r.rounds}") }
+        assert r.state == WON && p.best_wave == turn+1
+        assert p.records[ENDLESS] == r.points
+        let choice = turn%3
+        for i in 0..3u64 {
+            if r.offers[i] < 8 { choice = i }
+        }
+        r.next(mut p,choice)
+    }
+    assert p.has(8)
+    assert r.hp > 0 && r.round == 76
+    for id in r.offers { assert id >= 8 }
+}
+
+test "Arterial bypass rewards both a single chain reaction and an all-mirror route" {
+    let p = Profile {}
+    let r = Run.new()
+    r.open_room(p,31)
+    let barrels = [ORIGIN; 3]
+    let wheels = [ORIGIN; 2]
+    let mirrors = [ORIGIN; 2]
+    let turret = ORIGIN
+    let barrel = 0u64
+    for q in r.arena.pieces {
+        if q.kind == KEG { barrels[barrel] = q.pos; barrel += 1 }
+        if q.kind == CRANK { wheels[q.link-1] = q.pos }
+        if q.kind == MIRROR { mirrors[q.link-1] = q.pos }
+        if q.kind == TURRET { turret = q.pos }
+    }
+    // The iron shutter protects the bottom of the chain part of the time.
+    wait_for(mut r,mut p,0.54)
+    aim(mut r,mut p,barrels[0])
+    assert r.state == WON && r.attempts == 1 && r.rebounds == 0 && r.stars == 3
+    let quick = r.points
+    r.begin(p,CAMPAIGN,0)
+    r.open_room(p,31)
+    for spot in [turret,turret,wheels[0],mirrors[0],wheels[1],mirrors[1]] {
+        for i in 0..105u64 {
+            let hit = r.arena.cast(eye(),spot.sub(eye()).normalize_or_zero(),0.065)
+            if hit.any() && !hit.bolt && r.arena.pieces[hit.id].pos == spot { break }
+            wait_for(mut r,mut p,1.0/90.0)
+        }
+        aim(mut r,mut p,spot)
+        wait_for(mut r,mut p,0.36)
+    }
+    assert r.state == WON && r.rebounds == 2 && r.attempts == 6 && r.stars == 3
+    for q in r.arena.pieces { if q.kind == KEG { assert q.active } }
+    assert quick > 0 && r.points > 0
 }

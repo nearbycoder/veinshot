@@ -1,18 +1,20 @@
 namespace veinshot
 
-priv fn vr_frame(mut w: bxr.World, mut g: Game, target: math.Vec3, trigger: bool, secondary: bool = false, eye_y: f32 = 1.55) {
+fn vr_frame(mut w: bxr.World, mut g: Game, target: math.Vec3, trigger: bool, secondary: bool = false, eye_y: f32 = 1.55, hand: u64 = 1, stick_x: f32 = 0.0, stick_y: f32 = 0.0, bare: bool = false) {
     let input: [f32; 1024] = [0.0f32; 1024]
     input[bxr.abi.IN_MODE] = bxr.abi.MODE_VR.to_f32()
     input[bxr.abi.IN_DT] = 1.0 / 90.0
     input[bxr.abi.IN_VIEW_COUNT] = 2.0
     input[bxr.abi.IN_HEAD+1] = eye_y
     input[bxr.abi.IN_HEAD+6] = 1.0
-    let h = bxr.abi.IN_HANDS + bxr.abi.HAND_STRIDE
-    input[h] = bxr.abi.HAND_CONTROLLER.to_f32()
+    let h = bxr.abi.IN_HANDS + hand*bxr.abi.HAND_STRIDE
+    input[h] = if bare { bxr.abi.HAND_TRACKED_HAND.to_f32() } else { bxr.abi.HAND_CONTROLLER.to_f32() }
     input[h+bxr.abi.HAND_TRACKED] = (bxr.abi.TRACKED_AIM | bxr.abi.TRACKED_GRIP).to_f32()
+    input[h+bxr.abi.HAND_STICK_X] = stick_x
+    input[h+bxr.abi.HAND_STICK_Y] = stick_y
     if trigger { input[h+bxr.abi.HAND_TRIGGER] = 1.0 }
     if secondary { input[h+bxr.abi.HAND_BUTTONS] = bxr.abi.BTN_SECONDARY.to_f32() }
-    let from = v(0.15,eye_y-0.24,-0.175)
+    let from = v(if hand == 0 { -0.21 } else { 0.15 },eye_y-0.24,-0.175)
     let dir = target.sub(w.rig.point_to_world(from)).normalize_or_zero()
     let rot = w.rig.rot().conjugate().mul(math.Quat.from_rotation_arc(math.Vec3.NEG_Z,dir))
     for id in [bxr.abi.HAND_AIM,bxr.abi.HAND_GRIP] {
@@ -198,4 +200,110 @@ test "a Keeper shatters in stages before the XR rewards appear, with an immediat
         }
         assert g.run.state == WON && g.desk.state == WON
     }
+}
+
+test "seated movement keeps the eye offset, takes one snap, and stops at the platform" {
+    let w = bxr.World.new()
+    let g = setup(mut w)
+    let rest = v(0.0,1.4,-6.0)
+    g.run.begin(g.profile,CAMPAIGN,0)
+    for i in 0..12u64 { vr_frame(mut w,mut g,rest,false,false,1.12) }
+    let lift = 1.55f32 - 1.12
+    assert (w.rig.pos.y - lift).abs() < 0.001
+    for i in 0..16u64 { vr_frame(mut w,mut g,rest,false,false,1.12,1,0.96,0.0) }
+    assert (w.rig.yaw + bxr.interact.TURN_30).abs() < 0.001
+    for i in 0..5u64 { vr_frame(mut w,mut g,rest,false,false,1.12) }
+    for i in 0..10u64 { vr_frame(mut w,mut g,rest,false,false,1.12,1,-1.0,0.0) }
+    assert w.rig.yaw.abs() < 0.001
+    let floor = v(0.71,0.0,-1.24)
+    for i in 0..20u64 { vr_frame(mut w,mut g,floor,false,false,1.12,1,0.0,-1.0) }
+    assert !g.loco.busy[1]
+    assert w.rig.pos.z.abs() < 0.001
+    g.profile.options[OPT_TRAVEL] = 1
+    for i in 0..20u64 { vr_frame(mut w,mut g,floor,false,false,1.12,1,0.0,-1.0) }
+    assert g.loco.busy[1]
+    g.run.command(mut g.profile,HALT,0)
+    vr_frame(mut w,mut g,floor,false,false,1.12)
+    assert !g.loco.busy[1] && g.loco.teleport.aiming().is_none()
+    g.run.command(mut g.profile,BACK,0)
+    for i in 0..6u64 { vr_frame(mut w,mut g,rest,false,false,1.12) }
+    assert w.rig.pos.z.abs() < 0.001 && g.run.state == PLAY
+    for i in 0..20u64 { vr_frame(mut w,mut g,floor,false,false,1.12,1,0.0,-1.0) }
+    for i in 0..12u64 { vr_frame(mut w,mut g,floor,false,false,1.12) }
+    dbg("Teleport to ${w.rig.pos.x}, ${w.rig.pos.y}, ${w.rig.pos.z}")
+    assert !g.loco.busy[1] && w.rig.pos.z < -0.65 && w.rig.pos.x > 0.25
+    assert (w.rig.pos.y - lift).abs() < 0.001
+    g.profile.options[OPT_TRAVEL] = 2
+    for i in 0..315u64 { vr_frame(mut w,mut g,rest,false,false,1.12,0,-1.0,0.0) }
+    assert w.rig.pos.x >= -2.161 && w.rig.pos.x < -2.11
+    assert (w.rig.pos.y - lift).abs() < 0.001
+    assert g.run.attempts == 0
+}
+
+test "aiming at the desk lowers the gun and stops automatic or release fire until a fresh press" {
+    for gun in [HORNET,PIKE] {
+        let w = bxr.World.new()
+        let g = setup(mut w)
+        g.profile.levels = [3u64; 36]
+        g.profile.gun = gun
+        g.run.begin(g.profile,CAMPAIGN,0)
+        let rest = v(0.0,3.6,-6.5)
+        for i in 0..18u64 { vr_frame(mut w,mut g,rest,false) }
+        vr_frame(mut w,mut g,rest,true)
+        let count = g.run.attempts
+        assert count == (if gun == PIKE { 0u64 } else { 1u64 })
+        let tile = g.desk.place.point(v(0.702,-0.111,0.052))
+        for i in 0..45u64 { vr_frame(mut w,mut g,tile,true) }
+        assert g.desk.aim[1].over && g.gun.lowered >= 0.99
+        assert g.run.attempts == count && g.run.state == PLAY
+        for i in 0..16u64 { vr_frame(mut w,mut g,rest,true) }
+        vr_frame(mut w,mut g,rest,false)
+        assert g.gun.lowered == 0.0 && g.run.attempts == count
+        vr_frame(mut w,mut g,tile,true)
+        assert g.run.state == PAUSE
+    }
+}
+
+test "a pinch-only hand holds a charged shot without starting a teleport" {
+    let w = bxr.World.new()
+    let g = setup(mut w)
+    g.profile.levels = [3u64; 36]
+    g.profile.options[OPT_TRAVEL] = 1
+    g.profile.gun = PIKE
+    g.run.begin(g.profile,CAMPAIGN,0)
+    let at = g.run.arena.pieces[0].pos
+    for i in 0..18u64 { vr_frame(mut w,mut g,at,false,false,1.22,1,0.0,0.0,true) }
+    for i in 0..96u64 {
+        vr_frame(mut w,mut g,at,true,false,1.22,1,0.0,0.0,true)
+        assert !g.loco.busy[1] && g.loco.teleport.aiming().is_none()
+    }
+    assert g.run.charge > 0.99 && g.run.attempts == 0
+    for i in 0..9u64 { vr_frame(mut w,mut g,at,false,false,1.22,1,0.0,0.0,true) }
+    assert g.run.attempts == 1 && g.run.hits == 1
+}
+
+test "dipping the muzzle reloads only after a deliberate hold with the gesture enabled" {
+    let w = bxr.World.new()
+    let g = setup(mut w)
+    let rest = v(0.0,1.3,-6.0)
+    let down = v(0.15,0.0,-0.57)
+    g.run.begin(g.profile,CAMPAIGN,0)
+    for i in 0..16u64 { vr_frame(mut w,mut g,rest,false) }
+    vr_frame(mut w,mut g,g.run.arena.pieces[0].pos,true)
+    assert g.run.rounds == 5
+    for i in 0..36u64 { vr_frame(mut w,mut g,down,false) }
+    assert g.run.reloading == 0.0
+    g.profile.options[OPT_RELOAD] = 2
+    for j in 0..3u64 {
+        for i in 0..10u64 { vr_frame(mut w,mut g,down,false) }
+        vr_frame(mut w,mut g,rest,false)
+        assert g.run.reloading == 0.0
+    }
+    let tile = g.desk.place.point(v(0.234,-0.111,0.052))
+    for i in 0..24u64 { vr_frame(mut w,mut g,tile,false) }
+    assert g.run.reloading == 0.0
+    for i in 0..24u64 { vr_frame(mut w,mut g,down,false) }
+    assert g.run.reloading > 0.0
+    for i in 0..120u64 { vr_frame(mut w,mut g,rest,false) }
+    assert g.run.reloading == 0.0 && g.run.rounds == 6 && g.run.attempts == 1
 }

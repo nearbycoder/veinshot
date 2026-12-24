@@ -48,6 +48,21 @@ fn Piece.intersection(p: Piece, origin: math.Vec3, dir: math.Vec3, assist: f32) 
     t
 }
 
+/// Unfold a fixed shield across its mirror plane. The visual guide follows
+/// the actual trigger pose, including left-hand and room-scale offsets. This
+/// never steers a shot. Glass, shutters and bolts can still intercept it.
+fn Arena.bank_mark(a: Arena, mirror: Piece, from: math.Vec3) -> Hit {
+    if mirror.phase > 0.0 || mirror.mirror_target == NONE { return Hit {} }
+    let target = a.pieces[mirror.mirror_target]
+    if !target.solid() { return Hit {} }
+    let n = mirror.normal
+    let virtual = target.pos.sub(n.scale(2.0 * target.pos.sub(mirror.pos).dot(n)))
+    let dir = virtual.sub(from).normalize_or_zero()
+    let t = mirror.intersection(from,dir,0.0)
+    if t >= 55.0 { return Hit {} }
+    Hit { id: mirror.mirror_target, pos: from.add(dir.scale(t)), normal: n, t }
+}
+
 fn Arena.cast(a: Arena, origin: math.Vec3, dir: math.Vec3, assist: f32, skip: u64 = NONE, bolts: bool = true) -> Hit {
     let hit = Hit {}
     for i in 0..a.pieces.len() {

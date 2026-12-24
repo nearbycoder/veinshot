@@ -13,6 +13,7 @@ struct Gun {
     left: bool = false
     muzzle: math.Vec3 = ORIGIN
     length: f32 = 0.29
+    lowered: f32 = 0.0
 }
 
 fn gun_color(id: u64) -> u32 {
@@ -264,7 +265,8 @@ fn Gun.show(mut g: Gun, mut w: bxr.World, a: Art, r: Run, p: Profile, head: bxr.
             let dir = v(look.x*0.37-0.14*mirror,clamp(look.y*0.32,-0.31,0.119)+0.032,-1.0).normalize_or_zero()
             rot = head.rot.mul(math.Quat.from_rotation_arc(math.Vec3.NEG_Z,dir))
         } else {
-            pos = aim.point(v(0.0,-0.067,-0.003+kick*0.026))
+            pos = aim.point(v(0.0,-0.067-0.081*g.lowered,-0.003+kick*0.026))
+            rot = rot.mul(rx(-0.81*g.lowered))
         }
         rot = rot.mul(rx(0.173*kick + tilt*0.63)).mul(rz(mirror*(-0.069+tilt*1.05)))
         w.set_scale(g.root,size(distance))

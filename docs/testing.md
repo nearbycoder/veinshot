@@ -8,13 +8,16 @@ Run commands from the repository root after [installing the toolchain](../README
 | --- | --- |
 | `npm test` | Blood type checking, unit and integration cases, a release web build, WASM interface, WebXR host tests, content, asset and link checks |
 | `BLOOD_NO_VERDICT_CACHE=1 blood test game` | Rerun Blood simulations without cached test results |
-| `npm run e2e` | Chromium, real pointer and touch events, a simulated Quest 3 WebXR session using IWER, the website, both galleries, playback, captions, early taps, sound, saved gift choices, a mirror route, a weight puzzle and offline reload |
+| `npm run e2e` | Chromium, real pointer and touch events, a simulated Quest 3 WebXR session using IWER with pose loss and recovery, the website, both galleries, playback, captions, early taps, sound, saved gift choices, a mirror route, a weight puzzle and offline reload |
 | `npm run native:test` | 2,000 native vs WASM HUD snapshots, offscreen GLES readbacks, left and right views, listener movement and mute |
 | `npm run perf` | Two warmed tours, draw-list sizes and timings for 3,564 measured frames each in flat and simulated stereo modes |
+| `npm run perf:gles` | Optional Linux two-pass GLES benchmark covering every room, with GPU completion fences |
 | `npm run openxr:test` | Optional [OpenXR session check](native.md#openxr-session-check) on Linux with Monado and the simulated device driver |
 | `npm run android` | ARM64 compilation and link, OpenXR loader checksum, library SONAMEs and entry points, manifest checks, ELF and ZIP alignment and APK signature validation |
 
 The seated simulation test fires the starting revolver, drags weights, intercepts projectiles and visits all 36 rooms with their chalices. A second sweep exercises all 288 room and unupgraded daily weapon combinations from a fresh room. These tests aim precisely at visible pieces and use the regular hit tests and cooldowns. They establish paths through the puzzles. They do not measure how easily a new player will find them or promise a perfect score.
+
+Two more campaign tours feed poses and trigger presses through the actual Blood XR input path, once seated with a right controller and once standing with a left controller. Both start at the lobby, collect the chalices, drag weights, take gifts at the lectern and finish the game. Movement tests check snap turns, cancelling teleport during pause, platform edges and the calibrated eye height after walking and landing. A survival sweep tests each layout with five extra opponents and maximum wave speed. A second run plays 76 consecutive waves to check health, gifts, district order, Keepers and reward options when upgrades reach the cap. The projectile checks compare the actual volley with the gold warnings before launch, including the moving origins and all three Keeper phases.
 
 The star test checks that every chamber can earn three stars without drafted gifts. The reference run used Vesper, with its two permanent upgrades after five rooms. A separate sweep plays 365 complete UTC daily courses from 13 December 2026 through 12 December 2027, carrying health, gifts and locked equipment between rooms. A checkpoint test reloads before and after each campaign choice through the finale and checks that banked rewards stay unchanged.
 
@@ -24,7 +27,7 @@ For browser screenshots, set `CAPTURE=1` before `npm run e2e`. Use `SECTIONS=ove
 
 ## Reproducibility
 
-Release compiles get a fresh Blood database. This prevents the sequence of earlier edits in an incremental check database from influencing optimized function order. CI builds the static site twice and compares sorted SHA-256 lists of every output file. The comparison assumes the same compiler, linker and Node versions. Development APK signatures depend on a local test key, so compare APK checksums against the published files from a specific release.
+Release compiles get a fresh Blood database. This prevents the sequence of earlier edits in an incremental check database from influencing optimized function order. CI builds the static site twice and compares sorted SHA-256 lists of every output file. It also rebuilds and checks the portable web ZIP byte for byte. The comparison assumes the same compiler, linker and Node versions. Development APK signatures depend on a local test key, so compare APK checksums against the published files from a specific release.
 
 ## Reference CPU pass
 
@@ -32,10 +35,16 @@ A Linux development run on an AMD Ryzen 9 8945HS, Node 26.10.0, Blood 0.0.19, re
 
 | Sample | Frame p50 | p95 | p99 | Peak draw groups | Peak triangles | WASM memory after both tours |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Flat | 0.071 ms | 0.085 ms | 0.110 ms | 61 | 82,262 | 3.625 MiB |
-| Stereo | 0.044 ms | 0.056 ms | 0.077 ms | 70 | 95,822 | 3.6875 MiB |
+| Flat | 0.071 ms | 0.079 ms | 0.085 ms | 61 | 82,262 | 3.625 MiB |
+| Stereo | 0.045 ms | 0.052 ms | 0.057 ms | 70 | 96,556 | 3.625 MiB |
 
 Use `/play/?go=campaign&stats` for the browser's diagnostic overlay. It shows the observed animation callback rate, draw groups, triangles and module memory on the page. The headset compositor may report different rates. Use runtime profiling tools for device measurements.
+
+## Reference GLES pass
+
+After the [native prerequisites](native.md#linux-replay), run `npm run perf:gles`. The default is 36 measured frames per room after eight warm-up frames, at 1,440 square pixels per eye. The replay includes shots and advances Keeper rooms to the opening volley. Every simulation sample is checked against the web module. The timing starts after simulation and ends when both single-sample GPU passes finish. Each eye reuses the same offscreen buffer and waits for GL completion. Full raw timings are in `.work/native/pairs.csv` with room numbers from 1 to 36. The number 99 identifies warm-up samples.
+
+A longer `EYE_SIZE=2048 EYE_FRAMES=96 npm run perf:gles` pass on the Linux Radeon 780M produced 3,456 measured stereo pairs at 2,048 × 2,048 per eye. Median render time was 3.958 ms, p95 was 6.563 ms and p99 was 7.129 ms. This is a local regression baseline. It excludes headset composition, audio, hardware tracking, mobile thermal limits and the mobile multiview path. Do not convert the numbers to a predicted Quest frame rate.
 
 ## Physical device checklist
 

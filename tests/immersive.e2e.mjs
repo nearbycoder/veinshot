@@ -68,3 +68,36 @@ test('WebXR enters stereo, aims, shoots, changes to tracked hands, and returns p
     throw new Error(e.message+'\n'+JSON.stringify([errors,debug]),{cause:e})
   }
 })
+
+test('losing the viewer pose suspends play, then the headset desk resumes without firing', async t=>{
+  const {page,progress,clean}=await fixture(t,{viewport:{width:700,height:500},headset:true,path:'play/?go=campaign'})
+  await page.getByRole('button',{name:/Enter VR/}).click()
+  await page.waitForFunction(()=>observed.x.input[3]===1)
+  await progress(4)
+  await aim(page,eyes[0])
+  await button(page,'trigger',1)
+  await page.waitForFunction(()=>observed.status[22]===1)
+  await button(page,'trigger',0)
+  await page.evaluate(()=>{
+    const read=XRFrame.prototype.getViewerPose
+    window.trackingLost=true
+    XRFrame.prototype.getViewerPose=function(space) {
+      return window.trackingLost?null:read.call(this,space)
+    }
+  })
+  await page.waitForFunction(()=>observed.status[0]===2)
+  await page.evaluate(()=>{window.trackingLost=false})
+  await progress(6)
+  // Pause lectern is 1.785 metres forward, with a slight inward slope.
+  await aim(page,[-.455,1.682,1.739])
+  await progress(6)
+  await page.waitForTimeout(150)
+  await button(page,'trigger',1)
+  await page.waitForFunction(()=>observed.status[0]===1)
+  await progress(3)
+  await button(page,'trigger',0)
+  assert.equal(await page.evaluate(()=>observed.status[22]),1)
+  await page.evaluate(()=>testSession.end())
+  await page.getByRole('heading',{name:'Paused'}).waitFor()
+  clean()
+})

@@ -43,7 +43,7 @@ async function launch() {
   const controls=new Controls(game,point,canvas,audio,enter)
   load(game)
   controls.start()
-  let xr=null, input=null, quality=null, qualityLevel=-1
+  let xr=null, input=null, quality=null, qualityLevel=-1, tracking=false
   let raf=0, last=0, time=0, modeTicks=0, lastModeTime=0, slow=0
   let lastDay=0
   let info
@@ -118,7 +118,20 @@ async function launch() {
     if (!xr || xr.ended || stopped) return
     xr.session.requestAnimationFrame(immersive)
     const pose=frame.getViewerPose(xr.space)
-    if (!pose || !xr.visible) { last=0; return }
+    if (!pose || !xr.visible) {
+      if (tracking) {
+        controls.suspend()
+        input.clear(x.input)
+        audio.setSilent(true)
+        tracking=false
+      }
+      last=0
+      return
+    }
+    if (!tracking) {
+      audio.setSilent(false)
+      tracking=true
+    }
     try { step(now,frame,pose) }
     catch (e) { xr.end(); fail(e) }
   }
@@ -128,6 +141,7 @@ async function launch() {
     controls.suspend()
     input?.clear(x.input)
     qualityLevel=-1
+    tracking=false
     input=null
     quality=null
     xr=null

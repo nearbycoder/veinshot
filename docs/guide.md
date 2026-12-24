@@ -15,11 +15,12 @@
 | --- | --- |
 | Red eyes or exposed enemy cores | Destroy all of them. Amber target mode changes the exposed color. |
 | Blue armor | Bank a shot, wait for a guard or wraith to expose its core, or use a nearby explosion. A Keeper's seals have to break first. |
-| Mirror with a brass wheel | Hit the wheel once. When it locks, aim at the mirror and follow the reflected guide. The central reflection is calibrated to the seated mark. |
+| Mirror with a brass wheel | Hit the wheel once. When it locks, aim at the mirror and follow the reflected guide. Aim assist moves the dial to match the angle from your shooting hand to a fixed shield. A blocked shot still hits the obstruction. |
 | Red casks, hanging blocks and glass | Pop a cask to chain explosions, hit a block to drop it or break a pane to expose a target. Spiked mines cost health. |
 | Amber diamond or numbered bell | Shoot all linked diamonds. Ring bells from 1 upward. A wrong number resets the sequence. |
 | Weight and empty socket | Aim, hold and slide the weight to the matching number. Release to drop it. A missed weight returns so you can try again. |
 | Incoming orange bolt | Shoot it before it hits. The attacker's light changes just before the shot. Moving your head is optional. |
+| Keeper armor | Three groups of crimson lights track the three layers of the heart. Gold circles with three points warn where bolts will form. Shoot the bolts once they leave the circles. |
 
 ## Four ways to play
 
@@ -54,6 +55,10 @@ Every weapon has two permanent upgrades costing five and nine ichor. Your equipm
 ## Comfort and progress
 
 See [the input table](../README.md#the-game). Default play is seated with no artificial movement. Use **Pause → Recenter** in XR if the targets drift from your comfortable reach. Adjust posture, turning, movement and vignette under Comfort. Teleport with the right stick pushed forward, then release. With walking enabled use the left stick. Your headset's physical boundary still applies.
+
+In XR the lectern sits below the targets. Its four gauges show health, ammunition, weapon readiness and Focus. The readiness gauge also shows reload and Penance charge progress. The gun lowers while you aim at the controls. Release the trigger and press again to fire. If viewer tracking stops during play, wait for the desk to reappear and choose **Resume**.
+
+**Settings → Combat → Reload style** defaults to Automatic. Choose Manual to reload on command. **Point down (XR)** also lets you release the trigger and hold the muzzle toward the floor below the desk for just over a fifth of a second. The standard reload button always works. On a flat screen this style behaves like Manual.
 
 The browser's first interaction enables sound. Adjust ambient motion, flashes, target palette, HUD size, aim assistance, gun hand and audio independently. The desk also works as a target for reload, swap, focus and pause. Accessible controls vary by input profile.
 

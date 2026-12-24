@@ -45,6 +45,8 @@ adb logcat -s Veinshot OpenXR-Loader
 
 The host uses the Khronos loader, an OpenGL ES binding and the runtime's predicted display time. It prefers local floor, then stage, then a local space with a height fallback. It requests 90 Hz only if exposed by the runtime. It tries two-view rendering with two-sample antialiasing, then basic multiview and finally independent eye passes. Adaptive resolution reduces viewport scale under load. The same game settings provide explicit performance and crisp tiers.
 
+When the runtime supplies a pinch without finger joints, a sustained pinch is reserved for shooting or moving a weight. Use the lectern to pause, reload or change weapons. Thumb turns and L-shaped teleport gestures need hand joints from a capable WebXR runtime. The controller sticks work on both hosts.
+
 The action layer suggests Touch, Touch Plus, simple controller and [EXT hand interaction](https://github.com/KhronosGroup/OpenXR-Docs/blob/main/specification/sources/chapters/extensions/ext/ext_hand_interaction.adoc) profiles when supported. Meta's hand aim extension supplies a pinch fallback. Features depend on the runtime. Use the in-world desk if a secondary button, hand gesture or thumbstick is unavailable.
 
 ## Linux replay

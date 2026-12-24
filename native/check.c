@@ -7,6 +7,8 @@
 #include <png.h>
 #include <stdlib.h>
 #include <errno.h>
+#include <time.h>
+#include <string.h>
 
 typedef struct {
     EGLDisplay display;
@@ -121,6 +123,12 @@ static bool test_mix(Engine *g) {
     return true;
 }
 
+static double milliseconds(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC,&t);
+    return t.tv_sec*1000.0+t.tv_nsec*1.e-6;
+}
+
 int main(int argc,char **argv) {
     if (argc<3 || argc>4 || !math_check()) return 2;
     const int width=atoi(argv[1]),height=atoi(argv[2]);
@@ -130,8 +138,10 @@ int main(int argc,char **argv) {
     Engine game;
     if (!engine_start(&game,NULL)) return 4;
     Renderer *renderer=NULL;
-    FILE *frames=argc==4?fopen(argv[3],"wb"):NULL;
-    if (argc==4 && !frames) { WARN("Video output: %s",strerror(errno)); return 5; }
+    const bool benchmark=argc==4 && strcmp(argv[3],"--benchmark")==0;
+    FILE *times=benchmark?fopen("pairs.csv","w"):NULL;
+    FILE *frames=argc==4 && !benchmark?fopen(argv[3],"wb"):NULL;
+    if (argc==4 && !frames && !times) { WARN("Video output: %s",strerror(errno)); return 5; }
     FILE *audio=frames?fopen("mix.f32","wb"):NULL;
     Audio *rack=audio?audio_open("assets"):NULL;
     FILE *report=fopen("status.bin","wb");
@@ -160,17 +170,23 @@ int main(int argc,char **argv) {
         if (!renderer) renderer=renderer_create(&game,"assets",false);
         if (!renderer) return 10;
         if (packet[1]) {
+            double start=times?milliseconds():0;
             if (!renderer_begin(renderer,&game)) return 11;
             for (unsigned eye=0;eye<(unsigned)game.in[BXR_IN_VIEW_COUNT];eye++) {
                 renderer_draw(renderer,&game,eye,width,height);
-                if (!picture(&s,packet[1],eye,frames) || glGetError()!=GL_NO_ERROR) return 12;
+                // End each pass before reusing the one offscreen framebuffer.
+                // This measures completed work without a pixel readback.
+                if (times) glFinish();
+                else if (!picture(&s,packet[1],eye,frames)) return 12;
+                if (glGetError()!=GL_NO_ERROR) return 12;
                 count++;
             }
+            if (times) fprintf(times,"%u,%.6f\n",packet[1],milliseconds()-start);
         }
     }
     audio_close(rack);
     if ((audio && fclose(audio)!=0) || (frames && fclose(frames)!=0)) return 13;
-    if (fclose(report)!=0 || ferror(stdin)) return 14;
+    if ((times && fclose(times)!=0) || fclose(report)!=0 || ferror(stdin)) return 14;
     glFinish();
     LOG("Rendered %u image(s) at %dx%d",count,width,height);
     if (!test_mix(&game)) { WARN("Mixer test failed"); return 16; }

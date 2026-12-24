@@ -50,6 +50,7 @@ struct Piece {
     hp: i64 = 1
     full: i64 = 1
     link: u64 = 0
+    mirror_target: u64 = NONE
     active: bool = true
     lit: bool = false
     credited: bool = false
@@ -199,6 +200,7 @@ fn Arena.mirror(mut a: Arena, x: f32, y: f32, depth: f32, target: u64, crank: u6
     let i = a.panel(MIRROR, x, y, depth, 1.95, 1.75, crank)
     let n = mirror_normal(eye(), a.pieces[i].home, a.pieces[target].home)
     a.pieces[i].normal = n
+    a.pieces[i].mirror_target = target
     if crank > 0 { a.pieces[i].phase = 1.0 }
     i
 }

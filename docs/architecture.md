@@ -15,7 +15,7 @@ A frame is a set of typed arrays. The browser runs a self-contained Blood WASM m
 
 Distances are metres. Positive Y is up. The seated eye is at `(0,1.55,0)`, looking toward negative Z. Authoring helpers accept a positive depth. Every piece has a stable index until the next room. Switch group IDs link mechanisms. Slots stay allocated when a target breaks and can be reactivated at a Keeper phase transition. Room layouts are explicit in [chapters.blood](../game/chapters.blood). Campaign order is fixed. Arcade, survival and daily use the pure `course` function in [profile.blood](../game/profile.blood).
 
-The native and web adapters feed the same hand representation. Flat input builds a symmetric projection with a minimum horizontal field of view. A mouse or touch ray is constructed from the same tangents and pitch. Stereo projection uses the headset's off-axis matrices. Steering the gun never steers the player's camera.
+The native and web adapters feed the same hand representation. Flat input builds a symmetric projection with a minimum horizontal field of view. A mouse or touch ray is constructed from the same tangents and pitch. Stereo projection uses the headset's off-axis matrices. Steering the gun never steers the player's camera. The [mirror dial](../game/ballistics.blood) reflects the centre of a stationary shield across its mirror plane and intersects the resulting virtual sight line with the glass. The visual aid follows the firing hand. The original ray always determines the outcome.
 
 ## Framework work included here
 
@@ -23,6 +23,7 @@ This distribution pins [Blood XR revision 5dfcc10](https://github.com/nearbycode
 
 | Need | Implementation |
 | --- | --- |
+| Preserve seated calibration on teleport and keep the walking boundary at floor level | [Locomotion.floor_offset](../vendor/blood-xr/engine/interact/locomotion.blood) separates the physical tracking origin from the floor. The new suspension method also cancels a pending arc and clears velocity when play stops. |
 | Use host commands and read data safely after WASM memory growth | [Experience.refresh](../vendor/blood-xr/host/core.js) and [GameBridge](../web/lib/bridge.js) rebind typed views. |
 | Gothic materials in both renderers | [GLSL generator](../vendor/blood-xr/host/gl/shaders.js) supplies stone, gilding, lit cores, panorama, water and stylized atmospheric effects. [Native generation](../native/generate.mjs) specializes shader keys from the live Blood material table, emits ABI constants and adapts output for an sRGB framebuffer. |
 | Run a Blood XR experience without a browser on ARM64 | [NativeActivity](../native/android.c), [shared session](../native/xr.c), [input profiles](../native/actions.c), [swapchains](../native/graphics.c), [GLES](../native/renderer.c), [AAudio](../native/audio.c) and [host buffers](../native/engine.c) implement the Android path. |

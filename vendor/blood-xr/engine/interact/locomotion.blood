@@ -175,6 +175,10 @@ priv fn Settings.teleports(s: Settings) -> bool { s.movement == .Both || s.movem
 pub struct Locomotion {
     /// What the person has chosen. An experience can start with its own.
     pub settings: Settings = Settings {}
+    /// Vertical calibration in metres between the tracking origin and the
+    /// virtual floor. Apply it to the initial rig as well. Arc hits, lanes,
+    /// wall checks and landing markers always use real floor coordinates.
+    pub floor_offset: f32 = 0.0
     /// A winding path to walk on, which the arc doesn't land on.
     pub lane: Vec<Lane> = []
     pub teleport: Teleport
@@ -332,6 +336,7 @@ pub fn Locomotion.step(mut l: Locomotion, mut w: bxr.World, t: bxr.input.Tracker
     } else {
         l.in_headset(mut w, mut rig, t, acts, f, dt)
     }
+    if out.landed.is_some() { rig.pos.y += l.floor_offset }
     w.rig = rig
     let narrow = if flat || !l.settings.darken { 0.0 } else { l.vignette }
     l.shade.step(mut w, f.head, narrow, l.going.is_some(), dt)
@@ -349,6 +354,17 @@ priv fn Locomotion.may(l: Locomotion, way: Way) -> bool {
         .Teleport => l.hand_teleport && l.settings.teleports()
         .Turn => l.hand_turn
     }
+}
+
+/// Leave interactive movement without completing an arc or coasting after
+/// the next menu. The rig and user's preferences stay where they were.
+pub fn Locomotion.suspend(mut l: Locomotion, mut w: bxr.World) {
+    l.rest(mut w)
+    l.busy = [false; 2]
+    l.turn.rate = 0.0
+    l.shade.dark = 0.0
+    l.shade.step(mut w, bxr.input.Pose.IDENTITY, 0.0, false, 0.0)
+    l.mode = NONE
 }
 
 /// Puts everything away.
@@ -392,9 +408,9 @@ priv fn Locomotion.page_step(
     let keys = t.hands[bxr.input.LEFT].stick
     let _ = l.walk.step(mut rig, math.Vec2.new(keys.x, -keys.y), f.head, dt)
     let want = f.head.pos.add(rig.pos.sub(f.rig.pos))
-    let from = math.Vec3.new(l.feet.x, rig.pos.y, l.feet.z)
+    let from = math.Vec3.new(l.feet.x, rig.pos.y - l.floor_offset, l.feet.z)
     let step = math.Vec3.new(want.x - from.x, 0.0, want.z - from.z)
-    let to = walk_clear(l.teleport.ground, l.lane, l.teleport.walls, from, step, want.y - rig.pos.y)
+    let to = walk_clear(l.teleport.ground, l.lane, l.teleport.walls, from, step, want.y - from.y)
     rig.pos = rig.pos.add(math.Vec3.new(to.x - want.x, to.y - from.y, to.z - want.z))
     l.feet = to
     out.sliding = step.length() > 0.0005
@@ -460,7 +476,7 @@ priv fn Locomotion.in_headset(
     // A snap turn is a leap too, and people walk while they turn.
     if out.landed is .None {
         // Only what moved the view is stopped. Someone who walks through a wall in their room may.
-        let from = math.Vec3.new(head.pos.x, f.rig.pos.y, head.pos.z)
+        let from = math.Vec3.new(head.pos.x, f.rig.pos.y - l.floor_offset, head.pos.z)
         let now = rig.to_world(f.rig.to_room(head)).pos
         let step = math.Vec3.new(now.x - from.x, 0.0, now.z - from.z)
         if step.length() > 0.00001 {

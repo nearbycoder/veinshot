@@ -10,6 +10,8 @@ struct Puppet {
     dial: bxr.Entity = ROOT
     wings: [bxr.Entity; 2] = [ROOT; 2]
     lights: Vec<bxr.Entity> = []
+    alarms: Vec<bxr.Entity> = []
+    mask: bxr.Entity = ROOT
     numbers: Vec<bxr.ui.Text> = []
 }
 
@@ -133,10 +135,11 @@ fn Puppet.panel(mut m: Puppet, mut w: bxr.World, a: Art, p: Piece) {
         a.part(mut w,e,BOX,PANE,if mirror { 0x1186ef } else { 0x59d8ff },ORIGIN,v(width,height,0.045))
         if mirror {
             a.part(mut w,e,BOX,MERCURY,0x419cec,v(0.0,0.0,-0.08),v(width,height,0.065))
-            m.dial = a.put(mut w,e,HALO,BRIGHT,BLUE,v(0.0,0.0,0.076),size(0.93),face())
-            a.bar(mut w,e,v(-0.32,0.22,0.097),v(0.0,-0.12,0.097),0.068,WHITE,BRIGHT)
-            a.bar(mut w,e,v(0.0,-0.12,0.097),v(0.29,0.22,0.097),0.068,WHITE,BRIGHT)
-            a.part(mut w,e,BLADE,LIGHT,WHITE,v(0.27,0.2,0.097),v(0.19,0.24,0.059),rz(-0.72))
+            m.shine = a.node(mut w,e)
+            m.dial = a.put(mut w,m.shine,HALO,BRIGHT,BLUE,v(0.0,0.0,0.076),size(0.93),face())
+            a.bar(mut w,m.shine,v(-0.32,0.22,0.097),v(0.0,-0.12,0.097),0.068,WHITE,BRIGHT)
+            a.bar(mut w,m.shine,v(0.0,-0.12,0.097),v(0.29,0.22,0.097),0.068,WHITE,BRIGHT)
+            a.part(mut w,m.shine,BLADE,LIGHT,WHITE,v(0.27,0.2,0.097),v(0.19,0.24,0.059),rz(-0.72))
         } else {
             for j in 0..3u64 {
                 let x = p.width * (0.1+0.18*j.to_f32())
@@ -304,6 +307,7 @@ fn Puppet.keeper(mut m: Puppet, mut w: bxr.World, a: Art, d: u64, color: u32) {
     let trims = [0xd89d4au32,0xb76124,0x427eb2,0xc69aff,0xffbe48,0xe4cd92]
     let trim = trims[d]
     let skull = a.node(mut w,e,v(0.0,0.968,0.01))
+    m.mask = skull
     a.part(mut w,skull,VISOR+d,PORCELAIN,WHITE,ORIGIN,size(if d == 1 { 1.36 } else { 1.24 }))
     a.part(mut w,skull,MASK,METAL,IRON,v(0.0,0.05,-0.112),v(0.86,1.08,0.281))
     a.part(mut w,e,MASK,CLOTH,coats[d],v(0.0,0.88,-0.323),v(1.22,1.4,0.42))
@@ -345,9 +349,51 @@ fn Puppet.keeper(mut m: Puppet, mut w: bxr.World, a: Art, d: u64, color: u32) {
     m.core = a.put(mut w,e,LENS,CRYSTAL,color,v(0.0,0.0,0.156),v(0.87,0.87,0.61))
     a.part(mut w,e,DROP,LIGHT,WHITE,v(0.0,0.0,0.47),v(0.38,0.54,0.071))
     m.shine = a.put(mut w,e,ORB,MIST,color,v(0.0,0.0,0.46),size(2.59))
+    // Breakable brass teeth. Three groups, one per phase, with a gap between.
+    let span = 3u64+d
+    for j in 0..(3*span) {
+        let angle = (j/span).to_f32()*2.094395 + ((j%span).to_f32()+0.5)*1.84/span.to_f32()-0.92
+        let rot = rz(angle)
+        let width = 1.02 / span.to_f32()
+        a.part(mut w,e,BEVEL,METAL,trim,rot.mul_vec3(v(0.0,-0.687,0.192)),v(width,0.124,0.071),rot)
+        a.part(mut w,e,BOX,METAL,BLACK,rot.mul_vec3(v(0.0,-0.687,0.226)),v(width-0.022,0.091,0.021),rot)
+        m.lights.push(a.put(mut w,e,BEVEL,BRIGHT,0xff0525,rot.mul_vec3(v(0.0,-0.687,0.242)),
+            v(width-0.038,0.066,0.028),rot))
+    }
+    let counts = [1u64,2,3,2,1,4]
+    for j in 0..counts[d] {
+        let sigil = a.node(mut w,e)
+        m.alarms.push(sigil)
+        a.part(mut w,sigil,BAND,VOID,WINE,v(0.0,0.0,-0.022),size(1.025),face())
+        a.part(mut w,sigil,BAND,LIGHT,AMBER,ORIGIN,size(1.0),face())
+        for k in 0..3u64 {
+            let rot = rz(k.to_f32()*2.094395)
+            a.part(mut w,sigil,BLADE,BRIGHT,AMBER,rot.mul_vec3(v(0.0,-0.52,0.0)),v(0.18,0.44,0.06),rot)
+        }
+    }
 }
 
-fn Puppet.step(mut m: Puppet, mut w: bxr.World, p: Piece, r: Run, time: f32, contrast: bool, still: bool) {
+fn Puppet.warn(m: Puppet, mut w: bxr.World, p: Piece, r: Run, still: bool, head: math.Vec3) {
+    let count = if r.began && p.delay <= 0.86 { r.arena.volley_size(p.link) } else { 0u64 }
+    let charge = clamp(1.0-p.delay/0.86,0.0,1.0)
+    let pose = if still { STILL } else { rx(p.flash*1.37 - charge*0.12).mul(ry((head.x-p.pos.x)*0.086)) }
+    w.set_rot(m.mask,pose)
+    for j in 0..m.alarms.len() {
+        let e = m.alarms[j]
+        w.set_shown(e,j < count)
+        if j >= count { continue }
+        let shot = r.arena.emission(p,j)
+        // Bring the symbol just in front of the armor on the player's sight
+        // line. Scaling with the boss keeps the circle stable in stereo.
+        let at = shot.origin.add(head.sub(shot.origin).normalize_or_zero().scale(1.17))
+        w.set_pos(e,at.sub(p.pos).scale(0.5/p.radius))
+        let opening = if still { 0.04f32 } else { (1.0-charge)*0.21 }
+        w.set_scale(e,size(shot.radius+opening))
+        w.set_rot(e,rz(if still { 0.0 } else { charge*1.96 }))
+    }
+}
+
+fn Puppet.step(mut m: Puppet, mut w: bxr.World, p: Piece, r: Run, time: f32, contrast: bool, still: bool, guide: math.Vec3, head: math.Vec3) {
     let k = p.kind
     let e = m.root
     w.set_shown(e,p.active)
@@ -360,8 +406,15 @@ fn Puppet.step(mut m: Puppet, mut w: bxr.World, p: Piece, r: Run, time: f32, con
         let n = p.plane()
         let yaw = std.f32.atan2(n.x,n.z)
         let pitch = -std.f32.asin(clamp(n.y,-1.0,1.0))
-        w.set_rot(e,ry(yaw).mul(rx(pitch)))
+        let spin = ry(yaw).mul(rx(pitch))
+        w.set_rot(e,spin)
+        let mark = if guide == ORIGIN { Hit {} } else { r.arena.bank_mark(p,guide) }
+        let at = if mark.any() { spin.conjugate().mul_vec3(mark.pos.sub(p.pos)) } else { ORIGIN }
+        let edge = std.f32.min(p.width-at.x.abs(),p.height-at.y.abs())
+        w.set_pos(m.shine,at)
+        w.set_scale(m.shine,size(clamp(edge*2.0,0.19,1.0)))
         w.set_color(m.dial,ink(if p.phase > 0.0 { AMBER } else { AQUA }))
+        return
     }
     if k == ANVIL { w.set_shown(m.dial,!p.lit) }
     if k == RELIC && !still { w.set_rot(e,ry(0.67*(time*1.78).sin())) }
@@ -405,6 +458,7 @@ fn Puppet.step(mut m: Puppet, mut w: bxr.World, p: Piece, r: Run, time: f32, con
                 w.set_rot(m.wings[1],rz(angle))
             }
         }
+        if k == BOSS { m.warn(mut w,p,r,still,head) }
         for j in 0..m.lights.len() { w.set_shown(m.lights[j],j < p.hp.to_u64()) }
     }
 }

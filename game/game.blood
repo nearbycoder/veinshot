@@ -26,6 +26,7 @@ pub struct Game {
     buttons: [u32; 2] = [0u32; 2]
     trigger: bool = false
     buffered: bool = false
+    dip: f32 = 0.0
     pressed: bxr.input.Pose = bxr.input.Pose.IDENTITY
     recenter: bool = false
     primary: u64 = 1
@@ -39,6 +40,10 @@ pub fn setup(mut w: bxr.World) -> Game {
     let look = bxr.interact.Look.new(mut w)
     let loco = bxr.interact.Locomotion.new(mut w,look)
     loco.teleport.ground.push(bxr.interact.Ground { center: ORIGIN, half: xy(2.16,1.76) })
+    // Hosts that supply pinch strength without a joint skeleton must keep a
+    // sustained pinch for firing, charging and grabbing. Controllers still
+    // use their sticks and joint-capable hands retain the L gesture.
+    loco.teleport.hold = 0.0
     loco.run.on = false
     loco.on_page = true
     loco.hint.on = false
@@ -80,10 +85,13 @@ fn Game.locate(mut g: Game, mut w: bxr.World, f: bxr.input.Frame) {
         g.desk.state = NONE
         g.last_mode = f.mode
         g.last_height = seat
+        g.loco.suspend(mut w)
+        g.loco.floor_offset = 0.0
         if f.mode == bxr.abi.MODE_FLAT { w.rig = bxr.input.Rig {} }
         else {
             let dy = if seat == 0 { 1.55 - w.rig.to_room(f.head).pos.y } else { 0.0f32 }
-            w.rig.stand(f.head,v(0.0,clamp(dy,-0.58,0.95),0.0),0.0)
+            g.loco.floor_offset = clamp(dy,-0.58,0.95)
+            w.rig.stand(f.head,v(0.0,g.loco.floor_offset,0.0),0.0)
         }
     }
     let motion = g.profile.options[OPT_TRAVEL]
@@ -102,6 +110,19 @@ fn Game.intent(mut g: Game, mut w: bxr.World, f: bxr.input.Frame, acts: [bxr.int
     let main = if acts[pref].active || !acts[1-pref].active { pref } else { 1-pref }
     g.primary = main
     let who = acts[main]
+    // Intentional dip below the lectern. The timer cannot build up during
+    // a drag, a sustained shot, a teleport arc, or loss of tracking.
+    if !flat && g.profile.options[OPT_RELOAD] == 2 && who.active && g.run.state == PLAY &&
+       !who.select.held && !who.grab.held && !g.loco.busy[main] && !g.desk.aim[main].over &&
+       who.aim.forward().y < -0.84 && g.run.arena.grabbed == NONE && g.run.reloading == 0.0 &&
+       g.run.rounds < g.run.mag() {
+        g.dip += clamp(f.dt,0.0,0.075)
+        if g.dip >= 0.22 {
+            g.dip = 0.0
+            g.run.reload()
+            w.haptic(main.to_u32(),0.24,42.0)
+        }
+    } else { g.dip = 0.0 }
     if g.run.state != PLAY { g.trigger = false; g.buffered = false; return }
     for i in 0..2u64 {
         let act = acts[i]
@@ -138,7 +159,7 @@ fn Game.intent(mut g: Game, mut w: bxr.World, f: bxr.input.Frame, acts: [bxr.int
         }
         return
     }
-    if !who.active || g.loco.busy[main] { g.trigger = false; g.buffered = false; g.run.charge = 0.0; return }
+    if !who.active || g.loco.busy[main] || (!flat && g.desk.aim[main].over) { g.trigger = false; g.buffered = false; g.run.charge = 0.0; return }
     if g.run.reloading > 0.0 || g.last_gun != g.run.gun { g.buffered = false }
     if who.select.down { g.trigger = true }
     if g.run.gun == PIKE {
@@ -225,6 +246,7 @@ pub fn update(mut g: Game, mut w: bxr.World, f: bxr.input.Frame) {
     if g.last_room != g.run.serial || g.last_state != g.run.state || g.last_gun != g.run.gun {
         g.trigger = false
         g.buffered = false
+        g.dip = 0.0
     }
     g.last_gun = g.run.gun
     let actors = bxr.interact.actors(g.tracker,f)
@@ -241,11 +263,14 @@ pub fn update(mut g: Game, mut w: bxr.World, f: bxr.input.Frame) {
         g.run.tick(mut g.profile,dt,f.head.pos)
         if !g.controls(mut w,f,actors) { g.intent(mut w,f,actors) }
         else { g.trigger = false; g.buffered = false }
+        if g.run.state != PLAY && g.last_state == PLAY { g.loco.suspend(mut w) }
         g.build(mut w)
         g.hall.step(mut w,g.time,dt,still)
         for i in 0..2u64 { g.buttons[i] = f.hands[i].buttons }
+        let active = actors[g.primary]
+        let guide = if active.active && g.profile.options[OPT_AIM] != 0 { active.aim.pos } else { ORIGIN }
         for i in 0..g.puppets.len() {
-            g.puppets[i].step(mut w,g.run.arena.pieces[i],g.run,g.time,g.profile.options[OPT_PALETTE] != 0,still)
+            g.puppets[i].step(mut w,g.run.arena.pieces[i],g.run,g.time,g.profile.options[OPT_PALETTE] != 0,still,guide,f.head.pos)
         }
     } else {
         w.env.sky_horizon = v(0.016,0.007,0.011)
@@ -254,7 +279,11 @@ pub fn update(mut g: Game, mut w: bxr.World, f: bxr.input.Frame) {
         w.env.sun_color = v(2.95,2.73,2.49)
     }
     let hand = actors[g.primary]
-    g.gun.show(mut w,g.art,g.run,g.profile,f.head,hand.aim,flat,g.profile.options[OPT_HAND]==1,hand.active,g.time,f.views[0].proj)
+    let reading = !flat && g.run.state == PLAY && g.desk.aim[g.primary].over && g.run.arena.grabbed == NONE
+    g.gun.lowered = if flat || still || g.run.state != PLAY || hand.select.down && !reading { 0.0f32 }
+                    else if reading { std.f32.min(1.0,g.gun.lowered+dt*10.0) }
+                    else { std.f32.max(0.0,g.gun.lowered-dt*14.0) }
+    g.gun.show(mut w,g.art,g.run,g.profile,f.head,hand.aim,flat,g.profile.options[OPT_HAND]==1,hand.active && !(reading && still),g.time,f.views[0].proj)
     g.effects.step(mut w,g.art,g.run,g.profile,g.gun,g.primary,dt)
     g.tallies.show(mut w,g.run,g.profile,f)
     g.pointer(mut w,actors,flat)
