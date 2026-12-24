@@ -7,7 +7,9 @@
 1. Find three red drop-shaped eyes. Tap, click, pull the trigger or pinch to shoot. The enemies and clock wait for your first shot or grab. Moving machinery is already running, so you can study a pattern.
 2. Try shooting a golden chalice before breaking the last target. Clearing the room banks the find. The chalice is optional and costs a shot. You can get the par star on a different visit.
 3. Pick a gift. It applies immediately to the next room in the same run. A longer magazine gives more time to line up shots. Quick draw shortens firing and reload delays.
-4. Once the second room is clear, visit the armory to try Choir. Switch back any time with the gun button, E or the in-world desk.
+4. Once the second room is clear, visit the armory to try Choir. Switch back any time with the gun button, E or the rack of guns on the rail.
+
+In VR, a new player starts with a six-scene lesson: shoot, load, ricochet, chain, carry and defend. Each scene waits until you have done the thing it asks for. Skip it from the rail, or replay it from the guide at any time.
 
 ## Reading a room
 
@@ -16,6 +18,7 @@
 | Red eyes or exposed enemy cores | Destroy all of them. Amber target mode changes the exposed color. |
 | Blue armor | Bank a shot, wait for a guard or wraith to expose its core, or use a nearby explosion. A Keeper's seals have to break first. |
 | Mirror with a brass wheel | Hit the wheel once. When it locks, aim at the mirror and follow the reflected guide. Aim assist moves the dial to match the angle from your shooting hand to a fixed shield. A blocked shot still hits the obstruction. |
+| Crystal prism | Shoot a face to split the shot in two. The guide lines show both paths. |
 | Red casks, hanging blocks and glass | Pop a cask to chain explosions, hit a block to drop it or break a pane to expose a target. Spiked mines cost health. |
 | Amber diamond or numbered bell | Shoot all linked diamonds. Ring bells from 1 upward. A wrong number resets the sequence. |
 | Weight and empty socket | Aim, hold and slide the weight to the matching number. Release to drop it. A missed weight returns so you can try again. |
@@ -44,6 +47,12 @@
 
 Every weapon has two permanent upgrades costing five and nine ichor. Your equipment is shared across modes except the daily challenge.
 
+## Plan the shot, then break the room
+
+Aim at a mirror or prism and the guide traces the whole route, bounce by bounce, and rings the target it will reach. Aim at a cask and lines show what the blast will set off next. Explosions, falling blocks and arcs now run one after another, so you can watch a chain travel through the room.
+
+Every chamber also has a **dare**, such as a shot limit, a time, a full bank or one chain that clears the room. It is shown on the pause and room screens. Meeting it once pays two ichor and marks the room on the map. Dares are separate from stars, so you can chase them on different visits.
+
 ## Blood arts and scoring
 
 * Finish room 3 to unlock **Focus**. Use Space, right click, the off-hand trigger or the desk to slow incoming shots, machinery and the countdown. Hits recharge it. Clear room 24 for longer focus outside the daily challenge.
@@ -56,11 +65,11 @@ Every weapon has two permanent upgrades costing five and nine ichor. Your equipm
 
 See [the input table](../README.md#the-game). Default play is seated with no artificial movement. Use **Pause → Recenter** in XR if the targets drift from your comfortable reach. Adjust posture, turning, movement and vignette under Comfort. Teleport with the right stick pushed forward, then release. With walking enabled use the left stick. Your headset's physical boundary still applies.
 
-In XR the lectern sits below the targets. Its four gauges show health, ammunition, weapon readiness and Focus. The readiness gauge also shows reload and Penance charge progress. The gun lowers while you aim at the controls. Release the trigger and press again to fire. If viewer tracking stops during play, wait for the desk to reappear and choose **Resume**.
+In XR a communion rail sits at your waist. The rack holds a model of every gun you own, a bowl holds fresh charges on the side of your free hand, and a small plaque shows hearts, rounds and Focus. Each gun also shows its own rounds beside the rear sight. If viewer tracking stops during play, wait for the rail to reappear and choose **Resume**. **Settings → Comfort → Reach** brings the rack and the bowl closer or moves them away, and **Rail height** raises or lowers the rail.
 
-**Settings → Combat → Reload style** defaults to Automatic. Choose Manual to reload on command. **Point down (XR)** also lets you release the trigger and hold the muzzle toward the floor below the desk for just over a fifth of a second. The standard reload button always works. On a flat screen this style behaves like Manual.
+**Settings → Combat → Reload style** has four choices. **By hand (XR)** is the default. Dip your free hand in the bowl, grip or pinch to take a charge, then touch it to the gun. It is quicker than the built-in reload and tops up a little Focus. An empty gun clicks until you load it. **Automatic** reloads whenever the gun runs dry. **Manual** waits for the reload button. **Point down (XR)** also lets you release the trigger and hold the muzzle toward the floor for just over a fifth of a second. The reload button and the Reload key on the rail always work. On a flat screen, By hand behaves like Automatic and Point down behaves like Manual.
 
-The browser's first interaction enables sound. Adjust ambient motion, flashes, target palette, HUD size, aim assistance, gun hand and audio independently. The desk also works as a target for reload, swap, focus and pause. Accessible controls vary by input profile.
+The browser's first interaction enables sound. Adjust ambient motion, flashes, target palette, HUD size, aim assistance, gun hand and audio independently. You can also touch or shoot the keys on the rail for reload, swap, focus and pause. Accessible controls vary by input profile.
 
 The local profile stores unlocks, room stars, chalices, records, equipment and settings. **Continue campaign** starts at the beginning of your next uncleared chamber with your gifts, max hearts, difficulty, oath and score. Closing after a clear but before picking a gift preserves the three offers. Choose **Claim gift** to pick up there. Retries reset the current chamber. Starting from **Rooms** gives you a fresh run and applies any new difficulty or oath. A side trip to an earlier room leaves your campaign checkpoint alone until you clear a new room. Finishing the campaign retires the checkpoint. Arcade, Survival and Daily are single-session runs.
 

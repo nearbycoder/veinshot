@@ -5,9 +5,9 @@
 A frame is a set of typed arrays. The browser runs a self-contained Blood WASM module. Android links the same package as `libveinshot.so` and feeds it OpenXR views and actions. An offscreen Linux executable reads recorded packets for tests and media capture. The menu on a flat screen is HTML. The menu in a headset is Blood geometry with its own local hit plane. Both issue the same validated commands.
 
 1. [Exports](../game/exports.blood) negotiate sizes and allocate the Blood world. Hosts exchange poses, projection matrices, hand state, time and settings using the [Blood XR ABI](../vendor/blood-xr/engine/abi/abi.blood).
-2. [Game update](../game/game.blood) filters input, tracks hand ownership, aligns the rig, advances simulation, then dispatches desk or weapon intent. The trigger latch prevents a held menu press from firing in a fresh room. Fast presses near the end of a cooldown retain their original ray.
-3. [Run](../game/run.blood) owns the mode, room, health, gifts, score, timers, equipment and victory rules. [Commands](../game/commands.blood) guard state changes and expose the same labels to the gallery, web controls and desk. Player actions cannot reroll the current daily loadout.
-4. [Ballistics](../game/ballistics.blood) uses the nearest intersection of rays with spheres, panels and bolts. Mirrors reflect the incident direction about the actual surface normal. A fixed queue resolves barrel chains and active flags bound repeated detonations. Pierce, blast, spread, charge, arc and echo behavior live here.
+2. [Game update](../game/game.blood) filters input, tracks hand ownership, aligns the rig, advances simulation, then dispatches rail, menu or weapon intent. The trigger latch prevents a held menu press from firing in a fresh room. Fast presses near the end of a cooldown retain their original ray.
+3. [Run](../game/run.blood) owns the mode, room, health, gifts, score, timers, equipment and victory rules. [Commands](../game/commands.blood) guard state changes and expose the same labels to the gallery, web controls and rail. Player actions cannot reroll the current daily loadout.
+4. [Ballistics](../game/ballistics.blood) uses the nearest intersection of rays with spheres, panels and bolts. Mirrors reflect the incident direction about the actual surface normal. A prism splits a ray once into two capped branches. A fixed queue resolves barrel chains one hop every 0.115 s and active flags bound repeated detonations. [Plan](../game/plan.blood) runs the same intersections without side effects to draw the route and the next blast before a shot. Pierce, blast, spread, charge, arc and echo behavior live here.
 5. [Physics](../game/physics.blood) advances rails, bosses, shutters, doors, weight motion, contact and attacks. Weight motion uses substeps no longer than 1/120 second of simulation time. A bolt checks the closest point on its swept segment against the head, including both endpoints. The player can intercept a volley by shooting one bolt after unlocking Blood ward.
 6. Scene assemblies are rebuilt on room boundaries. [Actors](../game/actors.blood), [weapons](../game/weapons.blood) and [effects](../game/effects.blood) update retained entities. The Blood XR world culls views and groups instances. Hosts consume draw commands and handle haptics and spatial sound.
 
@@ -35,9 +35,11 @@ Web Audio places effects at Blood's world-space impact positions, with HRTF for 
 
 The game keeps pools for beams, bolts, shards, impact waves and [floating hit scores](../game/feedback.blood). The flat host preserves two ordered pointer presses between paints. Blood buffers one early shot at its original aim and drops it on weapon changes, reload or pause. Shader and mesh preparation happens at boot. Adaptive resolution is separate from simulation timing. The campaign has no forced camera motion. The marketing weapon viewer loads lazily and draws on demand. Preview stills provide a fallback if WebGL is unavailable.
 
+The [communion rail](../game/rail.blood) holds the in-play controls in XR: a rack of owned guns, a bowl of charges and four keys. The [lesson](../game/lesson.blood) advances only on the state it asks for, never on a timer. [Dares](../game/dares.blood) are pure checks over the counters a run already keeps.
+
 ## Host extensions and storage
 
-The engine's baseline ABI remains intact. Veinshot adds `bxr_action`, `bxr_status`, `bxr_save`, `bxr_load` and `bxr_label`. Commands and status fields are defined in [commands](../game/commands.blood) and [exports](../game/exports.blood). The host reads 64 floats for HUD and presentation. It fetches the 128-word unsigned profile only after the revision changes. The scratch buffer is borrowed between frame operations.
+The engine's baseline ABI remains intact. Veinshot adds `bxr_action`, `bxr_status`, `bxr_save`, `bxr_load` and `bxr_label`. Commands and status fields are defined in [commands](../game/commands.blood) and [exports](../game/exports.blood). The host reads 72 floats for HUD and presentation. It fetches the 128-word unsigned profile only after the revision changes. The scratch buffer is borrowed between frame operations.
 
 | Word indices | Version 1 |
 | --- | --- |
@@ -48,10 +50,10 @@ The engine's baseline ABI remains intact. Veinshot adds `bxr_action`, `bxr_statu
 | 18–34 | Settings, with per-field bounds |
 | 35–39 | Next campaign chamber index, seed, round, score and packed difficulty, oath, max hearts and pending gift |
 | 40–75 | Best stars by room, 0–3 |
-| 76–111 | Chalice flags |
+| 76–111 | Bit 0 chalice, bit 1 dare met |
 | 112–119 | Carried campaign gift counts |
 | 120–126 | Pending result card with previous score, shots, hits, injuries, stars, chalice and ichor |
-| 127 | Reserved |
+| 127 | Reach (bits 0–1), rail height (bits 2–3) and lesson finished (bit 4) |
 
 [Campaign checkpoints](../game/checkpoint.blood) use the slots older builds left at zero. The saved frontier must match the first uncleared chamber. A malformed checkpoint is discarded separately from the profile. When a choice is pending the draft is derived again from the same seed and round. Restoring it skips all award and purchase logic. Once a gift is selected the saved checkpoint advances to the next room with that gift. The room map opens an independent run. Only clearing a new chamber can replace an unrelated campaign checkpoint.
 

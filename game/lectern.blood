@@ -32,7 +32,18 @@ struct Lectern {
     root: bxr.Entity = ROOT
     lines: Vec<bxr.ui.Text> = []
     keys: Vec<Key> = []
-    meters: [bxr.Entity; 4] = [ROOT; 4]
+    meter: bxr.Entity = ROOT
+    board: bxr.Entity = ROOT
+    bowl: bxr.Entity = ROOT
+    sign: bxr.input.Pose = bxr.input.Pose { pos: ORIGIN, rot: STILL }
+    rail: Rail = Rail {}
+    looked: u64 = NONE
+    reload_line: u64 = 7
+    focus_line: u64 = 9
+    lefty: u64 = NONE
+    lesson: u64 = 0
+    half: math.Vec2 = xy(1.015,0.651)
+    lift: f32 = 0.052
     place: bxr.input.Pose = bxr.input.Pose { pos: ORIGIN, rot: STILL }
     anchor: math.Vec3 = ORIGIN
     state: u64 = NONE
@@ -49,8 +60,13 @@ struct Lectern {
 }
 
 fn Lectern.clear(mut l: Lectern, mut w: bxr.World) {
-    if l.root.gen != 0 { w.despawn(l.root) }
+    for e in [l.root,l.board,l.bowl] { if e.gen != 0 { w.despawn(e) } }
     l.root = ROOT
+    l.board = ROOT
+    l.bowl = ROOT
+    l.rail.halo = ROOT
+    l.rail.slots = [ROOT; 8]
+    l.looked = NONE
     while l.lines.len() > 0 {
         let t = l.lines.pop() ?? break
         t.despawn(mut w)
@@ -113,12 +129,13 @@ fn Lectern.home(mut l: Lectern, mut w: bxr.World, a: Art, p: Profile) {
     l.button(mut w,a,"Armory",OPEN,ARMORY,-0.61,-0.145,0.578)
     l.button(mut w,a,"Achievements",OPEN,TROPHIES,0.0,-0.145,0.578)
     l.button(mut w,a,"Settings",OPEN,SETTINGS,0.61,-0.145,0.578)
-    l.button(mut w,a,"How to play",OPEN,HELP,-0.458,-0.31,0.891)
-    l.button(mut w,a,"Recenter",CENTER,0,0.458,-0.31,0.891)
-    l.print(mut w,a,"${p.stars()} stars     /     ${p.cups()} chalices     /     ${p.coins} ichor",0.0,-0.508,0.032,MONEY)
+    l.button(mut w,a,"How to play",OPEN,HELP,-0.61,-0.31,0.578)
+    l.button(mut w,a,"Lesson",PRACTICE,0,0.0,-0.31,0.578)
+    l.button(mut w,a,"Recenter",CENTER,0,0.61,-0.31,0.578)
+    l.print(mut w,a,"${p.stars()} stars     /     ${p.cups()} chalices     /     ${p.black()} dares     /     ${p.coins} ichor",0.0,-0.508,0.032,MONEY)
 }
 
-fn Lectern.pause_menu(mut l: Lectern, mut w: bxr.World, a: Art, r: Run) {
+fn Lectern.pause_menu(mut l: Lectern, mut w: bxr.World, a: Art, r: Run, p: Profile) {
     if r.page == 1 {
         let skill = option_value(OPT_SKILL,r.skill)
         let oath = if r.oath == 0 { "No oath" } else { option_value(OPT_CONTRACT,r.oath) }
@@ -133,14 +150,18 @@ fn Lectern.pause_menu(mut l: Lectern, mut w: bxr.World, a: Art, r: Run) {
         l.button(mut w,a,"Back to pause",BROWSE,0,0.0,-0.479,0.889)
         return
     }
-    l.title(mut w,a,"Paused",chapter(r.room).hint)
+    l.title(mut w,a,"Paused",r.hint())
     l.button(mut w,a,"Resume",BACK,0,-0.455,0.19,0.874,0.168,true)
     l.button(mut w,a,"Recenter",CENTER,0,0.455,0.19,0.874,0.168)
     l.button(mut w,a,"Settings",OPEN,SETTINGS,-0.455,-0.008,0.874,0.158)
     l.button(mut w,a,if r.mode == DAILY { "Daily loadout locked" } else { "Armory" },
         if r.mode == DAILY { 0 } else { OPEN },ARMORY,0.455,-0.008,0.874,0.158)
     l.button(mut w,a,"How to play",OPEN,HELP,-0.455,-0.2,0.874,0.158)
-    l.button(mut w,a,if r.mode == CAMPAIGN { "Retry room" } else { "Restart run" },AGAIN,0,0.455,-0.2,0.874,0.158)
+    l.button(mut w,a,if r.lesson > 0 { "Skip lesson" } else if r.mode == CAMPAIGN { "Retry room" } else { "Restart run" },AGAIN,0,0.455,-0.2,0.874,0.158)
+    if r.mode == CAMPAIGN && r.lesson == 0 {
+        let mark = if p.dares[r.room] { "Dare met" } else { "Dare" }
+        l.print(mut w,a,"${mark}    /    ${dare_text(r.room)}",0.0,-0.332,0.031,MONEY)
+    }
     l.button(mut w,a,"Run gifts",BROWSE,1,-0.455,-0.455,0.874)
     l.button(mut w,a,"Main menu",HOME,0,0.455,-0.455,0.874)
 }
@@ -160,7 +181,11 @@ fn Lectern.results(mut l: Lectern, mut w: bxr.World, a: Art, r: Run, p: Profile)
         }
         let reward = if r.first_clear { reward_name(r.room) } else { "" }
         let info = if reward == "" { "+${r.prize} ichor     /     ${p.coins} in the vault" } else { reward }
-        l.print(mut w,a,info,0.0,-0.329,0.03,MONEY)
+        if r.mode == CAMPAIGN {
+            let mark = if r.dare_new { "Dare met" } else if p.dares[r.room] { "Dare already met" } else { "Next time" }
+            l.print(mut w,a,"${mark}    /    ${dare_text(r.room)}",0.0,-0.304,0.03,if r.dare_done { 0x74f3ec } else { MUTED })
+            l.print(mut w,a,info,0.0,-0.373,0.029,MONEY)
+        } else { l.print(mut w,a,info,0.0,-0.329,0.03,MONEY) }
         l.button(mut w,a,if r.mode == CAMPAIGN { "Retry" } else { "Restart run" },AGAIN,0,-0.61,-0.489,0.576)
         l.button(mut w,a,"Main menu",HOME,0,0.0,-0.489,0.576)
         if r.mode != DAILY { l.button(mut w,a,"Armory",OPEN,ARMORY,0.61,-0.489,0.576) }
@@ -202,29 +227,34 @@ fn Lectern.map(mut l: Lectern, mut w: bxr.World, a: Art, page: u64, p: Profile) 
         let x = if i%2 == 0 { -0.46f32 } else { 0.46f32 }
         let y = 0.167 - (i/2).to_f32()*0.205
         let code = if id <= p.cleared() { BEGIN } else { 0u64 }
-        let name = if code != 0 { "${id+1}   ${chapter(id).name}    /    ${p.levels[id]} stars" } else { "${id+1}    /    Locked" }
+        let cup = if p.relics[id] != 0 { " + chalice" } else { "" }
+        let name = if code != 0 { "${id+1}   ${chapter(id).name}    /    ${p.levels[id]} stars${cup}" } else { "${id+1}    /    Locked" }
         l.button(mut w,a,name,code,id,x,y,0.88,0.164,id == p.cleared())
+        if p.levels[id] > 0 {
+            l.print(mut w,a,if p.dares[id] { "Dare met" } else { dare_text(id) },x,y-0.053,0.021,if p.dares[id] { 0x74f3ec } else { MONEY },0.82)
+        }
     }
     l.pager(mut w,a,page,6)
 }
 
 fn Lectern.settings(mut l: Lectern, mut w: bxr.World, a: Art, page: u64, p: Profile) {
-    let order = [0u64,14,5,8,4,13,1,2,3,16,12,15,6,7,9,10,11]
-    let group = ["Combat","Comfort","Effects and sound"]
+    let order = [0u64,14,5,8,4,13,1,2,3,16,17,18,12,15,6,7,9,NONE,10,11,NONE,NONE,NONE,NONE]
+    let group = ["Combat","Comfort","Picture","Sound"]
     let tips = ["Start from Rooms to apply new difficulty or oath. Oaths add 50%.",
                 "Snap turning and seated play are the defaults.",
-                "Reduced motion keeps hazards moving and stills the scenery."]
+                "Reduced motion keeps hazards moving and stills the scenery.",
+                "Every cue also has a light or a shape."]
     l.title(mut w,a,group[page],tips[page])
     for i in 0..6u64 {
-        if page*6+i >= OPTIONS { break }
         let id = order[page*6+i]
+        if id == NONE { continue }
         let x = if i%2 == 0 { -0.46f32 } else { 0.46f32 }
         let y = 0.17 - (i/2).to_f32()*0.205
         let val = p.options[id]
         let key = id*100+(val+1)%choices(id)
         l.button(mut w,a,"${option_name(id)}    /    ${option_value(id,val)}",OPTION,key,x,y,0.874,0.159)
     }
-    l.pager(mut w,a,page,3)
+    l.pager(mut w,a,page,4)
 }
 
 fn Lectern.ledger(mut l: Lectern, mut w: bxr.World, a: Art, page: u64, p: Profile) {
@@ -267,105 +297,56 @@ fn Lectern.manual(mut l: Lectern, mut w: bxr.World, a: Art, page: u64) {
     l.pager(mut w,a,page,4)
 }
 
-fn Lectern.desk(mut l: Lectern, mut w: bxr.World, a: Art, r: Run) {
-    l.print(mut w,a,"",-0.785,0.037,0.035,ACTIVE)
-    l.print(mut w,a,"",-0.448,0.037,0.035,PAPER)
-    l.print(mut w,a,"",0.437,0.037,0.035,PAPER)
-    l.print(mut w,a,"",0.778,0.037,0.035,MONEY)
-    l.print(mut w,a,weapon(r.gun).name,0.0,0.039,0.04,PAPER,0.35)
-    l.print(mut w,a,"",0.0,0.156,0.031,PAPER,1.83,true)
-    l.button(mut w,a,"Reload",LOAD_GUN,0,-0.702,-0.111,0.431,0.119)
-    l.button(mut w,a,if r.mode == DAILY { "Fixed gun" } else { "Swap" },if r.mode == DAILY { 0 } else { CYCLE },0,-0.234,-0.111,0.431,0.119)
-    l.button(mut w,a,"Focus",SLOW,0,0.234,-0.111,0.431,0.119)
-    l.button(mut w,a,"Pause",HALT,0,0.702,-0.111,0.431,0.119,true)
-    l.instruments(mut w,a,r)
-}
-
-fn Lectern.instruments(mut l: Lectern, mut w: bxr.World, a: Art, r: Run) {
-    let e = l.root
-    let title = if r.mode == ENDLESS { "Wave ${r.round+1}  /  ${chapter(r.room).name}" }
-                else { "${district(r.room/6)}    /    ${r.room+1}   ${chapter(r.room).name}" }
-    a.part(mut w,e,BEVEL,METAL,BRASS,v(0.0,-0.244,0.003),v(1.36,0.104,0.041))
-    a.part(mut w,e,BEVEL,VOID,BLACK,v(0.0,-0.244,0.021),v(1.34,0.091,0.029))
-    l.print(mut w,a,title,0.0,-0.241,0.031,MONEY,1.21)
-    for s in [-1.0f32,1.0] {
-        let pivot = v(s*0.84,-0.16,-0.12)
-        let world = l.place.point(pivot)
-        let foot = l.place.relative(pose(v(world.x,0.04,world.z+0.15))).pos
-        if world.y > 0.22 {
-            a.bar(mut w,e,pivot,foot,0.068,IRON)
-            a.bar(mut w,e,pivot.lerp(foot,0.48),foot,0.093,BRASS)
-            a.part(mut w,e,HEX,METAL,BLACK,foot,v(0.28,0.071,0.28),rx(0.47))
-        }
-        a.part(mut w,e,BEVEL,GILT,GOLD,v(s*0.979,-0.014,-0.032),v(0.048,0.278,0.125))
-        a.part(mut w,e,HEX,METAL,GOLD,v(s*0.629,-0.243,0.039),v(0.025,0.021,0.025),face())
-    }
-    for j in 0..4u64 {
-        let bar = gauge(j)
-        a.part(mut w,e,BOX,METAL,STEEL,bar.0,v(bar.1+0.013,0.019,0.007))
-        let tint = [0xfa0a24u32,0xff9011,0xffdd99,0x15deed]
-        l.meters[j] = a.put(mut w,e,BOX,BRIGHT,tint[j],bar.0)
-    }
-}
-
-priv fn gauge(id: u64) -> (math.Vec3,f32) {
-    match id {
-        0 => (v(-0.785,-0.016,0.018),0.205)
-        1 => (v(-0.448,-0.016,0.018),0.251)
-        2 => (v(0.0,-0.016,0.018),0.304)
-        _ => (v(0.234,-0.182,0.035),0.314)
-    }
-}
-
-fn Lectern.level(l: Lectern, mut w: bxr.World, id: u64, amount: f32) {
-    let bar = gauge(id)
-    let width = bar.1 * clamp(amount,0.0,1.0)
-    let e = l.meters[id]
-    w.set_shown(e,width > 0.002)
-    if width <= 0.002 { return }
-    w.set_scale(e,v(width,0.012,0.011))
-    w.set_pos(e,bar.0.add(v((width-bar.1)*0.5,0.0,0.004)))
-}
-
 fn Lectern.refresh(mut l: Lectern, mut w: bxr.World, r: Run, p: Profile) {
-    l.level(mut w,0,r.hp.to_f32()/r.max_hp.to_f32())
-    l.level(mut w,1,r.rounds.to_f32()/r.mag().to_f32())
-    let progress = if r.reloading > 0.0 { 1.0-r.reloading/r.reload_time() }
-                   else if r.charge > 0.0 { r.charge }
-                   else { 1.0-r.ready*(1.0+0.21*r.boon[0].to_f32())/weapon(r.gun).delay }
-    l.level(mut w,2,progress)
     let duration: f32 = if p.cleared() >= 24 && r.mode != DAILY { 5.2 } else { 3.8 }
-    l.level(mut w,3,if r.focus > 0.0 { r.focus/duration } else { r.meter })
-    l.lines[3].set_color(mut w,if r.arena.limit > 0.0 && r.clock <= 5.0 { ACTIVE } else { MONEY })
+    let charge = clamp(if r.focus > 0.0 { r.focus/duration } else { r.meter },0.0,1.0)
+    w.set_shown(l.meter,charge > 0.01)
+    w.set_scale(l.meter,v(0.17*std.f32.max(0.01,charge),0.006,0.006))
+    w.set_pos(l.meter,v(0.1-0.085*(1.0-charge),KEY_Y-0.033,0.012))
     l.lines[0].set_int(mut w,"HP ",r.hp)
     l.lines[1].set_int(mut w,"Ammo ",r.rounds.to_i64())
+    l.lines[1].set_color(mut w,if r.rounds == 0 { ACTIVE } else { PAPER })
     l.lines[2].set_int(mut w,"Left ",r.arena.left().to_i64())
+    l.lines[3].set_color(mut w,if r.arena.limit > 0.0 && r.clock <= 5.0 { ACTIVE } else { MONEY })
     if r.arena.limit > 0.0 { l.lines[3].set_int(mut w,"Sec ",r.clock.ceil().to_i64()) }
     else { l.lines[3].set_int(mut w,"+",r.points.to_i64()) }
-    let note = if r.message_time > 0.0 { r.message } else if r.badge_time > 0.0 { 100+r.new_badge } else { 0u64 }
+    // Point or reach at the rack and the plaque reads out that gun.
+    let looked = r.gun
+    for i in 0..2u64 {
+        let k = l.aim[i].key
+        if k != NONE && l.keys[k].code == EQUIP { looked = l.keys[k].value }
+    }
+    if looked != l.looked {
+        l.looked = looked
+        l.lines[4].set(mut w,weapon(looked).name)
+    }
+    let note = if r.lesson > 0 && r.lesson_wait > 0.0 { 99u64 }
+               else if r.message_time > 0.0 { r.message } else if r.badge_time > 0.0 { 100+r.new_badge }
+               else if r.lesson > 0 { 200+r.lesson*4+r.way() } else { 0u64 }
     if l.note != note {
         l.note = note
-        if note >= 100 { l.lines[5].set(mut w,badge_name(r.new_badge)) }
-        else if note > 0 { l.lines[5].set(mut w,note_text(note)) }
-        else { l.lines[5].set(mut w,chapter(r.room).hint) }
+        if note == 99 { l.lines[5].set(mut w,"Good.") }
+        else if note >= 100 && note < 200 { l.lines[5].set(mut w,badge_name(r.new_badge)) }
+        else if note > 0 && note < 99 { l.lines[5].set(mut w,note_text(note)) }
+        else { l.lines[5].set(mut w,r.hint()) }
     }
     let ammo = if r.reloading > 0.0 { 1u64 } else if r.charge >= 0.98 { 2u64 } else { 0u64 }
     if ammo != l.ammo {
         l.ammo = ammo
-        l.lines[6].set(mut w,if ammo == 1 { "Loading" } else if ammo == 2 { "Release!" } else { "Reload" })
+        l.lines[l.reload_line].set(mut w,if ammo == 1 { "Loading" } else if ammo == 2 { "Release!" } else { "Reload" })
     }
     let state = if r.focus > 0.0 { 2u64 } else if r.meter >= 0.999 { 1u64 } else { 0u64 }
     if state != l.focus {
         l.focus = state
-        l.lines[8].set(mut w,if state == 2 { "Slowed" } else if state == 1 { "Focus ready" } else { "Focus" })
-        l.lines[8].set_color(mut w,if state == 1 { 0x74f3ec } else { MUTED })
+        l.lines[l.focus_line].set(mut w,if state == 2 { "Slowed" } else if state == 1 { "Focus ready" } else { "Focus" })
+        l.lines[l.focus_line].set_color(mut w,if state == 1 { 0x74f3ec } else { MUTED })
     }
 }
 
 fn Lectern.rebuild(mut l: Lectern, mut w: bxr.World, a: Art, r: Run, p: Profile, head: bxr.input.Pose) {
     let play = r.state == PLAY
     let centered = l.state == NONE || play != (l.state == PLAY)
-    let height: f32 = if play { 0.488 } else { 1.284 }
+    let height: f32 = 1.284
     let delay: f32 = if r.state == WON || r.state == FINISHED || r.state == LOST { 0.31 } else { 0.105 }
     l.clear(mut w)
     l.state = r.state
@@ -373,25 +354,36 @@ fn Lectern.rebuild(mut l: Lectern, mut w: bxr.World, a: Art, r: Run, p: Profile,
     l.serial = r.serial
     l.revision = p.revision
     l.gun = r.gun
+    l.lefty = p.options[OPT_HAND]
+    l.lesson = r.lesson
+    l.half = if play { xy(0.505,0.128) } else { xy(1.015,0.651) }
+    l.lift = if play { 0.014 } else { 0.052 }
     l.lock = delay
     l.scale = if p.options[OPT_SIZE] == 1 { 1.21 } else { 1.0 }
     if centered {
         l.anchor = head.pos
         let yaw = if play { STILL } else { ry(bxr.input.heading(head)) }
-        l.place = pose(head.pos.add(yaw.mul_vec3(if play { v(0.0,-0.831,-1.662) } else { v(0.0,-0.056,-1.785) })),
-                       yaw.mul(rx(if play { -0.47 } else { -0.029 })))
+        // Arm's length and lap height differ from one player and chair to the next.
+        let reach = [-0.52f32,-0.42,-0.63]
+        let drop = [-0.56f32,-0.69,-0.43]
+        l.place = pose(head.pos.add(yaw.mul_vec3(if play { v(0.0,drop[p.options[OPT_RAIL]],reach[p.options[OPT_REACH]]) } else { v(0.0,-0.056,-1.785) })),
+                       yaw.mul(rx(if play { -0.68 } else { -0.029 })))
     }
     l.root = a.node(mut w,ROOT,l.place.pos)
     w.set_rot(l.root,l.place.rot)
+    if play {
+        l.shelf(mut w,a,r,p)
+        l.meter = a.put(mut w,l.root,BOX,BRIGHT,0x15deed,v(0.1,KEY_Y-0.033,0.012))
+        return
+    }
     a.part(mut w,l.root,BEVEL,METAL,BRASS,v(0.0,0.0,-0.058),v(2.046,height+0.058,0.086))
     a.part(mut w,l.root,BEVEL,VOID,0x08070a,v(0.0,0.0,-0.027),v(2.012,height,0.056))
     for side in [-1.0f32,1.0] {
         a.part(mut w,l.root,BOX,METAL,GOLD,v(0.953*side,0.0,0.005),v(0.006,height-0.06,0.004))
         a.part(mut w,l.root,DROP,BRIGHT,RED,v(0.934*side,height*0.5-0.049,0.016),v(0.074,0.101,0.029))
     }
-    if play { l.desk(mut w,a,r) }
-    else if r.state == LOBBY { l.home(mut w,a,p) }
-    else if r.state == PAUSE { l.pause_menu(mut w,a,r) }
+    if r.state == LOBBY { l.home(mut w,a,p) }
+    else if r.state == PAUSE { l.pause_menu(mut w,a,r,p) }
     else if r.state <= FINISHED { l.results(mut w,a,r,p) }
     else if r.state == ARMORY { l.armory(mut w,a,r,p) }
     else if r.state == MAP { l.map(mut w,a,r.page,p) }
@@ -403,15 +395,94 @@ fn Lectern.rebuild(mut l: Lectern, mut w: bxr.World, a: Art, r: Run, p: Profile,
 fn Lectern.pick(l: Lectern, aim: bxr.input.Pose) -> Selection {
     let local = l.place.relative(aim)
     let dir = local.forward()
-    if dir.z > -0.01 || local.pos.z <= 0.046 { return Selection {} }
-    let to = local.pos.add(dir.scale((0.052-local.pos.z)/dir.z))
-    if to.x.abs() > 1.015 || to.y.abs() > (if l.state == PLAY { 0.247f32 } else { 0.651f32 }) { return Selection {} }
+    if dir.z > -0.01 || local.pos.z <= l.lift-0.006 { return Selection {} }
+    let to = local.pos.add(dir.scale((l.lift-local.pos.z)/dir.z))
+    if to.x.abs() > l.half.x || to.y.abs() > l.half.y { return Selection {} }
     let hit = Selection { point: l.place.point(to),over: true }
     for i in 0..l.keys.len() {
         let k = l.keys[i]
         if k.code != 0 && (to.x-k.x).abs() <= k.w*0.5 && (to.y-k.y).abs() <= k.h*0.5 { hit.key = i; break }
     }
     hit
+}
+
+/// World position of the first key with a command. Tests aim at it, so the
+/// layout can change without moving any magic numbers.
+fn Lectern.find(l: Lectern, code: u64) -> math.Vec3 {
+    for k in l.keys { if k.code == code { return l.place.point(v(k.x,k.y,l.lift)) } }
+    ORIGIN
+}
+
+fn Game.press_key(mut g: Game, mut w: bxr.World, i: u64, key: u64) {
+    let k = g.desk.keys[key]
+    if k.code == CENTER { g.recenter = true; g.desk.state = NONE }
+    g.run.command(mut g.profile,k.code,k.value)
+    if k.code == EQUIP && g.run.state == PLAY { w.sound_near(21,0.8,0.94+k.value.to_f32()*0.03) }
+    else { w.sound_near(8,0.48,1.16) }
+    w.haptic(i.to_u32(),0.27,41.0)
+}
+
+/// Things within arm's reach. Returns true when a hand used its press here, so
+/// the same squeeze cannot also shoot, reload or start focus.
+fn Game.reach(mut g: Game, mut w: bxr.World, f: bxr.input.Frame, actors: [bxr.interact.Actor; 2]) -> bool {
+    let main = g.primary
+    let off = 1-main
+    let free = actors[off]
+    let used = false
+    let full = g.run.rounds >= g.run.mag()
+    let breech = g.gun.breech
+    if free.active && !g.loco.busy[off] {
+        let palm = free.pinch
+        let press = free.grab.down || free.select.down
+        if press && !g.desk.rail.holding && palm.distance(g.desk.rail.bowl) < 0.145 {
+            g.desk.rail.holding = true
+            g.run.arena.cue(TAKEN,palm)
+            w.haptic(off.to_u32(),0.36,28.0)
+            used = true
+        } else if g.desk.rail.holding {
+            // The gun comes to the charge or the charge to the gun.
+            let held = free.grab.held || free.select.held
+            let gap = std.f32.min(palm.distance(breech),free.aim.pos.distance(breech))
+            if !full && actors[main].active && gap < (if held { 0.155f32 } else { 0.24f32 }) {
+                g.desk.rail.holding = false
+                if g.run.hand_load() {
+                    w.haptic(main.to_u32(),0.72,64.0)
+                    w.haptic(off.to_u32(),0.5,40.0)
+                    g.gun.slam = 1.0
+                }
+            } else if !held { g.desk.rail.holding = false; g.run.arena.cue(BLOCK,palm,1) }
+        }
+    } else {
+        g.desk.rail.holding = false
+        // One hand is enough: dip the gun itself into the bowl.
+        let who = actors[main]
+        if who.active && !full && g.run.rounds < g.run.mag() && who.aim.pos.distance(g.desk.rail.bowl) < 0.17 {
+            g.desk.rail.dip += f.dt
+            if g.desk.rail.dip > 0.18 {
+                g.desk.rail.dip = 0.0
+                if g.run.hand_load() { w.haptic(main.to_u32(),0.72,64.0); g.gun.slam = 1.0 }
+            }
+        } else { g.desk.rail.dip = 0.0 }
+    }
+    // Either hand can take a gun from its bed or press a key it is touching.
+    for i in 0..2u64 {
+        let hand = actors[i]
+        g.desk.rail.near[i] = NONE
+        if !hand.active || g.loco.busy[i] || g.desk.rail.holding && i == off { continue }
+        let at = g.desk.place.relative(pose(hand.pinch)).pos
+        if at.z.abs() > 0.085 { continue }
+        for k in 0..g.desk.keys.len() {
+            let key = g.desk.keys[k]
+            if key.code == 0 || (at.x-key.x).abs() > key.w*0.5 || (at.y-key.y).abs() > key.h*0.5 { continue }
+            g.desk.rail.near[i] = k
+            if (hand.grab.down || hand.select.down) && g.desk.lock <= 0.0 && g.run.arena.grabbed == NONE {
+                g.press_key(mut w,i,k)
+                g.trigger = false
+                return true
+            }
+        }
+    }
+    used
 }
 
 /// Consume a selection before interpreting a shot. A press that opens a room
@@ -426,13 +497,16 @@ fn Game.controls(mut g: Game, mut w: bxr.World, f: bxr.input.Frame, actors: [bxr
         return true
     }
     let head = w.rig.carry(f.rig,f.head)
-    if g.desk.state == PLAY && head.pos.distance(g.desk.anchor) > 0.87 { g.desk.state = NONE }
+    if g.desk.state == PLAY && head.pos.distance(g.desk.anchor) > 0.6 { g.desk.state = NONE }
     if g.desk.state != g.run.state || g.desk.page != g.run.page || g.desk.serial != g.run.serial ||
-      g.desk.gun != g.run.gun || (g.run.state != PLAY && g.desk.revision != g.profile.revision) {
+      g.desk.gun != g.run.gun || g.desk.lefty != g.profile.options[OPT_HAND] || g.desk.lesson != g.run.lesson || (g.run.state != PLAY && g.desk.revision != g.profile.revision) {
         g.desk.rebuild(mut w,g.art,g.run,g.profile,head)
     }
-    if g.run.state == PLAY { g.desk.refresh(mut w,g.run,g.profile) }
     g.desk.lock -= f.dt
+    if g.run.state == PLAY {
+        g.desk.refresh(mut w,g.run,g.profile)
+        if g.reach(mut w,f,actors) { return true }
+    }
     for i in 0..2u64 {
         let hand = actors[i]
         let hit = if hand.active && !(g.run.state == PLAY && g.loco.busy[i]) { g.desk.pick(hand.aim) } else { Selection {} }
@@ -446,18 +520,14 @@ fn Game.controls(mut g: Game, mut w: bxr.World, f: bxr.input.Frame, actors: [bxr
             g.trigger = false
             g.run.charge = 0.0
             if hit.key != NONE && g.desk.lock <= 0.0 && g.run.arena.grabbed == NONE {
-                let k = g.desk.keys[hit.key]
-                if k.code == CENTER { g.recenter = true; g.desk.state = NONE }
-                g.run.command(mut g.profile,k.code,k.value)
-                w.sound_near(8,0.48,1.16)
-                w.haptic(i.to_u32(),0.27,41.0)
+                g.press_key(mut w,i,hit.key)
             }
             return true
         }
     }
     for i in 0..g.desk.keys.len() {
         let k = g.desk.keys[i]
-        let lit = g.desk.aim[0].key == i || g.desk.aim[1].key == i
+        let lit = g.desk.aim[0].key == i || g.desk.aim[1].key == i || (g.run.state == PLAY && (g.desk.rail.near[0] == i || g.desk.rail.near[1] == i))
         w.set_color(k.tile,ink(if lit { 0xff1227 } else { k.tint }))
     }
     false

@@ -1,0 +1,191 @@
+/// The communion rail. In a headset the player sits behind a narrow brass
+/// shelf at waist height: a rack of guns to reach for, a bowl of blood charges
+/// beside the free hand, and four engraved keys. The numbers live on a small
+/// plaque at the foot of the stage, so nothing covers the room.
+namespace veinshot
+
+const RACK_Y: f32 = 0.05
+const KEY_Y: f32 = -0.074
+
+struct Rail {
+    bowl: math.Vec3 = ORIGIN
+    charges: Vec<bxr.Entity> = []
+    halo: bxr.Entity = ROOT
+    slots: [bxr.Entity; 8] = [ROOT; 8]
+    /// The free hand and whatever it carries.
+    glove: bxr.Entity = ROOT
+    charge: bxr.Entity = ROOT
+    side: f32 = 0.0
+    holding: bool = false
+    dip: f32 = 0.0
+    lefty: bool = false
+    near: [u64; 2] = [NONE; 2]
+}
+
+fn slot_x(i: u64) -> f32 { (i.to_f32()-3.5)*0.112 }
+
+/// A charge is a glass ampoule between two brass caps.
+fn ampoule(mut w: bxr.World, a: Art, e: bxr.Entity, at: math.Vec3, s: f32, q: math.Quat = STILL) -> bxr.Entity {
+    let root = a.node(mut w,e,at)
+    w.set_rot(root,q)
+    a.part(mut w,root,ROD,CRYSTAL,RED,ORIGIN,v(0.86,1.6,0.86).scale(s))
+    a.part(mut w,root,ROD,METAL,GOLD,v(0.0,-0.82*s,0.0),v(1.0,0.42,1.0).scale(s))
+    a.part(mut w,root,ROD,METAL,GOLD,v(0.0,0.82*s,0.0),v(1.0,0.3,1.0).scale(s))
+    a.part(mut w,root,ORB,LIGHT,EMBER,v(0.0,1.03*s,0.0),size(0.46*s))
+    root
+}
+
+/// Side profiles big enough to tell apart by silhouette at arm's length.
+priv fn miniature(mut w: bxr.World, a: Art, e: bxr.Entity, id: u64, bright: bool) {
+    let tint = if bright { gun_color(id) } else { WINE }
+    let trim: u32 = if id == STITCH || id == ARC || id == ECHO { NICKEL } else { GOLD }
+    let along = rz(1.5708)
+    let reach = [0.052f32,0.05,0.071,0.034,0.043,0.05,0.076,0.048]
+    let girth = [0.013f32,0.02,0.009,0.01,0.029,0.012,0.011,0.014]
+    let len = reach[id]
+    a.part(mut w,e,BEVEL,METAL,IRON,v(0.012,0.006,0.006),v(0.034,0.021,0.014))
+    a.part(mut w,e,BEVEL,LEATHER,0x4a210f,v(0.026,-0.014,0.006),v(0.014,0.031,0.012),rz(0.34))
+    a.part(mut w,e,ROD,METAL,trim,v(-len*0.5-0.002,0.009,0.006),v(girth[id],len,girth[id]),along)
+    a.part(mut w,e,ROD,BRIGHT,tint,v(-len*0.8,0.009,0.006),v(girth[id]*1.16,0.005,girth[id]*1.16),along)
+    match id {
+        1 => { a.part(mut w,e,BEVEL,LEATHER,0x4a210f,v(-0.023,-0.003,0.007),v(0.026,0.012,0.018)) }
+        2 => {
+            a.part(mut w,e,ROD,METAL,IRON,v(0.004,0.026,0.006),v(0.011,0.045,0.011),along)
+            a.part(mut w,e,SPIKE,METAL,NICKEL,v(-len-0.006,0.009,0.006),v(0.01,0.024,0.01),along)
+        }
+        3 => { a.part(mut w,e,BEVEL,METAL,GOLD,v(0.003,-0.022,0.006),v(0.012,0.037,0.01),rz(-0.13)) }
+        4 => { a.part(mut w,e,GEAR,METAL,BRASS,v(-0.006,0.009,0.014),v(0.036,0.036,0.01)) }
+        5 => {
+            for i in 0..3u64 { a.part(mut w,e,RIM,BRIGHT,tint,v(-0.016-0.012*i.to_f32(),0.009,0.006),size(0.021+0.004*i.to_f32()),along) }
+        }
+        6 => { a.part(mut w,e,BLADE,GILT,GOLD,v(-0.052,-0.004,0.006),v(0.018,0.056,0.006),rz(1.5708)) }
+        7 => { a.part(mut w,e,RIM,LIGHT,tint,v(-0.017,0.009,0.017),size(0.024),face()) }
+        _ => { a.part(mut w,e,ROD,METAL,trim,v(0.0,0.009,0.006),v(0.025,0.019,0.025),along) }
+    }
+}
+
+fn Lectern.engrave(mut l: Lectern, mut w: bxr.World, a: Art, base: bxr.input.Pose, text: str, x: f32, y: f32, height: f32, color: u32, width: f32, wrap: bool = false) {
+    let cap = height*l.scale
+    let span = bxr.ui.measure(text,cap)
+    if span > width && !wrap { cap *= width/span }
+    let style = bxr.ui.TextStyle { size: cap,color,anchor: .Middle,align: .Center,
+        wrap: if wrap { width } else { 0.0 },line_height: 1.42 }
+    l.lines.push(bxr.ui.Text.new(mut w,a.ui,text,base.compose(pose(v(x,y,0.012))),style))
+}
+
+priv fn Lectern.stud(mut l: Lectern, mut w: bxr.World, a: Art, text: str, code: u64, x: f32, hot: bool = false) {
+    let tint = if code == 0 { BLACK } else if hot { WINE } else { TILE }
+    let tile = a.put(mut w,l.root,BEVEL,VOID,tint,v(x,KEY_Y,0.008),v(0.183,0.05,0.012))
+    l.keys.push(Key { tile,label: l.lines.len(),code,value: 0,x,y: KEY_Y,w: 0.19,h: 0.056,tint })
+    l.engrave(mut w,a,l.place.compose(pose(v(0.0,0.0,0.006))),text,x,KEY_Y,0.0175,if code == 0 { 0x948487 } else { PAPER },0.165)
+}
+
+/// Shelf, rack, keys and plaque. Lines 0 to 5 are the plaque. The rest label keys.
+fn Lectern.shelf(mut l: Lectern, mut w: bxr.World, a: Art, r: Run, p: Profile) {
+    let e = l.root
+    let left = p.options[OPT_HAND] == 1
+    let s: f32 = if left { 1.0 } else { -1.0 }
+    l.rail.side = s
+    // Plaque first, because the status lines have fixed indexes.
+    // It leans towards the free hand, clear of a gun held at the ready.
+    let sign = pose(l.anchor.add(v(s*0.42,-1.05,-2.5)),ry(-s*0.13).mul(rx(-0.45)))
+    l.sign = sign
+    let board = a.node(mut w,ROOT,sign.pos)
+    w.set_rot(board,sign.rot)
+    l.board = board
+    a.part(mut w,board,BEVEL,METAL,BRASS,v(0.0,0.0,-0.034),v(1.83,0.392,0.05))
+    a.part(mut w,board,BEVEL,VOID,0x08070a,v(0.0,0.0,-0.016),v(1.79,0.352,0.04))
+    a.part(mut w,board,BOX,METAL,GOLD,v(0.0,0.052,0.005),v(1.68,0.003,0.004))
+    for side in [-1.0f32,1.0] {
+        a.part(mut w,board,DROP,BRIGHT,RED,v(0.915*side,0.0,0.004),v(0.058,0.09,0.022))
+        a.part(mut w,board,HEX,METAL,GOLD,v(0.915*side,0.0,-0.012),v(0.1,0.04,0.1),face())
+    }
+    l.engrave(mut w,a,sign,"",-0.66,0.112,0.05,ACTIVE,0.4)
+    l.engrave(mut w,a,sign,"",-0.31,0.112,0.05,PAPER,0.4)
+    l.engrave(mut w,a,sign,"",0.31,0.112,0.05,PAPER,0.4)
+    l.engrave(mut w,a,sign,"",0.66,0.112,0.05,MONEY,0.4)
+    l.engrave(mut w,a,sign,weapon(r.gun).name,0.0,0.112,0.05,MONEY,0.34)
+    l.engrave(mut w,a,sign,"",0.0,-0.034,0.042,PAPER,1.7,true)
+    let title = if r.lesson > 0 { "Lesson ${std.num.min(r.lesson,LESSONS)} of ${LESSONS}    /    ${lesson_name(r.lesson)}" }
+                else if r.mode == ENDLESS { "Wave ${r.round+1}    /    ${chapter(r.room).name}" }
+                else { "${district(r.room/6)}    /    ${r.room+1}   ${chapter(r.room).name}" }
+    l.engrave(mut w,a,sign,title,0.0,-0.141,0.029,MONEY,1.6)
+    // The shelf itself.
+    a.part(mut w,e,BEVEL,METAL,BRASS,v(0.0,0.0,-0.024),v(1.0,0.252,0.03))
+    a.part(mut w,e,BEVEL,LEATHER,0x1b0e10,v(0.0,0.0,-0.01),v(0.972,0.226,0.02))
+    a.part(mut w,e,ROD,METAL,GOLD,v(0.0,0.121,-0.004),v(0.017,1.03,0.017),rz(1.5708))
+    a.part(mut w,e,ROD,METAL,GOLD,v(0.0,-0.121,-0.004),v(0.017,1.03,0.017),rz(1.5708))
+    for side in [-1.0f32,1.0] {
+        a.part(mut w,e,ORB,METAL,GOLD,v(side*0.515,0.121,-0.004),size(0.034))
+        a.part(mut w,e,ORB,METAL,GOLD,v(side*0.515,-0.121,-0.004),size(0.034))
+        a.part(mut w,e,BEVEL,GILT,GOLD,v(side*0.489,0.0,-0.004),v(0.021,0.22,0.026))
+    }
+    if r.lesson > 0 { l.stud(mut w,a,"Skip lesson",AGAIN,-0.1) }
+    l.stud(mut w,a,"Reload",LOAD_GUN,-0.297)
+    if r.lesson == 0 { l.stud(mut w,a,if r.mode == DAILY { "Fixed gun" } else { "Swap" },if r.mode == DAILY { 0 } else { CYCLE },-0.1) }
+    l.stud(mut w,a,"Focus",SLOW,0.1)
+    l.stud(mut w,a,"Pause",HALT,0.297,true)
+    for k in 0..l.keys.len() {
+        if l.keys[k].code == LOAD_GUN { l.reload_line = l.keys[k].label }
+        if l.keys[k].code == SLOW { l.focus_line = l.keys[k].label }
+    }
+    for i in 0..WEAPONS {
+        let x = slot_x(i)
+        let open = if r.mode == DAILY { i == r.gun } else { p.available(i) }
+        let mine = i == r.gun
+        let bed = a.put(mut w,e,BEVEL,VOID,if mine { WINE } else { BLACK },v(x,RACK_Y,0.002),v(0.104,0.104,0.01))
+        l.rail.slots[i] = bed
+        if !open {
+            a.part(mut w,e,DROP,METAL,IRON,v(x,RACK_Y,0.007),v(0.024,0.034,0.006))
+            continue
+        }
+        l.keys.push(Key { tile: bed,label: NONE,code: if mine || r.mode == DAILY { 0 } else { EQUIP },value: i,
+            x,y: RACK_Y,w: 0.106,h: 0.106,tint: if mine { WINE } else { BLACK } })
+        // The gun in your hand leaves an empty, lit bed behind.
+        if mine { a.part(mut w,e,HALO,LIGHT,gun_color(i),v(x,RACK_Y,0.009),size(0.062),face()) }
+        else {
+            let model = a.node(mut w,e,v(x,RACK_Y,0.012))
+            miniature(mut w,a,model,i,true)
+        }
+    }
+    // The bowl hangs off the end nearest the free hand.
+    let at = v(s*0.627,0.0,-0.012)
+    l.rail.bowl = l.place.point(at.add(v(0.0,0.0,0.05)))
+    let bowl = a.node(mut w,ROOT,l.place.point(at))
+    l.bowl = bowl
+    a.part(mut w,bowl,ROD,METAL,BRASS,v(0.0,-0.03,0.0),v(0.17,0.052,0.17))
+    a.part(mut w,bowl,ROD,VOID,WINE,v(0.0,-0.001,0.0),v(0.15,0.01,0.15))
+    a.part(mut w,bowl,RIM,METAL,GOLD,v(0.0,0.002,0.0),size(0.172))
+    a.part(mut w,bowl,SPIKE,METAL,BRASS,v(0.0,-0.105,0.0),v(0.09,0.12,0.09),rx(3.14159))
+    a.bar(mut w,e,v(s*0.505,0.0,-0.012),v(s*0.56,0.0,-0.02),0.026,BRASS)
+    l.rail.charges.clear()
+    for i in 0..5u64 {
+        let turn = i.to_f32()*1.2566
+        let spot = if i == 4 { v(0.0,0.032,0.0) } else { v(turn.cos()*0.042,0.018,turn.sin()*0.042) }
+        l.rail.charges.push(ampoule(mut w,a,bowl,spot,0.021,rz(0.42*turn.cos()).mul(rx(0.42*turn.sin()))))
+    }
+    l.rail.halo = a.put(mut w,bowl,HALO,LIGHT,AMBER,v(0.0,0.012,0.0),size(0.2))
+}
+
+/// The empty glove and the ampoule it may hold. Both survive a rebuild.
+fn Rail.hand(mut l: Rail, mut w: bxr.World, a: Art, r: Run, act: bxr.interact.Actor, left: bool, show: bool, time: f32, still: bool) {
+    if l.glove.gen == 0 || l.lefty != left {
+        if l.glove.gen != 0 { w.despawn(l.glove) }
+        l.lefty = left
+        l.glove = a.node(mut w)
+        glove(mut w,a,l.glove,if left { -1.0 } else { 1.0 })
+        l.charge = ampoule(mut w,a,l.glove,v(0.0,0.012,-0.075),0.021)
+        w.set_shown(l.glove,false)
+    }
+    if !show { l.holding = false }
+    w.set_shown(l.glove,show)
+    if l.halo.gen != 0 && r.state == PLAY {
+        let empty = r.rounds == 0 && !l.holding
+        w.set_shown(l.halo,empty)
+        if empty && !still { w.set_scale(l.halo,size(0.2+0.045*(time*7.0).sin())) }
+    }
+    if !show { return }
+    w.set_pos(l.glove,act.aim.point(v(0.0,-0.067,-0.003)))
+    w.set_rot(l.glove,act.aim.rot)
+    w.set_shown(l.charge,l.holding)
+}

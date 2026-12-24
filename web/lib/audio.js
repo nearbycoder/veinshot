@@ -3,9 +3,12 @@ import { State as S } from './bridge.js'
 
 // These are recordings. Pitch and position come from Blood, including the
 // firing hand, a bouncing round, and the exact point where the glass broke.
-export const clips = ['vesper','choir','needle','volta','cylinder','bank','glass','rupture','switch','break','bell','bolt','forge','dusk','lament']
+export const clips = ['vesper','choir','needle','volta','cylinder','bank','glass','rupture','switch','break','bell','bolt','forge','dusk','lament','dart','thump','lance','revenant','seat','dry','draw','dread','chime']
+// Three loops sit in the middle of the table. Effects were added after them.
+const FIRST_LOOP = 12, LAST_LOOP = 14
+const loops = i => i >= FIRST_LOOP && i <= LAST_LOOP
 export const clipURL = i => new URL('../assets/audio/'+clips[i]+'.mp3',import.meta.url)
-const trim = [1,1,1,0.55,1,1.42,1,0.88,1.34,1,0.73,1]
+const trim = [1,1,1,0.55,1,1.42,1,0.88,1.34,1,0.73,1,0,0,0,0.62,0.9,0.72,0.8,0.86,0.6,0.7,0.62,0.4]
 const MAX_SOURCES = 18
 
 export class AudioRack {
@@ -28,7 +31,7 @@ export class AudioRack {
     if (!globalThis.OfflineAudioContext) return
     try {
       const decoder = new OfflineAudioContext(2,1,48000)
-      for (let i=0;i<12;i++) this.load(i,decoder)
+      for (let i=0;i<clips.length;i++) if (!loops(i)) this.load(i,decoder)
     } catch { /* Some browsers need a gesture even to decode. */ }
   }
   unlock() {
@@ -64,7 +67,7 @@ export class AudioRack {
       this.buffers[i] = buf
       const queued = this.waiting.get(i)
       if (queued && performance.now()-queued.time < 160) this.play(i,...queued.args)
-      if (i >= 12) {
+      if (loops(i)) {
         const gain = this.context.createGain()
         gain.gain.value = 0
         const src = this.context.createBufferSource()

@@ -1,0 +1,85 @@
+/// One dare per chamber. Stars reward a clean solution. A dare asks for a
+/// different one, so a solved room is worth a second visit with another plan.
+namespace veinshot
+
+const D_SHOTS: u64 = 0
+const D_TIME: u64 = 1
+const D_CLEAN: u64 = 2
+const D_SPREE: u64 = 3
+const D_BANK: u64 = 4
+const D_LOAD: u64 = 5
+const D_UNHURT: u64 = 6
+
+@derive(Copy)
+struct Dare {
+    kind: u64
+    value: u64 = 0
+}
+
+fn dare(room: u64) -> Dare {
+    match room {
+        // Volta reaches all three eyes. A reason to come back with a later gun.
+        0 => Dare { kind: D_SPREE,value: 3 }
+        1 => Dare { kind: D_TIME,value: 3 }
+        2 => Dare { kind: D_LOAD }
+        3 => Dare { kind: D_SHOTS,value: 1 }
+        4 => Dare { kind: D_CLEAN }
+        5 => Dare { kind: D_UNHURT }
+        6 => Dare { kind: D_CLEAN }
+        7 => Dare { kind: D_TIME,value: 4 }
+        8 => Dare { kind: D_SHOTS,value: 2 }
+        9 => Dare { kind: D_UNHURT }
+        10 => Dare { kind: D_LOAD }
+        11 => Dare { kind: D_UNHURT }
+        12 => Dare { kind: D_LOAD }
+        13 => Dare { kind: D_CLEAN }
+        14 => Dare { kind: D_SPREE,value: 2 }
+        15 => Dare { kind: D_TIME,value: 7 }
+        16 => Dare { kind: D_CLEAN }
+        17 => Dare { kind: D_UNHURT }
+        18 => Dare { kind: D_BANK,value: 2 }
+        19 => Dare { kind: D_TIME,value: 3 }
+        20 => Dare { kind: D_SHOTS,value: 1 }
+        21 => Dare { kind: D_CLEAN }
+        22 => Dare { kind: D_LOAD }
+        23 => Dare { kind: D_BANK,value: 4 }
+        24 => Dare { kind: D_SPREE,value: 6 }
+        25 => Dare { kind: D_UNHURT }
+        26 => Dare { kind: D_SPREE,value: 2 }
+        27 => Dare { kind: D_SPREE,value: 3 }
+        28 => Dare { kind: D_CLEAN }
+        29 => Dare { kind: D_UNHURT }
+        30 => Dare { kind: D_BANK,value: 2 }
+        31 => Dare { kind: D_BANK,value: 2 }
+        32 => Dare { kind: D_BANK,value: 4 }
+        33 => Dare { kind: D_SPREE,value: 5 }
+        34 => Dare { kind: D_CLEAN }
+        _ => Dare { kind: D_UNHURT }
+    }
+}
+
+fn dare_text(room: u64) -> str {
+    let d = dare(room)
+    match d.kind {
+        0 => if d.value == 1 { "Clear it with a single shot" } else { "Clear it in ${d.value} shots" }
+        1 => "Clear it in ${d.value} seconds"
+        2 => "Clear it without missing"
+        3 => "Break ${d.value} with one shot"
+        4 => "Land ${d.value} bank shots and clear it"
+        5 => "Clear it on one magazine"
+        _ => "Clear it without a scratch"
+    }
+}
+
+fn Run.dared(r: Run) -> bool {
+    let d = dare(r.room)
+    match d.kind {
+        0 => r.attempts <= d.value
+        1 => r.time <= d.value.to_f32()
+        2 => r.attempts > 0 && r.hits >= r.attempts
+        3 => r.spree >= d.value
+        4 => r.rebounds >= d.value
+        5 => r.loads == 0
+        _ => r.injuries == 0
+    }
+}

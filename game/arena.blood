@@ -25,6 +25,7 @@ const WARD: u64 = 18
 const CRANK: u64 = 19
 const SHUTTER: u64 = 20
 const TURRET: u64 = 21
+const PRISM: u64 = 23
 const NONE: u64 = 999
 const MAX_PIECES: u64 = 32
 const MAX_BOLTS: u64 = 24
@@ -51,6 +52,7 @@ struct Piece {
     full: i64 = 1
     link: u64 = 0
     mirror_target: u64 = NONE
+    twin: u64 = NONE
     active: bool = true
     lit: bool = false
     credited: bool = false
@@ -58,6 +60,9 @@ struct Piece {
     flash: f32 = 0.0
     shield: f32 = 0.0
     open: f32 = 0.0
+    /// The simulation removes a piece at once. This keeps its model on stage
+    /// until the visible blast wave arrives.
+    linger: f32 = 0.0
 }
 
 fn Piece.enemy(p: Piece) -> bool {
@@ -96,6 +101,7 @@ struct Beam {
     end: math.Vec3 = math.Vec3.ZERO
     kind: u64 = 0
     life: f32 = 0.0
+    wait: f32 = 0.0
 }
 
 /// Feedback travels to the rendering and sound layers once, after the simulation step.
@@ -104,6 +110,7 @@ struct Cue {
     code: u64
     pos: math.Vec3
     value: u64 = 0
+    wait: f32 = 0.0
 }
 
 const FIRE: u64 = 0
@@ -121,6 +128,12 @@ const FOCUS: u64 = 11
 const DEFEAT: u64 = 12
 const TICK: u64 = 13
 const GRAZE: u64 = 14
+// 15 to 17 are score cues. See feedback.blood.
+const WARN: u64 = 18
+const SEATED: u64 = 19
+const DRY: u64 = 20
+const TAKEN: u64 = 21
+const PRAISE: u64 = 22
 
 struct Arena {
     pieces: Vec<Piece> = []
@@ -142,6 +155,10 @@ struct Arena {
     grab_depth: f32 = 0.0
     last_grab: math.Vec3 = math.Vec3.ZERO
     latch: bool = false
+    /// Delay on cues, traces and wreckage emitted by the current blast hop.
+    lag: f32 = 0.0
+    /// Longest delay still to play out. The finale waits for it.
+    settle: f32 = 0.0
 }
 
 fn Arena.add(mut a: Arena, kind: u64, x: f32, y: f32, depth: f32 = 7.5, link: u64 = 0) -> u64 {
@@ -155,6 +172,7 @@ fn Arena.add(mut a: Arena, kind: u64, x: f32, y: f32, depth: f32 = 7.5, link: u6
     if kind == MINE { p.radius = 0.38 }
     if kind == KEG { p.radius = 0.43 }
     if kind == RELIC { p.radius = 0.225 }
+    if kind == PRISM { p.radius = 0.46 }
     if kind == WEIGHT { p.radius = 0.40 }
     if kind == SOCKET { p.radius = 0.60 }
     if kind == ANVIL { p.radius = 0.50 }
@@ -205,6 +223,18 @@ fn Arena.mirror(mut a: Arena, x: f32, y: f32, depth: f32, target: u64, crank: u6
     i
 }
 
+/// One shot in, two banked shots out. The facets are cut for two exact targets.
+fn Arena.prism(mut a: Arena, x: f32, y: f32, depth: f32, first: u64, second: u64) {
+    let i = a.add(PRISM,x,y,depth)
+    a.pieces[i].mirror_target = first
+    a.pieces[i].twin = second
+}
+
+fn Arena.facet(a: Arena, p: Piece, j: u64) -> math.Vec3 {
+    let id = if j == 0 { p.mirror_target } else { p.twin }
+    a.pieces[id].pos.sub(p.pos).normalize_or_zero()
+}
+
 fn Arena.lock(mut a: Arena, x: f32, y: f32, d: f32, w: f32, h: f32, group: u64 = 1) {
     let _ = a.panel(DOOR, x, y, d, w, h, group)
 }
@@ -224,11 +254,17 @@ fn Arena.weight(mut a: Arena, x: f32, y: f32, socket_x: f32, socket_y: f32, grou
 }
 
 fn Arena.cue(mut a: Arena, code: u64, pos: math.Vec3, value: u64 = 0) {
-    if a.cues.len() < 60 { a.cues.push(Cue { code, pos, value }) }
+    if a.cues.len() < 60 { a.cues.push(Cue { code, pos, value, wait: a.lag }) }
+}
+
+fn Arena.shatter(mut a: Arena, id: u64) {
+    a.pieces[id].active = false
+    a.pieces[id].linger = a.lag
+    a.settle = std.f32.max(a.settle,a.lag)
 }
 
 fn Arena.trace(mut a: Arena, start: math.Vec3, end: math.Vec3, kind: u64 = 0) {
-    a.beams[a.beam_at] = Beam { start, end, kind, life: 0.13 }
+    a.beams[a.beam_at] = Beam { start, end, kind, life: 0.13, wait: a.lag }
     a.beam_at = (a.beam_at + 1) % 40
 }
 

@@ -50,7 +50,7 @@ fn weapon(id: u64) -> Weapon {
             description: "Hold the trigger to empty a magazine of hypodermic darts. Each fourth shot stings twice."
             first: "Swarm  /  six extra darts"
             second: "Venom  /  double every other hit"
-            unlock: 8, capacity: 16, delay: 0.115, reload: 1.28, sound: 2, tone: 1.35
+            unlock: 8, capacity: 16, delay: 0.115, reload: 1.28, sound: 15
         }
         4 => Weapon {
             name: "Censer"
@@ -58,7 +58,7 @@ fn weapon(id: u64) -> Weapon {
             description: "Hurl a shell of unstable ichor. The explosion reaches around cover and bursts sealed hearts."
             first: "Incense  /  wider blast"
             second: "Furnace  /  double splash"
-            unlock: 12, capacity: 2, delay: 0.78, reload: 1.56, damage: 2, sound: 1, tone: 0.72
+            unlock: 12, capacity: 2, delay: 0.78, reload: 1.56, damage: 2, sound: 16
         }
         5 => Weapon {
             name: "Volta"
@@ -74,7 +74,7 @@ fn weapon(id: u64) -> Weapon {
             description: "Hold to charge a lance. Release at full heat for a punishing shot that shatters armor."
             first: "Fervor  /  charge twice as fast"
             second: "Judgment  /  seven damage"
-            unlock: 21, capacity: 3, delay: 0.38, reload: 1.08, damage: 2, sound: 3, tone: 0.65
+            unlock: 21, capacity: 3, delay: 0.38, reload: 1.08, damage: 2, sound: 17
         }
         7 => Weapon {
             name: "Afterlife"
@@ -82,7 +82,7 @@ fn weapon(id: u64) -> Weapon {
             description: "Each shot returns along your original sightline after a short delay. Line up the next arrival."
             first: "Reprise  /  faster echo"
             second: "Encore  /  second echo"
-            unlock: 27, capacity: 6, delay: 0.36, reload: 1.2, sound: 0, tone: 1.3
+            unlock: 27, capacity: 6, delay: 0.36, reload: 1.2, sound: 18
         }
         _ => Weapon {
             name: "Vesper"

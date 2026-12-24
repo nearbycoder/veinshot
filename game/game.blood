@@ -73,6 +73,16 @@ fn Game.build(mut g: Game, mut w: bxr.World) {
             line(mut w,e,center.sub(half),center.add(half),0.078)
             g.rails.push(e)
         }
+        if p.kind == PRISM {
+            // Etched light shows both routes before the first shot.
+            for j in 0..2u64 {
+                let goal = g.run.arena.pieces[if j == 0 { p.mirror_target } else { p.twin }].pos
+                let e = g.art.put(mut w,ROOT,BEAM,VAPOR,BLUE,ORIGIN)
+                line(mut w,e,p.pos,p.pos.lerp(goal,0.86),0.012)
+                w.set_color(e,ink(BLUE,96))
+                g.rails.push(e)
+            }
+        }
     }
     g.effects.reset(mut w)
     g.tallies.clear(mut w)
@@ -189,12 +199,13 @@ fn Game.intent(mut g: Game, mut w: bxr.World, f: bxr.input.Frame, acts: [bxr.int
 
 fn Game.pointer(mut g: Game, mut w: bxr.World, acts: [bxr.interact.Actor; 2], flat: bool) {
     g.run.aimed = EMPTY
-    w.set_shown(g.effects.reflected,false)
+    g.effects.unplan(mut w)
     for i in 0..2u64 {
         let hand = acts[i]
         let ray = g.effects.ray[i]
         let dot = g.effects.cross[i]
         let selected = g.desk.aim[i]
+        if g.run.reveal > 0.0 { w.set_shown(ray,false); w.set_shown(dot,false); continue }
         if !flat && hand.active && (g.run.state != PLAY || (selected.over && g.run.arena.grabbed == NONE)) {
             let tip = if selected.over { selected.point } else { hand.aim.point(v(0.0,0.0,-2.0)) }
             let color = if selected.key != NONE { AQUA } else { RED }
@@ -227,13 +238,7 @@ fn Game.pointer(mut g: Game, mut w: bxr.World, acts: [bxr.interact.Actor; 2], fl
             line(mut w,ray,start,at,if holding { 0.019 } else { 0.005 })
             w.set_color(ray,ink(color,163))
         }
-        if !holding && hit.any() && !hit.bolt && g.run.arena.pieces[hit.id].kind == MIRROR {
-            let out = reflect(dir,hit.normal)
-            let next = g.run.arena.cast(at,out,g.run.aim_margin(g.profile),hit.id)
-            let end = if next.any() { next.pos } else { at.add(out.scale(8.0)) }
-            line(mut w,g.effects.reflected,at,end,0.017)
-            w.set_color(g.effects.reflected,ink(if next.any() { AQUA } else { BLUE }))
-        }
+        if !holding && i == g.primary && hit.any() && !hit.bolt { g.effects.plan(mut w,g.run,hit,dir,g.run.aim_margin(g.profile)) }
     }
 }
 
@@ -260,6 +265,13 @@ pub fn update(mut g: Game, mut w: bxr.World, f: bxr.input.Frame) {
     if g.run.state != VIEWER {
         g.locate(mut w,f)
         if f.menu_open && g.run.state == PLAY { g.run.command(mut g.profile,HALT,0) }
+        g.run.hands = !flat
+        g.run.bare = f.hands[g.primary].kind == bxr.abi.HAND_TRACKED_HAND
+        // The first headset visit starts with the lesson. A flat screen has
+        // its own keys on show, so there it waits under How to play.
+        if !flat && !g.profile.taught && g.run.state == PLAY && g.run.mode == CAMPAIGN && g.run.room == 0 &&
+           !g.run.began && g.run.lesson == 0 && g.profile.cleared() == 0 { g.run.teach(g.profile) }
+        if g.run.dismissed { g.run.dismiss(mut g.profile) }
         g.run.tick(mut g.profile,dt,f.head.pos)
         if !g.controls(mut w,f,actors) { g.intent(mut w,f,actors) }
         else { g.trigger = false; g.buffered = false }
@@ -280,11 +292,14 @@ pub fn update(mut g: Game, mut w: bxr.World, f: bxr.input.Frame) {
     }
     let hand = actors[g.primary]
     let reading = !flat && g.run.state == PLAY && g.desk.aim[g.primary].over && g.run.arena.grabbed == NONE
-    g.gun.lowered = if flat || still || g.run.state != PLAY || hand.select.down && !reading { 0.0f32 }
+    g.gun.lowered = if flat || still || (g.run.state != PLAY && g.run.reveal <= 0.0) || hand.select.down && !reading { 0.0f32 }
                     else if reading { std.f32.min(1.0,g.gun.lowered+dt*10.0) }
                     else { std.f32.max(0.0,g.gun.lowered-dt*14.0) }
-    g.gun.show(mut w,g.art,g.run,g.profile,f.head,hand.aim,flat,g.profile.options[OPT_HAND]==1,hand.active && !(reading && still),g.time,f.views[0].proj)
-    g.effects.step(mut w,g.art,g.run,g.profile,g.gun,g.primary,dt)
+    g.gun.show(mut w,g.art,g.run,g.profile,f.head,hand.aim,flat,g.profile.options[OPT_HAND]==1,hand.active && !(reading && still),g.time,f.views[0].proj,dt)
+    let other = actors[1-g.primary]
+    let serving = !flat && g.run.state == PLAY && other.active && !g.loco.busy[1-g.primary]
+    g.desk.rail.hand(mut w,g.art,g.run,other,g.primary == 1,serving,g.time,still)
+    g.effects.step(mut w,g.art,g.run,g.profile,mut g.gun,g.primary,dt)
     g.tallies.show(mut w,g.run,g.profile,f)
     g.pointer(mut w,actors,flat)
     g.run.arena.cues.clear()

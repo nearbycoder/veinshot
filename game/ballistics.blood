@@ -154,13 +154,16 @@ fn Run.damage(mut r: Run, id: u64, amount: i64, bypass: bool) -> bool {
                 }
             }
             r.arena.cue(EXPLODE,p.pos,BOSS)
-            r.note(6)
+            r.escalate(id)
+            r.note(17+r.room/6)
         }
     }
     r.arena.pieces[id].hp = hp
     r.arena.pieces[id].flash = 0.14
     if hp <= 0 {
-        r.arena.pieces[id].active = false
+        r.arena.shatter(id)
+        // The Keeper stays on stage while the effects layer takes it apart.
+        if p.kind == BOSS { r.arena.pieces[id].linger = FALL }
         r.kills += 1
         r.score(if p.kind == BOSS { 1500 } else if p.enemy() { 240 } else { 120 },p.pos)
         r.arena.cue(BREAK,p.pos,p.kind)
@@ -171,10 +174,54 @@ fn Run.damage(mut r: Run, id: u64, amount: i64, bypass: bool) -> bool {
     true
 }
 
+/// Each Keeper changes the fight in one way at every broken heart. A pause
+/// follows, and the volley in the air dies, so the change can be read.
+fn Run.escalate(mut r: Run, id: u64) {
+    let phase = r.arena.phase.to_f32()
+    r.arena.pieces[id].delay = 3.1
+    r.arena.pieces[id].linger = 0.0
+    for i in 0..MAX_BOLTS {
+        if r.arena.bolts[i].ttl <= 0.0 || r.arena.bolts[i].source != id { continue }
+        r.arena.bolts[i].ttl = 0.0
+        r.arena.cue(BLOCK,r.arena.bolts[i].pos)
+    }
+    let home = r.arena.pieces[id].home
+    match r.room / 6 {
+        // The Collector walks up the aisle to collect in person.
+        0 => { home.z += 1.35 }
+        // The Foreman's own presses come down within reach.
+        1 => {
+            if r.arena.phase == 2 {
+                for i in 0..r.arena.pieces.len() {
+                    if r.arena.pieces[i].kind == ANVIL { r.arena.pieces[i].active = true; r.arena.pieces[i].flash = 0.32 }
+                }
+            }
+        }
+        // Mother Static dives under the water line, then towers over it.
+        2 => { home.y = if r.arena.phase == 1 { 2.12 } else { 3.02 } }
+        // The Widow starts to sway on her thread.
+        3 => {
+            r.arena.pieces[id].travel = v(0.62*phase,0.0,0.0)
+            r.arena.pieces[id].rate = 0.55+0.2*phase
+        }
+        // The Timekeeper's seals change to a ticking hand. See `Run.animate`.
+        4 => {}
+        // Saint Vey tears loose of the engine and rises over the room.
+        _ => { home.y += 0.31; home.z += 0.62 }
+    }
+    r.arena.pieces[id].home = home
+}
+
 /// A finite queue ensures each keg participates at most once, even in a closed loop.
+/// Every hop is resolved now. Its cues, traces and wreckage are staggered so
+/// the player sees and hears the fuse run from one barrel to the next.
+const HOP: f32 = 0.115
 fn Run.blast(mut r: Run, pos: math.Vec3, radius: f32, power: i64) -> bool {
     let chain = [math.Vec3.ZERO; 33]
+    let depth = [0.0f32; 33]
+    let base = r.arena.lag
     chain[0] = pos
+    depth[0] = base
     let count = 1u64
     let head = 0u64
     let success = false
@@ -182,26 +229,33 @@ fn Run.blast(mut r: Run, pos: math.Vec3, radius: f32, power: i64) -> bool {
         let at = chain[head]
         let range: f32 = if head == 0 { radius } else { 2.34 }
         let damage: i64 = if head == 0 { power } else { 3 }
+        r.arena.lag = depth[head]
         r.arena.cue(EXPLODE,at)
+        r.arena.lag += HOP*0.5
         for i in 0..r.arena.pieces.len() {
             let p = r.arena.pieces[i]
             if !p.active || p.pos.sub(at).length_sq() > range * range { continue }
             if p.kind == KEG {
-                r.arena.pieces[i].active = false
+                r.arena.trace(at,p.pos,3)
+                r.arena.shatter(i)
+                r.arena.pieces[i].linger = depth[head]+HOP
                 chain[count] = p.pos
+                depth[count] = depth[head]+HOP
                 count += 1
                 r.credit(55,p.pos)
                 success = true
             } else if p.kind == GLASS {
-                r.arena.pieces[i].active = false
+                r.arena.shatter(i)
                 r.arena.cue(BREAK,p.pos,GLASS)
                 success = true
             } else if p.goal() {
+                r.arena.trace(at,p.pos,3)
                 if r.damage(i,damage,true) { success = true }
             }
         }
         head += 1
     }
+    r.arena.lag = base
     success
 }
 
@@ -210,7 +264,9 @@ fn Run.arc(mut r: Run, origin: u64, rank: u64) {
     visited[origin] = true
     let pos = r.arena.pieces[origin].pos
     let hops: u64 = if rank >= 1 { 4 } else { 2 }
+    let base = r.arena.lag
     for h in 0..hops {
+        r.arena.lag += 0.07
         let best: f32 = 9.15
         let near = NONE
         for i in 0..r.arena.pieces.len() {
@@ -219,13 +275,14 @@ fn Run.arc(mut r: Run, origin: u64, rank: u64) {
             let d = pos.sub(p.pos).length_sq()
             if d < best { near = i; best = d }
         }
-        if near == NONE { return }
+        if near == NONE { break }
         let next = r.arena.pieces[near].pos
         visited[near] = true
         r.arena.trace(pos,next,2)
         let _ = r.damage(near,if rank == 2 { 2 } else { 1 },false)
         pos = next
     }
+    r.arena.lag = base
 }
 
 fn Run.switch_on(mut r: Run, id: u64) -> bool {
@@ -279,13 +336,13 @@ fn Run.impact(mut r: Run, id: u64, amount: i64, bank: bool, gun: u64, rank: u64)
     if p.kind == KEY || p.kind == BELL || p.kind == CRANK { return r.switch_on(id) }
     if p.kind == RELIC {
         r.found = true
-        r.arena.pieces[id].active = false
+        r.arena.shatter(id)
         r.arena.cue(PICKUP,p.pos)
         r.note(4)
         return true
     }
     if p.kind == MINE {
-        r.arena.pieces[id].active = false
+        r.arena.shatter(id)
         r.arena.cue(EXPLODE,p.pos)
         r.hurt(p.pos)
         return false
@@ -297,13 +354,13 @@ fn Run.impact(mut r: Run, id: u64, amount: i64, bank: bool, gun: u64, rank: u64)
         return true
     }
     if p.kind == KEG {
-        r.arena.pieces[id].active = false
+        r.arena.shatter(id)
         r.credit(55,p.pos)
         let _ = r.blast(p.pos,2.34,3)
         return true
     }
     if p.kind == GLASS {
-        r.arena.pieces[id].active = false
+        r.arena.shatter(id)
         r.arena.cue(BREAK,p.pos,GLASS)
         r.credit(25,p.pos)
         return true
@@ -331,6 +388,7 @@ fn Run.parry(mut r: Run, mut p: Profile, hit: Hit) {
     r.award(mut p,12)
     r.score(85,hit.pos)
     r.arena.cue(PARRIED,hit.pos)
+    r.parried += 1
     if !ward { return }
     r.rounds = std.num.min(r.mag(),r.rounds+1)
     r.ready = std.f32.min(0.14,r.ready)
@@ -355,11 +413,11 @@ fn Run.parry(mut r: Run, mut p: Profile, hit: Hit) {
 /// A maximum of four bounces and four penetrations is enough even for opposed mirrors.
 /// Each segment starts a little clear of the previous plane.
 fn Run.shoot(mut r: Run, mut profile: Profile, origin: math.Vec3, forward: math.Vec3,
-             power: i64, gun: u64, rank: u64, margin: f32) -> bool {
+             power: i64, gun: u64, rank: u64, margin: f32, split: u64 = 0, skip: u64 = NONE) -> bool {
     let from = origin
     let dir = forward
-    let previous = NONE
-    let bank = false
+    let previous = skip
+    let bank = split > 0
     let good = false
     let pierce: u64 = if gun == STITCH { if rank > 0 { 3 } else { 1 } } else { 0 }
     for step in 0..8u64 {
@@ -376,6 +434,15 @@ fn Run.shoot(mut r: Run, mut profile: Profile, origin: math.Vec3, forward: math.
             r.arena.cue(BOUNCE,hit.pos)
             dir = reflect(dir,hit.normal)
             bank = true
+        } else if p.kind == PRISM {
+            // Two hops are enough for a pair of prisms and rule out a loop.
+            if split >= 2 { break }
+            r.arena.cue(BOUNCE,p.pos)
+            r.arena.pieces[hit.id].flash = 0.3
+            for j in 0..2u64 {
+                if r.shoot(mut profile,p.pos,r.arena.facet(p,j),power,gun,rank,margin,split+1,hit.id) { good = true }
+            }
+            break
         } else {
             let did = r.impact(hit.id,power,bank,gun,rank)
             if did {
@@ -404,7 +471,30 @@ fn Run.reload(mut r: Run) {
     if r.state != PLAY || r.reloading > 0.0 || r.rounds >= r.mag() { return }
     r.charge = 0.0
     r.reloading = r.reload_time()
+    r.loads += 1
     r.arena.cue(LOAD,eye())
+}
+
+/// A charge pushed into the gun by hand. It skips the timer and feeds focus,
+/// so doing it yourself is always better than waiting for the mechanism.
+fn Run.hand_load(mut r: Run) -> bool {
+    if r.state != PLAY || r.rounds >= r.mag() { return false }
+    r.reloading = 0.0
+    r.charge = 0.0
+    r.rounds = r.mag()
+    r.fired_since_load = 0
+    r.ready = std.f32.max(r.ready,0.12)
+    r.loads += 1
+    r.meter = std.f32.min(1.0,r.meter+0.08)
+    if r.message == 13 || r.message == 23 { r.message_time = 0.0 }
+    r.arena.cue(SEATED,eye(),r.gun)
+    true
+}
+
+/// The mechanism loads itself in Automatic, and on a flat screen where there
+/// is no bowl of charges to reach for.
+fn Run.self_loading(r: Run, p: Profile) -> bool {
+    p.options[OPT_RELOAD] == 1 || (p.options[OPT_RELOAD] == 3 && !r.hands)
 }
 
 fn Run.activate(mut r: Run, mut p: Profile) {
@@ -429,7 +519,14 @@ fn Run.defer_echo(mut r: Run, echo: Echo) {
 /// Pellets and echoes share the trigger pull’s accuracy credit and cost one round.
 fn Run.fire(mut r: Run, mut p: Profile, origin: math.Vec3, dir: math.Vec3) {
     if r.state != PLAY || r.reloading > 0.0 || r.ready > 0.0 { return }
-    if r.rounds == 0 { r.reload(); return }
+    if r.rounds == 0 {
+        if r.hands && p.options[OPT_RELOAD] == 3 {
+            r.ready = 0.34
+            r.arena.cue(DRY,origin)
+            r.note(23,2.4)
+        } else { r.reload() }
+        return
+    }
     let spec = weapon(r.gun)
     let gun = r.gun
     let rank = r.rank
@@ -468,8 +565,9 @@ fn Run.fire(mut r: Run, mut p: Profile, origin: math.Vec3, dir: math.Vec3) {
         if rank == 2 { r.defer_echo(Echo { wait: 0.25,start: origin,dir,damage,uncredited }) }
     }
     if good { r.hits += 1 } else { r.streak = 0 }
+    r.spree = std.num.max(r.spree,r.kills-before)
     if r.kills >= before + 3 { r.award(mut p,3) }
-    if r.rounds == 0 && p.options[OPT_RELOAD] == 1 { r.reload() }
+    if r.rounds == 0 && r.arena.left() > 0 && r.self_loading(p) { r.reload() }
     if r.hp <= 0 { r.finish(mut p,false) }
     else if r.arena.left() == 0 { r.finish(mut p,true) }
 }

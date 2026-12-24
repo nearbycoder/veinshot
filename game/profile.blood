@@ -25,13 +25,18 @@ const OPT_BEAM: u64 = 13
 const OPT_CONTRACT: u64 = 14
 const OPT_PERF: u64 = 15
 const OPT_VIGNETTE: u64 = 16
-const OPTIONS: u64 = 17
+const OPT_REACH: u64 = 17
+const OPT_RAIL: u64 = 18
+const OPTIONS: u64 = 19
+/// Options up to here own one save word each. Later ones share the last word.
+const OPTION_WORDS: u64 = 17
+const EXTRAS: u64 = 127
 
 fn choices(i: u64) -> u64 {
     match i {
-        0 | 2 | 3 | 5 | 8 | 15 => 3
+        0 | 2 | 3 | 5 | 15 | 17 | 18 => 3
         10 | 11 => 11
-        14 => 4
+        8 | 14 => 4
         _ => 2
     }
 }
@@ -41,7 +46,9 @@ struct Profile {
     levels: [u64; 36] = [0u64; 36]
     relics: [u64; 36] = [0u64; 36]
     ranks: [u64; 8] = [0u64; 8]
-    options: [u64; 17] = [1u64,0,0,0,0,1,0,0,1,0,8,4,0,1,0,0,1]
+    options: [u64; 19] = [1u64,0,0,0,0,1,0,0,3,0,8,4,0,1,0,0,1,0,0]
+    dares: [bool; 36] = [false; 36]
+    taught: bool = false
     records: [u64; 4] = [0u64; 4]
     day: u64 = 0
     best_wave: u64 = 0
@@ -65,6 +72,12 @@ fn Profile.stars(p: Profile) -> u64 {
 fn Profile.cups(p: Profile) -> u64 {
     let n = 0u64
     for i in 0..ROOMS { n += p.relics[i] }
+    n
+}
+
+fn Profile.black(p: Profile) -> u64 {
+    let n = 0u64
+    for i in 0..ROOMS { if p.dares[i] { n += 1 } }
     n
 }
 
@@ -103,11 +116,14 @@ fn Profile.encode(p: Profile, mut out: [u32]) {
     out[5] = p.best_wave.to_u32()
     for i in 0..4u64 { out[6+i] = p.records[i].to_u32() }
     for i in 0..WEAPONS { out[10+i] = p.ranks[i].to_u32() }
-    for i in 0..OPTIONS { out[18+i] = p.options[i].to_u32() }
+    for i in 0..OPTION_WORDS { out[18+i] = p.options[i].to_u32() }
     for i in 0..ROOMS {
         out[40+i] = p.levels[i].to_u32()
-        out[76+i] = p.relics[i].to_u32()
+        out[76+i] = p.relics[i].to_u32() | (if p.dares[i] { 2u32 } else { 0u32 })
     }
+    // Zero in a save from version 1.0 means the defaults and no lesson yet.
+    out[EXTRAS] = p.options[OPT_REACH].to_u32() | (p.options[OPT_RAIL].to_u32() << 2) |
+        (if p.taught { 16u32 } else { 0u32 })
 }
 
 fn Profile.decode(data: [u32]) -> Profile {
@@ -119,13 +135,19 @@ fn Profile.decode(data: [u32]) -> Profile {
     p.best_wave = data[5].to_u64()
     for i in 0..4u64 { p.records[i] = data[6+i].to_u64() }
     for i in 0..WEAPONS { p.ranks[i] = std.num.min(data[10+i].to_u64(),2u64) }
+    let extra = data[EXTRAS].to_u64()
+    p.taught = extra & 16 != 0
     for i in 0..OPTIONS {
-        let val = data[18+i].to_u64()
+        let val = if i < OPTION_WORDS { data[18+i].to_u64() } else { (extra >> ((i-OPTION_WORDS)*2)) & 3 }
         if val < choices(i) { p.options[i] = val }
     }
     for i in 0..ROOMS {
         p.levels[i] = std.num.min(3u64,data[40+i].to_u64())
-        p.relics[i] = std.num.min(1u64,data[76+i].to_u64())
+        let found = data[76+i].to_u64()
+        if found < 4 {
+            p.relics[i] = found & 1
+            p.dares[i] = found & 2 != 0 && p.levels[i] > 0
+        } else { p.relics[i] = 1 }
     }
     p.checkpoint = Checkpoint.unpack(data,p.cleared())
     let gun = data[1].to_u64()

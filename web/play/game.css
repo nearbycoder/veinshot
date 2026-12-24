@@ -196,10 +196,13 @@ kbd{font:500 .69rem/1 var(--mono);text-transform:uppercase;padding:.36rem .39rem
 .badge-list b{font-size:1.25rem}
 .totals{justify-content:center;gap:1.4rem;margin-top:.75rem;font:500 .79rem var(--mono)}
 .totals .ic{margin-right:.46em}
-#menus:has(.result-panel){animation:veil .46s ease-out both}
-#menus:has(.result-panel) .result-panel{animation-delay:.23s}
-.keeper-down #menus:has(.result-panel){animation-delay:.55s}
-.keeper-down #menus:has(.result-panel) .result-panel{animation-delay:.76s}
+#menus:has(.result-panel){animation:veil .46s .32s ease-out both}
+#menus:has(.result-panel) .result-panel{animation-delay:.5s}
+.keeper-down #menus:has(.result-panel){animation-delay:1.5s}
+.keeper-down #menus:has(.result-panel) .result-panel{animation-delay:1.72s}
+.dare{display:flex;align-items:center;justify-content:center;gap:.5em;margin:.2rem 0 .7rem;color:#d8c6c0;font-weight:500}
+.dare.met{color:#74f3ec}
+.pause-sub .dare{justify-content:flex-start}
 .epitaph{color:var(--gold);margin:-.2rem auto .83rem;font-weight:600}
 @keyframes veil{0%,28%{opacity:0;backdrop-filter:none}to{opacity:1;backdrop-filter:blur(7px)}}
 .result-panel{text-align:center;width:min(100%,49rem);padding:2.5rem 2.7rem 1.86rem}

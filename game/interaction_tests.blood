@@ -1,6 +1,6 @@
 namespace veinshot
 
-fn vr_frame(mut w: bxr.World, mut g: Game, target: math.Vec3, trigger: bool, secondary: bool = false, eye_y: f32 = 1.55, hand: u64 = 1, stick_x: f32 = 0.0, stick_y: f32 = 0.0, bare: bool = false) {
+fn vr_frame(mut w: bxr.World, mut g: Game, target: math.Vec3, trigger: bool, secondary: bool = false, eye_y: f32 = 1.55, hand: u64 = 1, stick_x: f32 = 0.0, stick_y: f32 = 0.0, bare: bool = false, free: math.Vec3 = ORIGIN, free_press: bool = false) {
     let input: [f32; 1024] = [0.0f32; 1024]
     input[bxr.abi.IN_MODE] = bxr.abi.MODE_VR.to_f32()
     input[bxr.abi.IN_DT] = 1.0 / 90.0
@@ -27,11 +27,39 @@ fn vr_frame(mut w: bxr.World, mut g: Game, target: math.Vec3, trigger: bool, sec
         input[start+5] = rot.z
         input[start+6] = rot.w
     }
+    // The other hand, given as a world position because it reaches for things.
+    if free != ORIGIN {
+        let at = w.rig.point_to_room(free)
+        let o = bxr.abi.IN_HANDS + (1-hand)*bxr.abi.HAND_STRIDE
+        input[o] = input[h]
+        input[o+bxr.abi.HAND_TRACKED] = input[h+bxr.abi.HAND_TRACKED]
+        if free_press { input[o+(if bare { bxr.abi.HAND_TRIGGER } else { bxr.abi.HAND_SQUEEZE })] = 1.0 }
+        for id in [bxr.abi.HAND_AIM,bxr.abi.HAND_GRIP] {
+            input[o+id] = at.x
+            input[o+id+1] = at.y
+            input[o+id+2] = at.z
+            input[o+id+6] = 1.0
+        }
+    }
     let f = bxr.input.Frame.decode(input)
     w.rig.apply(mut f)
     w.begin()
     update(mut g,mut w,f)
 
+}
+
+/// Reach into the bowl, carry the charge to the gun and let go of it.
+fn vr_load(mut w: bxr.World, mut g: Game, eye_y: f32, hand: u64, bare: bool = false) {
+    let rest = v(0.0,1.5,-5.0)
+    let bowl = g.desk.rail.bowl
+    for i in 0..4u64 { vr_frame(mut w,mut g,rest,false,false,eye_y,hand,0.0,0.0,bare,bowl) }
+    for i in 0..6u64 { vr_frame(mut w,mut g,rest,false,false,eye_y,hand,0.0,0.0,bare,bowl,true) }
+    let to = g.gun.breech
+    for i in 0..18u64 {
+        let t = std.f32.min(1.0,i.to_f32()/14.0)
+        vr_frame(mut w,mut g,rest,false,false,eye_y,hand,0.0,0.0,bare,bowl.lerp(to,t),true)
+    }
+    for i in 0..5u64 { vr_frame(mut w,mut g,rest,false,false,eye_y,hand) }
 }
 
 test "XR menu selections do not shoot on arrival and recenter maintains seated height" {
@@ -179,6 +207,7 @@ test "a Keeper shatters in stages before the XR rewards appear, with an immediat
         let g = setup(mut w)
         g.profile.options[OPT_MOTION] = motion
         g.run.open_room(g.profile,5)
+        g.run.arena.pieces[0].delay = 99.0
         let at = g.run.arena.pieces[0].pos
         vr_frame(mut w,mut g,at,false)
         assert g.desk.state == PLAY
@@ -192,9 +221,12 @@ test "a Keeper shatters in stages before the XR rewards appear, with an immediat
         assert g.run.state == WON
         if motion == 0 {
             assert g.desk.state == NONE && g.effects.collapse > 0.0
-            for i in 0..36u64 { vr_frame(mut w,mut g,at,true) }
-            assert g.desk.state == NONE && g.effects.collapse <= 0.0
-            for i in 0..36u64 { vr_frame(mut w,mut g,at,true) }
+            // Still on stage, and coming apart, for the length of the fall.
+            for i in 0..90u64 { vr_frame(mut w,mut g,at,true) }
+            assert g.desk.state == NONE && g.effects.collapse > 0.0 && g.run.arena.pieces[0].linger > 0.0
+            for i in 0..60u64 { vr_frame(mut w,mut g,at,true) }
+            assert g.desk.state == NONE && g.effects.collapse <= 0.0 && g.run.arena.pieces[0].linger <= 0.0
+            for i in 0..60u64 { vr_frame(mut w,mut g,at,true) }
         } else {
             assert g.effects.collapse == 0.0
         }
@@ -252,7 +284,7 @@ test "aiming at the desk lowers the gun and stops automatic or release fire unti
         vr_frame(mut w,mut g,rest,true)
         let count = g.run.attempts
         assert count == (if gun == PIKE { 0u64 } else { 1u64 })
-        let tile = g.desk.place.point(v(0.702,-0.111,0.052))
+        let tile = g.desk.find(HALT)
         for i in 0..45u64 { vr_frame(mut w,mut g,tile,true) }
         assert g.desk.aim[1].over && g.gun.lowered >= 0.99
         assert g.run.attempts == count && g.run.state == PLAY
@@ -299,11 +331,110 @@ test "dipping the muzzle reloads only after a deliberate hold with the gesture e
         vr_frame(mut w,mut g,rest,false)
         assert g.run.reloading == 0.0
     }
-    let tile = g.desk.place.point(v(0.234,-0.111,0.052))
+    let tile = g.desk.find(SLOW)
     for i in 0..24u64 { vr_frame(mut w,mut g,tile,false) }
     assert g.run.reloading == 0.0
     for i in 0..24u64 { vr_frame(mut w,mut g,down,false) }
     assert g.run.reloading > 0.0
     for i in 0..120u64 { vr_frame(mut w,mut g,rest,false) }
     assert g.run.reloading == 0.0 && g.run.rounds == 6 && g.run.attempts == 1
+}
+
+test "an empty gun is loaded by hand from the bowl, by controller or pinch, for either gun hand" {
+    for hand in 0..2u64 {
+        for bare in [false,true] {
+            let w = bxr.World.new()
+            let g = setup(mut w)
+            g.profile.taught = true
+            g.profile.options[OPT_HAND] = 1-hand
+            g.run.begin(g.profile,CAMPAIGN,0)
+            let rest = v(0.0,1.5,-5.0)
+            for i in 0..16u64 { vr_frame(mut w,mut g,rest,false,false,1.2,hand,0.0,0.0,bare) }
+            // The bowl waits on the side of the free hand, within a forearm's reach.
+            assert (g.desk.rail.bowl.x < 0.0) == (hand == 1)
+            assert g.desk.rail.bowl.distance(v(0.0,1.55,0.0)) < 1.05
+            g.run.rounds = 0
+            for i in 0..3u64 { vr_frame(mut w,mut g,rest,false,false,1.2,hand,0.0,0.0,bare) }
+            for i in 0..4u64 { vr_frame(mut w,mut g,rest,true,false,1.2,hand,0.0,0.0,bare) }
+            // A dry gun clicks. It never fires and never starts a timer.
+            assert g.run.attempts == 0 && g.run.reloading == 0.0 && g.run.message == 23
+            for i in 0..40u64 { vr_frame(mut w,mut g,rest,false,false,1.2,hand,0.0,0.0,bare) }
+            let meter = g.run.meter
+            vr_load(mut w,mut g,1.2,hand,bare)
+            assert g.run.rounds == g.run.mag() && g.run.loads == 1 && !g.desk.rail.holding
+            assert g.run.meter > meter && g.run.focus == 0.0 && g.run.attempts == 0
+        }
+    }
+}
+
+test "a dropped charge loads nothing and one tracked hand can still dip the gun in the bowl" {
+    let w = bxr.World.new()
+    let g = setup(mut w)
+    g.profile.taught = true
+    g.run.begin(g.profile,CAMPAIGN,0)
+    let rest = v(0.0,1.5,-5.0)
+    for i in 0..16u64 { vr_frame(mut w,mut g,rest,false) }
+    g.run.rounds = 0
+    let bowl = g.desk.rail.bowl
+    for i in 0..4u64 { vr_frame(mut w,mut g,rest,false,false,1.55,1,0.0,0.0,false,bowl) }
+    for i in 0..4u64 { vr_frame(mut w,mut g,rest,false,false,1.55,1,0.0,0.0,false,bowl,true) }
+    assert g.desk.rail.holding
+    let away = v(-0.7,1.2,-0.1)
+    for i in 0..4u64 { vr_frame(mut w,mut g,rest,false,false,1.55,1,0.0,0.0,false,away,true) }
+    assert g.desk.rail.holding
+    for i in 0..4u64 { vr_frame(mut w,mut g,rest,false,false,1.55,1,0.0,0.0,false,away) }
+    assert !g.desk.rail.holding && g.run.rounds == 0
+    // The firing hand sits at (0.15,1.31,-0.175). Bring the bowl to it.
+    g.desk.rail.bowl = v(0.15,1.29,-0.2)
+    for i in 0..24u64 { vr_frame(mut w,mut g,rest,false) }
+    assert g.run.rounds == 6 && g.run.loads == 1
+}
+
+test "a hand takes a gun straight from the rack without a menu or a wasted shot" {
+    let w = bxr.World.new()
+    let g = setup(mut w)
+    g.profile.levels = [3u64; 36]
+    g.run.begin(g.profile,CAMPAIGN,0)
+    let rest = v(0.0,1.5,-5.0)
+    for i in 0..16u64 { vr_frame(mut w,mut g,rest,false) }
+    for id in [CHOIR,PIKE,HORNET,VESPER] {
+        let at = g.desk.place.point(v(slot_x(id),RACK_Y,0.02))
+        for i in 0..16u64 { vr_frame(mut w,mut g,rest,false,false,1.55,1,0.0,0.0,false,at) }
+        for i in 0..3u64 { vr_frame(mut w,mut g,rest,false,false,1.55,1,0.0,0.0,false,at,true) }
+        assert g.run.gun == id && g.run.state == PLAY && g.run.attempts == 0 && g.run.focus == 0.0
+    }
+}
+
+test "reach and rail height move the shelf, and survive a save beside the lesson and dares" {
+    let w = bxr.World.new()
+    let g = setup(mut w)
+    g.profile.taught = true
+    let rest = v(0.0,1.5,-5.0)
+    let places = [ORIGIN; 9]
+    for i in 0..9u64 {
+        g.profile.options[OPT_REACH] = i%3
+        g.profile.options[OPT_RAIL] = i/3
+        g.run.begin(g.profile,CAMPAIGN,0)
+        for j in 0..3u64 { vr_frame(mut w,mut g,rest,false) }
+        places[i] = g.desk.place.pos
+        g.run.command(mut g.profile,HOME,0)
+        vr_frame(mut w,mut g,rest,false)
+    }
+    assert places[1].z > places[0].z && places[2].z < places[0].z
+    assert places[3].y < places[0].y && places[6].y > places[0].y
+    let p = g.profile
+    p.levels[4] = 2
+    p.relics[4] = 1
+    p.dares[4] = true
+    let data = [0u32; 128]
+    p.encode(mut data)
+    let q = Profile.decode(data)
+    assert q.options[OPT_REACH] == 2 && q.options[OPT_RAIL] == 2 && q.taught
+    assert q.dares[4] && q.relics[4] == 1 && q.levels[4] == 2 && q.black() == 1 && q.cups() == 1
+    // A version 1.0 save has plain chalices and an empty last word.
+    data[127] = 0
+    data[76+4] = 1
+    let old = Profile.decode(data)
+    assert old.options[OPT_REACH] == 0 && old.options[OPT_RAIL] == 0 && !old.taught
+    assert old.relics[4] == 1 && !old.dares[4]
 }

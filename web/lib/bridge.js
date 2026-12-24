@@ -2,7 +2,8 @@ import * as a from '../xr/host/abi.js'
 import { Experience } from '../xr/host/core.js'
 
 export const State = Object.freeze({ lobby:0, play:1, pause:2, won:3, lost:4, finished:5, armory:6, map:7, settings:8, trophies:9, help:10, viewer:11 })
-export const Action = Object.freeze({ begin:1, series:2, pause:3, back:4, home:5, retry:6, next:7, open:8, page:9, equip:10, buy:11, option:12, reload:13, focus:14, today:15, inspect:16, angle:17, tilt:18, cycle:19, center:20, sound:21, resume:22 })
+export const Action = Object.freeze({ begin:1, series:2, pause:3, back:4, home:5, retry:6, next:7, open:8, page:9, equip:10, buy:11, option:12, reload:13, focus:14, today:15, inspect:16, angle:17, tilt:18, cycle:19, center:20, sound:21, resume:22, practice:23 })
+const STATUS = 72
 export const SAVE = 'veinshot.profile.v1'
 export const dayNumber = () => Math.floor(Date.now()/86400000)
 const decoder = new TextDecoder()
@@ -15,7 +16,7 @@ export class GameBridge {
   }
   constructor(x) {
     this.x = x
-    this.status = new Float32Array(64)
+    this.status = new Float32Array(STATUS)
     this.profile = new Uint32Array(128)
     this.labels = new Map()
     this.revision = -1
@@ -31,9 +32,9 @@ export class GameBridge {
   }
   read() {
     const x = this.x, base = x.at.scratch
-    x.e.bxr_status(x.h,base,64)
+    x.e.bxr_status(x.h,base,STATUS)
     x.refresh()
-    if (this.view?.buffer !== x.buffer) this.view = new Float32Array(x.buffer,base,64)
+    if (this.view?.buffer !== x.buffer) this.view = new Float32Array(x.buffer,base,STATUS)
     this.status.set(this.view)
     if (this.revision === this.status[29]) return false
     this.revision = this.status[29]

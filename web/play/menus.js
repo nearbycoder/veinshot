@@ -7,9 +7,13 @@ const counts = [36,6,0,5]
 const modesInfo = ['Clear 36 chambers','Six rooms on the clock','Endless waves, one life','Five rooms, fixed gear']
 const groups = [
   ['Combat',[0,14,5,8,4,13]],
-  ['Comfort',[1,2,3,16,12,15]],
-  ['Sound & effects',[6,7,9,10,11]],
+  ['Comfort',[1,2,3,16,17,18]],
+  ['Picture',[12,15,6,7,9]],
+  ['Sound & save',[10,11]],
 ]
+// The last two options share the final word of a save. Older saves hold zero.
+const optionAt = (p,k) => k<17 ? p[18+k] : (p[127]>>((k-17)*2))&3
+export const dared = (p,room) => (p[76+room]&2)!==0
 const help = [
   ['Shoot & survive',[
     ['target','Find the eyes','Shoot the red targets and destroy every enemy. The clock and enemy fire start with your first shot or grab. Golden chalices are optional.'],
@@ -19,11 +23,13 @@ const help = [
   ['Solve & upgrade',[
     ['settings','Work the machinery','Shoot amber switches and ring bells in numerical order. Hold and drag a weight to its matching socket. Shoot a hanging block to drop it on the targets below.'],
     ['bolt','Find another angle','Bank a round off a blue mirror or explode a nearby barrel to break a shield. Brass wheels rotate mirrors. Shatter glass, wait for moving gates and avoid spiked mines.'],
-    ['star','Earn your keep','Earn a star for clearing a chamber, one for meeting its shot budget and one for taking no damage with at least 85% accuracy. Spend ichor in the armory. Drafted gifts last for the current run.']
+    ['star','Earn your keep','Earn a star for clearing a chamber, one for meeting its shot budget and one for taking no damage with at least 85% accuracy. Spend ichor in the armory. Drafted gifts last for the current run.'],
+    ['target','Take the dare','Every chamber hides a second challenge. The pause menu tells you what it is. Some need a gun you find much later.']
   ]],
   ['In the headset',[
-    ['vr','Play seated','On a supported browser, choose Enter VR. Pull the trigger or pinch to shoot and select. Use grip on a weight to drag it. Grip elsewhere or press A or X on your firing hand to reload.'],
-    ['swap','Make time','Press a stick to switch weapons. The other hand triggers focus. B, Y or an open palm facing you pauses play. The desk below the action offers the same controls.'],
+    ['vr','Play seated','On a supported browser, choose Enter VR. Pull the trigger or pinch to shoot and select. Use grip on a weight to drag it.'],
+    ['reload','Load by hand','Take a blood charge from the bowl beside your free hand and touch it to the gun. Grip, A or X on your firing hand also reloads on a timer. Choose another style in Settings.'],
+    ['swap','Use the rail','Reach down for another gun on the rack, or press a stick to swap. The other hand triggers focus. B, Y or an open palm facing you pauses play.'],
     ['turn','Move if you choose','Recenter with the pause menu. Use the right stick sideways to turn. When enabled, push it forward and release to teleport. Walk with the left stick. Every puzzle works from your seat.']
   ]],
   ['Blood arts',[
@@ -42,6 +48,7 @@ export const padded = n => String(n).padStart(2,'0')
 export const number = n => n.toLocaleString('en-US')
 export const originLabel = s => s[1] === 0 ? 'Chamber '+padded(s[2]+1) : modes[s[1]]+'  /  '+(s[3]+1)+(counts[s[1]] ? ' of '+counts[s[1]] : '')
 const sum = (p,a,b) => p.slice(a,b).reduce((n,v)=>n+v,0)
+const cups = p => p.slice(76,112).reduce((n,v)=>n+(v&1),0)
 const key = (action, id=0) => 'data-act="'+action+'" data-id="'+id+'"'
 const button = (action,text,glyph='',id=0,style='outline',disabled=false) =>
   `<button class="${style}" ${key(action,id)} ${disabled ? 'disabled' : ''}>${glyph ? icon(glyph) : ''}${text}</button>`
@@ -104,13 +111,14 @@ function pause(g) {
   if (s[30]===1) return gifts(g)
   const count=s.slice(52,60).reduce((n,v)=>n+v,0)
   return frame('Paused',originLabel(s),`
-    <div class="pause-sub"><h2>${g.label(0,s[2])}</h2><p>${g.label(1,s[2])}</p>
+    <div class="pause-sub"><h2>${g.label(0,s[2])}</h2><p>${s[64]?g.label(26,s[64]):g.label(1,s[2])}</p>
+      ${s[1]===0 && !s[64] ? `<p class="dare ${dared(p,s[2])?'met':''}">${icon(dared(p,s[2])?'check':'target')} ${dared(p,s[2])?'Dare met':'Dare'} &nbsp;/&nbsp; ${g.label(25,s[2])}</p>`:''}
       <div class="pause-stats"><span>${s[22]} / ${s[27]} shots</span><span>${number(s[9])} points</span>${s[25] ? icon('trophy') : ''}</div>
       <button class="gift-button" ${key('page',1)}>${g.label(16,s[47])} &nbsp; / &nbsp; ${count} run gift${count===1?'':'s'} ${icon('next')}</button>
     </div>
     <div class="pause-buttons">
       ${button('back','Resume','play',0,'btn')}
-      ${button('retry',s[1] ? 'Restart run' : 'Retry room','reload')}
+      ${button('retry',s[64] ? 'Skip lesson' : s[1] ? 'Restart run' : 'Retry room','reload')}
       ${button('open',s[1]===3 ? 'Fixed gear' : 'Armory','armory',S.armory,'outline',s[1]===3)}
       ${button('open','Settings','settings',S.settings)}
       ${button('open','How to play','guide',S.help)}
@@ -128,7 +136,7 @@ function map(g) {
       const id=page*6+i
       return `<button class="room ${id===n?'new':''}" ${key('begin',id)} ${id>n?'disabled':''}>
         <span class="num">${padded(id+1)}</span>
-        <span><b>${g.label(0,id)}</b><small>${i===5?'Keeper':'Par '+g.label(19,id)} ${p[id+76]?icon('trophy'):''}</small></span>
+        <span><b>${g.label(0,id)}</b><small>${i===5?'Keeper':'Par '+g.label(19,id)} ${p[id+76]&1?icon('trophy'):''}${dared(p,id)?icon('target'):''}</small></span>
         ${id>n?icon('lock'):p[40+id]?stars(p[40+id]):icon('play')}
       </button>`
     }).join('')}</div>
@@ -160,16 +168,17 @@ function settings(g) {
   const page=g.status[30], p=g.profile
   const tips = ['New runs use these settings. Start from Rooms to change a saved campaign’s difficulty or oath. Oaths add 50% score.',
     'For seated play, choose Seated and Room scale. Every chamber can be solved without moving.',
-    'Reduced motion stills decorative effects. Moving hazards stay active. Sound controls the master volume.']
+    'Reduced motion stills decorative effects. Moving hazards stay active.',
+    'Sound controls the master volume. Every cue also has a light or a shape.']
   return frame('Settings','Preferences',tabs(groups.map(q=>q[0]),page)+`
     <div class="settings-list">${groups[page][1].map(k=>{
       const label=g.label(15,k)
       return `<label><span>${label}</span><select aria-label="${label}" data-option="${k}">
-        ${Array.from({length:+g.label(17,k)},(_,j)=>`<option value="${j}" ${j===p[18+k]?'selected':''}>${g.label(16,k*100+j)}</option>`).join('')}
+        ${Array.from({length:+g.label(17,k)},(_,j)=>`<option value="${j}" ${j===optionAt(p,k)?'selected':''}>${g.label(16,k*100+j)}</option>`).join('')}
       </select></label>`
     }).join('')}</div>
     <p class="subtext">${tips[page]}</p>
-    ${page===2 ? `<div class="row-buttons saves">${button('export','Export save','download')}${button('import','Import save','upload',0,'outline',g.status[31]!==S.lobby)}</div>
+    ${page===3 ? `<div class="row-buttons saves">${button('export','Export save','download')}${button('import','Import save','upload',0,'outline',g.status[31]!==S.lobby)}</div>
       <p class="subtext">Import from the main menu. Saves stay in this browser.</p>` : ''}`,'','settings-panel')
 }
 function achievements(g) {
@@ -180,14 +189,15 @@ function achievements(g) {
       const id=page*4+j, earned=p[3] & (1<<id)
       return `<div class="${earned?'earned':''}">${icon(earned?'trophy':'lock')}<span><b>${g.label(12,id)}</b><small>${g.label(13,id)}</small></span></div>`
     }).join('')}</div>
-    <div class="totals"><span>${icon('star')}${sum(p,40,76)} / 108 stars</span><span>${icon('trophy')}${sum(p,76,112)} / 36 chalices</span></div>`,
+    <div class="totals"><span>${icon('star')}${sum(p,40,76)} / 108 stars</span><span>${icon('trophy')}${cups(p)} / 36 chalices</span><span>${icon('target')}${g.status[71]} / 36 dares</span></div>`,
     cash(p),'awards-panel')
 }
 
 function guide(g) {
   const page=g.status[30]
   return frame('Field guide','How to play',tabs(help.map(x=>x[0]),page)+`
-    <div class="chapters">${help[page][1].map(([glyph,t,b])=>`<div>${icon(glyph)}<div><h2>${t}</h2><p>${b}</p></div></div>`).join('')}</div>`,'','guide-panel')
+    <div class="chapters">${help[page][1].map(([glyph,t,b])=>`<div>${icon(glyph)}<div><h2>${t}</h2><p>${b}</p></div></div>`).join('')}</div>
+    ${g.status[31]===S.lobby ? `<div class="row-buttons">${button('practice','Play the lesson','target')}</div>`:''}`,'','guide-panel')
 }
 
 export function scoreText(g) {
@@ -230,6 +240,7 @@ function result(g) {
       <div class="${accuracy>=85 && !s[44]?'good':''}"><b>${accuracy}%</b>Accuracy</div>
       <div><b>${number(s[9])}</b>Run score</div>
     </div>
+    ${win && s[1]===0?`<p class="dare ${s[66]?'met':''}">${icon(s[66]?'check':'target')} ${s[67]?'Dare met  +2 ichor':s[66]?'Dare met':'Next time'} &nbsp;/&nbsp; ${g.label(25,s[2])}</p>`:''}
     ${bonus.length?`<div class="bonus">${bonus.map(t=>'<span>'+t+'</span>').join('')}</div>`:''}
     ${cleared ? `<h2>Choose a gift to continue</h2>
       <div class="gifts">${[0,1,2].map(i=>{

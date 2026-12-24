@@ -19,16 +19,16 @@ Saint Vey has bottled the city's blood. His six Keepers have the keys. You have 
 * **36 authored chambers across six districts.** Align a mirror, break a shutter's sightline, drop a weight or let an exploding cask do the work. Each Keeper has three stages.
 * **Eight weapons with two upgrades apiece.** Bank Vesper's last round, cut through a row with Stitch or let Afterlife fire again after you move your aim.
 * **Four modes.** Take a gift between campaign rooms, race a six-room arcade run, face endless survival waves or try the same five-room daily draw as everyone else. The draw changes at midnight UTC.
-* **Reasons to return.** Chase 108 stars, 36 chalices and 16 achievements. Spend ichor on permanent upgrades and try a score-boosting oath. Continue at the last campaign checkpoint with your gifts and score. Your profile stays on the device. There is no account or server-side leaderboard.
+* **Reasons to return.** Chase 108 stars, 36 chalices, 36 dares and 16 achievements. Spend ichor on permanent upgrades and try a score-boosting oath. Continue at the last campaign checkpoint with your gifts and score. Your profile stays on the device. There is no account or server-side leaderboard.
 
 | Action | Pointer or touch | Quest controller | Tracked hands |
 | --- | --- | --- | --- |
 | Fire or choose | Click or tap | Trigger | Pinch |
 | Move a weight | Hold and drag | Aim and hold grip or trigger | Pinch and move |
-| Reload | R or tap ammo | Gun-hand grip away from weights, A or X, optional point down | Aim at Reload on the desk or enable point down |
-| Change gun | Q/E, wheel, 1–8 or weapon button | Stick click | Swap on the desk |
+| Reload | R or tap ammo | Take a charge from the bowl with your free hand and touch it to the gun. Gun-hand grip, A or X also work | Pinch a charge from the bowl and touch it to the gun, or touch Reload on the rail |
+| Change gun | Q/E, wheel, 1–8 or weapon button | Take a gun from the rack, or stick click | Take a gun from the rack, or touch Swap |
 | Focus | Space, right click or Focus | Off-hand trigger | Off-hand pinch or Focus |
-| Pause | Escape, P or pause icon | B, Y or Pause | Pause on the desk |
+| Pause | Escape, P or pause icon | B, Y or Pause | Pause on the rail |
 
 Keep the trigger held to keep firing. Penance fires on release. Movement is optional in every room. Start seated, then use **Settings → Comfort** for standing, snap turns, teleport or walking. [Field guide](docs/guide.md) covers the weapons, puzzles and save rules.
 

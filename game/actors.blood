@@ -72,6 +72,18 @@ fn Puppet.new(mut w: bxr.World, a: Art, p: Piece, room: u64, contrast: bool) -> 
         a.part(mut w,e,BOX,VOID,BLACK,v(0.0,0.0,0.461),v(0.39,0.39,0.025),rz(0.785))
         a.part(mut w,e,DROP,LIGHT,AMBER,v(0.0,0.0,0.49),v(0.24,0.28,0.03))
         a.part(mut w,e,ROD,METAL,BRASS,v(0.0,0.61,0.0),v(0.33,0.16,0.33))
+    } else if k == PRISM {
+        // A cut stone in a brass claw. The two bright faces match its two beams.
+        a.part(mut w,e,SHARD,CRYSTAL,0x7fdcff,ORIGIN,v(0.86,1.24,0.86),ry(0.4))
+        a.part(mut w,e,SHARD,PANE,WHITE,ORIGIN,v(1.02,1.46,1.02),ry(1.1))
+        m.core = a.put(mut w,e,ORB,LIGHT,AQUA,ORIGIN,size(0.24))
+        m.shine = a.put(mut w,e,ORB,MIST,BLUE,ORIGIN,size(1.8))
+        m.dial = a.put(mut w,e,RIM,METAL,GOLD,ORIGIN,size(1.36),face())
+        for side in [-1.0f32,1.0] {
+            a.part(mut w,e,HORN,METAL,GOLD,v(0.36*side,-0.66,0.0),v(0.4,0.62,0.2),ry(if side < 0.0 { 3.14159 } else { 0.0 }))
+            a.part(mut w,e,BLADE,BRIGHT,AQUA,v(0.62*side,0.16,0.18),v(0.12,0.3,0.04),rz(-1.05*side))
+        }
+        a.part(mut w,e,HEX,METAL,BRASS,v(0.0,-0.92,0.0),v(0.5,0.2,0.5))
     } else if k == MINE {
         a.part(mut w,e,SHARD,METAL,BLACK,ORIGIN,size(1.08))
         for i in 0..8u64 {
@@ -393,12 +405,27 @@ fn Puppet.warn(m: Puppet, mut w: bxr.World, p: Piece, r: Run, still: bool, head:
     }
 }
 
+/// The dying Keeper shudders, folds forward and sinks while the effects layer
+/// breaks pieces off. Reduced motion skips straight to the results instead.
+priv fn Puppet.topple(m: Puppet, mut w: bxr.World, p: Piece, still: bool) {
+    let t = clamp(1.0-p.linger/FALL,0.0,1.0)
+    let shake = if still { 0.0f32 } else { (1.0-t)*0.045 }
+    let fold = t*t
+    w.set_pos(m.root,p.pos.add(v(shake*(p.linger*71.0).sin(),shake*(p.linger*93.0).cos()-fold*1.15,-0.3*fold)))
+    w.set_rot(m.root,rx(0.62*fold).mul(rz(0.21*fold)))
+    w.set_color(m.core,ink(if (p.linger*11.0).sin() > 0.0 { WHITE } else { RED }))
+    for i in 0..m.lights.len() { w.set_shown(m.lights[i],false) }
+    for i in 0..m.alarms.len() { w.set_shown(m.alarms[i],false) }
+    if m.shield.gen != 0 { w.set_shown(m.shield,false) }
+}
+
 fn Puppet.step(mut m: Puppet, mut w: bxr.World, p: Piece, r: Run, time: f32, contrast: bool, still: bool, guide: math.Vec3, head: math.Vec3) {
     let k = p.kind
     let e = m.root
-    w.set_shown(e,p.active)
+    w.set_shown(e,p.active || p.linger > 0.0)
     if !p.active {
         if m.numbers.len() != 0 { m.numbers[0].show(mut w,false) }
+        if p.linger > 0.0 && k == BOSS { m.topple(mut w,p,still) }
         return
     }
     w.set_pos(e,p.pos)
@@ -432,7 +459,7 @@ fn Puppet.step(mut m: Puppet, mut w: bxr.World, p: Piece, r: Run, time: f32, con
         let on = p.lit || r.arena.grabbed != NONE && p.kind == WEIGHT && p.pos == r.arena.pieces[r.arena.grabbed].pos
         let tint = if p.goal() {
             if shielded { BLUE } else if contrast { 0xff6e0d } else { RED }
-        } else if on { AQUA } else { AMBER }
+        } else if on || k == PRISM { AQUA } else { AMBER }
         w.set_color(m.core,ink(if p.flash > 0.0 { WHITE } else { tint }))
         if m.shine.gen != 0 {
             w.set_color(m.shine,ink(if p.enemy() && p.delay < 0.64 { AMBER } else { tint }))

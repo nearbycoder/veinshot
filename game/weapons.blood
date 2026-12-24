@@ -14,6 +14,67 @@ struct Gun {
     muzzle: math.Vec3 = ORIGIN
     length: f32 = 0.29
     lowered: f32 = 0.0
+    /// Where a hand-held charge has to arrive.
+    breech: math.Vec3 = ORIGIN
+    slam: f32 = 0.0
+    open: f32 = 0.0
+    climb: f32 = 0.0
+    climb_v: f32 = 0.0
+    back: f32 = 0.0
+    back_v: f32 = 0.0
+    twist: f32 = 0.0
+    count: Vec<bxr.ui.Text> = []
+}
+
+/// How a gun moves the hand. Two damped springs take these as impulses, so a
+/// light gun snaps back, a heavy one rolls, and fast fire stacks up. None of
+/// it touches the aim ray.
+@derive(Copy)
+struct Feel {
+    climb: f32
+    back: f32
+    twist: f32 = 0.0
+    stiff: f32
+    damp: f32
+    /// Haptic strength and length in milliseconds.
+    buzz: f32
+    pulse: f32
+}
+
+fn feel(id: u64) -> Feel {
+    match id {
+        1 => Feel { climb: 7.4,back: 1.05,twist: 0.05,stiff: 96.0,damp: 11.0,buzz: 1.0,pulse: 92.0 }
+        2 => Feel { climb: 2.1,back: 0.96,stiff: 250.0,damp: 21.0,buzz: 0.52,pulse: 30.0 }
+        3 => Feel { climb: 1.15,back: 0.31,twist: 0.045,stiff: 420.0,damp: 23.0,buzz: 0.34,pulse: 17.0 }
+        4 => Feel { climb: 6.1,back: 1.42,twist: 0.03,stiff: 58.0,damp: 8.4,buzz: 1.0,pulse: 135.0 }
+        5 => Feel { climb: 0.9,back: 0.2,twist: 0.09,stiff: 310.0,damp: 11.0,buzz: 0.46,pulse: 70.0 }
+        6 => Feel { climb: 4.4,back: 1.6,stiff: 74.0,damp: 12.0,buzz: 0.92,pulse: 110.0 }
+        7 => Feel { climb: 3.4,back: 0.46,twist: 0.02,stiff: 190.0,damp: 15.0,buzz: 0.58,pulse: 34.0 }
+        _ => Feel { climb: 5.2,back: 0.62,stiff: 172.0,damp: 15.5,buzz: 0.74,pulse: 46.0 }
+    }
+}
+
+/// One trigger pull. The effects layer calls this when it sees the shot.
+fn Gun.punch(mut g: Gun, id: u64, strength: f32) {
+    let f = feel(id)
+    g.climb_v += f.climb*strength
+    g.back_v += f.back*strength
+    g.twist = if g.twist > 0.0 { -f.twist } else { f.twist }
+}
+
+priv fn Gun.settle(mut g: Gun, id: u64, dt: f32) {
+    let f = feel(id)
+    let rest = dt
+    while rest > 0.0 {
+        let h = std.f32.min(0.004,rest)
+        g.climb_v += (-f.stiff*g.climb - f.damp*g.climb_v)*h
+        g.climb += g.climb_v*h
+        g.back_v += (-f.stiff*g.back - f.damp*g.back_v)*h
+        g.back += g.back_v*h
+        rest -= h
+    }
+    g.twist *= (-f.damp*0.6*dt).exp()
+    g.slam = std.f32.max(0.0,g.slam-dt*6.5)
 }
 
 fn gun_color(id: u64) -> u32 {
@@ -218,7 +279,7 @@ priv fn barrel(mut w: bxr.World, a: Art, e: bxr.Entity, at: math.Vec3, len: f32,
     a.part(mut w,e,ROD,VOID,BLACK,at.add(v(0.0,0.0,-len*0.5-0.004)),v(d*0.81,0.006,d*0.81),face())
 }
 
-priv fn glove(mut w: bxr.World, a: Art, e: bxr.Entity, side: f32) {
+fn glove(mut w: bxr.World, a: Art, e: bxr.Entity, side: f32) {
     a.part(mut w,e,BEVEL,LEATHER,BLACK,v(0.025*side,-0.037,0.024),v(0.058,0.099,0.098),rx(-0.12))
     for i in 0..3u64 {
         let p = v(0.0,-0.02-i.to_f32()*0.022,-0.032+i.to_f32()*0.008)
@@ -233,17 +294,36 @@ priv fn glove(mut w: bxr.World, a: Art, e: bxr.Entity, side: f32) {
 }
 
 fn Gun.show(mut g: Gun, mut w: bxr.World, a: Art, r: Run, p: Profile, head: bxr.input.Pose,
-            aim: bxr.input.Pose, flat: bool, left: bool, active: bool, time: f32, lens: math.Mat4) {
+            aim: bxr.input.Pose, flat: bool, left: bool, active: bool, time: f32, lens: math.Mat4, dt: f32) {
+    if g.index != r.gun { g.climb = 0.0; g.climb_v = 0.0; g.back = 0.0; g.back_v = 0.0; g.twist = 0.0; g.open = 0.0 }
     g.equip(mut w,a,r.gun,left)
+    g.settle(r.gun,dt)
+    if g.count.len() == 0 {
+        let style = bxr.ui.TextStyle { size: 0.021,color: PAPER,anchor: .Middle,align: .Center }
+        g.count.push(bxr.ui.Text.new(mut w,a.ui,"00",pose(ORIGIN),style))
+    }
+    let tally = !flat && active && r.state == PLAY
+    g.count[0].show(mut w,tally)
     let viewer = r.state == VIEWER
     let blend = p.options[OPT_FLASH] == 0
     let still = p.options[OPT_MOTION] != 0
-    w.set_shown(g.root,viewer || (active && (r.state == PLAY || (flat && r.state == PAUSE))))
-    if !viewer && (!active || (r.state != PLAY && r.state != PAUSE)) { return }
+    // The gun stays in the hand while the last break plays out.
+    let up = r.state == PLAY || r.reveal > 0.0
+    w.set_shown(g.root,viewer || (active && (up || (flat && r.state == PAUSE))))
+    if !viewer && (!active || (!up && r.state != PAUSE)) { return }
     let mirror: f32 = if left { -1.0 } else { 1.0 }
-    let kick = if still || viewer { 0.0f32 } else { r.recoil*r.recoil }
-    let load = if r.reloading > 0.0 && !viewer { (r.reloading/r.reload_time()*3.141592).sin() } else { 0.0f32 }
-    let tilt = if still { 0.0f32 } else { load }
+    let calm = still || viewer
+    let climb = if calm { 0.0f32 } else { g.climb }
+    let back = if calm { 0.0f32 } else { g.back }
+    let twist = if calm { 0.0f32 } else { g.twist }
+    let slam = if calm { 0.0f32 } else { g.slam*g.slam }
+    // A timed reload opens and shuts by itself. By hand, an empty gun stays
+    // open and turned towards the free hand until the charge goes in.
+    let waiting = r.rounds == 0 && r.reloading <= 0.0 && r.hands && p.options[OPT_RELOAD] == 3
+    let want = if viewer { 0.0f32 } else if r.reloading > 0.0 { std.f32.min(1.0,1.5*(r.reloading/r.reload_time()*3.141592).sin()) } else if waiting { 1.0f32 } else { 0.0f32 }
+    g.open += (want-g.open)*(1.0-(-22.0f32*dt).exp())
+    let load = g.open
+    let tilt = if still { 0.0f32 } else if waiting || r.reloading <= 0.0 { load*0.34 } else { load }
     let distance = if flat { 0.88f32 } else { 1.0f32 }
     let pos = aim.pos
     let rot = aim.rot
@@ -260,23 +340,35 @@ fn Gun.show(mut g: Gun, mut w: bxr.World, a: Art, r: Run, p: Profile, head: bxr.
             let wide = 1.0 / std.f32.max(0.66,lens.x_axis.x)
             let tall = 1.0 / std.f32.max(0.61,lens.y_axis.y)
             let high = 0.094+0.34*tall+0.16*(g.length-0.29)
-            pos = head.point(v((0.041+wide*0.21)*mirror,-high+wobble-tilt*0.079,-0.34+kick*0.024))
+            pos = head.point(v((0.041+wide*0.21)*mirror,-high+wobble-tilt*0.079,-0.34+back*0.9))
             let look = head.rot.inverse().mul_vec3(aim.forward())
             let dir = v(look.x*0.37-0.14*mirror,clamp(look.y*0.32,-0.31,0.119)+0.032,-1.0).normalize_or_zero()
             rot = head.rot.mul(math.Quat.from_rotation_arc(math.Vec3.NEG_Z,dir))
         } else {
-            pos = aim.point(v(0.0,-0.067-0.081*g.lowered,-0.003+kick*0.026))
+            pos = aim.point(v(0.0,-0.067-0.081*g.lowered+climb*0.03,-0.003+back-slam*0.018))
             rot = rot.mul(rx(-0.81*g.lowered))
         }
-        rot = rot.mul(rx(0.173*kick + tilt*0.63)).mul(rz(mirror*(-0.069+tilt*1.05)))
+        rot = rot.mul(rx(climb + tilt*0.63)).mul(rz(mirror*(-0.069+tilt*1.05)+twist))
         w.set_scale(g.root,size(distance))
     }
     w.set_pos(g.root,pos)
     w.set_rot(g.root,rot)
-    w.set_pos(g.slide,v(0.0,0.059,-0.058+kick*0.025))
+    // Each action opens its own way.
+    let action = v(0.0,0.0,0.0)
+    let hinge = STILL
+    match r.gun {
+        1 => { hinge = rx(-0.62*load) }
+        2 | 6 => { action = v(0.0,0.0,0.034*load) }
+        _ => {}
+    }
+    w.set_pos(g.slide,v(0.0,0.059,-0.058+back*0.55-slam*0.011).add(action))
+    w.set_rot(g.slide,hinge)
     w.set_shown(g.hand,!viewer)
     let revolver = r.gun == VESPER || r.gun == MORTAR || r.gun == ECHO
-    w.set_pos(g.drum,if revolver { v(-mirror*load*0.082,0.0,0.0) } else { v(0.0,-load*0.126,0.0) })
+    w.set_pos(g.drum,if revolver { v(-mirror*load*0.082,-0.012*load,0.0) }
+        else if r.gun == HORNET || r.gun == ARC { v(0.0,-load*0.126,0.0) }
+        else if r.gun == CHOIR { v(0.0,0.021*load,0.0) }
+        else { v(-mirror*load*0.049,0.02*load,0.031*load) })
     if revolver { w.set_rot(g.drum,rz((r.rounds.to_f32()+r.recoil)*1.047198 + load * 3.142)) }
     let capacity = r.mag()
     for i in 0..g.shells.len() {
@@ -286,6 +378,15 @@ fn Gun.show(mut g: Gun, mut w: bxr.World, a: Art, r: Run, p: Profile, head: bxr.
     }
     w.set_shown(g.flare,!viewer && blend && r.recoil > 0.70)
     g.muzzle = pos.add(rot.mul_vec3(v(0.0,0.071,-g.length-0.03).scale(distance)))
+    g.breech = pos.add(rot.mul_vec3(v(0.0,0.052,-0.052).scale(distance)))
+    if tally {
+        g.count[0].set_int(mut w,"",r.rounds.to_i64())
+        g.count[0].set_color(mut w,if r.rounds == 0 { ACTIVE } else if r.rounds*3 <= r.mag() { MONEY } else { PAPER })
+        // It stands beside the rear sight on the player's inner side, and
+        // faces the eyes instead of the target, so a glance is enough.
+        let at = pos.add(rot.mul_vec3(v(-mirror*0.047,0.105,0.03+back*0.55)))
+        g.count[0].place(mut w,pose(at,bxr.ui.facing(at,head.pos)))
+    }
     if viewer {
         w.env.lamp = bxr.Lamp { pos: v(-0.57,2.64,-1.18), reach: 2.9, color: v(0.98,0.79,0.58) }
     } else if blend && r.recoil > 0.16 {

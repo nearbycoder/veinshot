@@ -166,7 +166,15 @@ priv fn priority(r: Run, id: u64, from: math.Vec3) -> u64 {
         let dir = at.sub(from).normalize_or_zero()
         let outgoing = reflect(dir,piece.plane())
         let next = r.arena.cast(at,outgoing,0.065,id)
-        if next.any() && !next.bolt && r.arena.pieces[next.id].goal() { return 82 }
+        if next.any() && !next.bolt && (r.arena.pieces[next.id].goal() || priority(r,next.id,from) == 82) { return 82 }
+    }
+    if k == PRISM {
+        // Worth a round whenever either facet still points at a live shield.
+        for j in 0..2u64 {
+            let goal = r.arena.pieces[if j == 0 { piece.mirror_target } else { piece.twin }]
+            if goal.active && r.arena.cast(piece.pos,r.arena.facet(piece,j),0.065,id).id != NONE { return 82 }
+        }
+        return 0
     }
     if k == BOSS && r.arena.wards() > 0 { return 0 }
     if r.protected(piece) { return 0 }
@@ -497,6 +505,44 @@ test "the XR mirror dial unfolds every fixed shield for either hand at different
 
 // Run the same encounter strategy through tracked poses and the VR desk.
 // No direct commands, damage events, room loads or injected unlocks.
+/// Do every scene of the lesson with two tracked hands. It has to wait at each
+/// one, so idle time comes first and must change nothing.
+priv fn xr_lesson(mut w: bxr.World, mut g: Game, height: f32, hand: u64) -> bool {
+    let rest = v(0.0,1.5,-5.0)
+    for step in 1..=LESSONS {
+        for i in 0..90u64 { vr_frame(mut w,mut g,rest,false,false,height,hand) }
+        if g.run.lesson != step { dbg("Lesson moved to ${g.run.lesson} without the player, expected ${step}"); return false }
+        for turn in 0..900u64 {
+            if g.run.lesson != step || g.run.lesson_wait > 0.0 { break }
+            let from = w.rig.point_to_world(v(if hand == 0 { -0.21 } else { 0.15 },height-0.24,-0.175))
+            if step == 2 { vr_load(mut w,mut g,height,hand); continue }
+            if step == 6 {
+                let b = g.run.arena.bolts[0]
+                vr_frame(mut w,mut g,if b.ttl > 0.0 { b.pos } else { rest },b.ttl > 0.0 && turn%3 == 0 && b.pos.z > -6.5,false,height,hand)
+                continue
+            }
+            let id = decide(g.run,false,from)
+            if id == NONE { vr_frame(mut w,mut g,rest,false,false,height,hand); continue }
+            let mark = shot_mark(g.run,g.run.arena.pieces[id],from)
+            vr_frame(mut w,mut g,mark,true,false,height,hand)
+            if step == 5 {
+                let ring = g.run.arena.pieces[1].pos
+                for f in 0..26u64 { vr_frame(mut w,mut g,mark.lerp(ring,(f.to_f32()+1.0)/26.0),true,false,height,hand) }
+            }
+            for i in 0..30u64 { vr_frame(mut w,mut g,rest,false,false,height,hand) }
+        }
+        for i in 0..200u64 {
+            if g.run.lesson != step { break }
+            vr_frame(mut w,mut g,rest,false,false,height,hand)
+        }
+    }
+    for i in 0..200u64 {
+        if g.run.lesson == 0 { break }
+        vr_frame(mut w,mut g,rest,false,false,height,hand)
+    }
+    g.profile.taught && g.run.lesson == 0 && g.profile.cleared() == 0 && g.profile.badges == 0
+}
+
 priv fn xr_tour(hand: u64, height: f32, standing: bool) -> bool {
     let w = bxr.World.new()
     let g = setup(mut w)
@@ -505,6 +551,16 @@ priv fn xr_tour(hand: u64, height: f32, standing: bool) -> bool {
     let rest = v(0.0,1.5,-5.0)
     for i in 0..18u64 { vr_frame(mut w,mut g,rest,false,false,height,hand) }
     vr_frame(mut w,mut g,g.desk.place.point(v(-0.29,0.197,0.052)),true,false,height,hand)
+    vr_frame(mut w,mut g,rest,false,false,height,hand)
+    assert g.run.lesson == 1
+    if standing {
+        // This player skips the lesson with its key and lets the gun load itself.
+        g.profile.options[OPT_RELOAD] = 1
+        for i in 0..15u64 { vr_frame(mut w,mut g,rest,false,false,height,hand) }
+        vr_frame(mut w,mut g,g.desk.find(AGAIN),true,false,height,hand)
+        assert g.run.lesson == 0 && g.profile.taught
+    } else if !xr_lesson(mut w,mut g,height,hand) { return false }
+    let handfuls = 0u64
     for n in 0..ROOMS {
         for j in 0..15u64 { vr_frame(mut w,mut g,rest,false,false,height,hand) }
         if g.run.state != PLAY || g.run.room != n || g.run.attempts != 0 {
@@ -515,6 +571,11 @@ priv fn xr_tour(hand: u64, height: f32, standing: bool) -> bool {
         let cooldown = 0u64
         for frame in 0..6000u64 {
             if g.run.state != PLAY { break }
+            if g.run.rounds == 0 && !standing {
+                vr_load(mut w,mut g,height,hand)
+                handfuls += 1
+                continue
+            }
             if cooldown > 0 || g.run.ready > 0.0 || g.run.reloading > 0.0 {
                 if cooldown > 0 { cooldown -= 1 }
                 vr_frame(mut w,mut g,rest,false,false,height,hand)
@@ -550,12 +611,13 @@ priv fn xr_tour(hand: u64, height: f32, standing: bool) -> bool {
             return false
         }
         if g.run.state == WON {
-            for f in 0..108u64 { vr_frame(mut w,mut g,rest,false,false,height,hand) }
+            for f in 0..260u64 { vr_frame(mut w,mut g,rest,false,false,height,hand) }
             let tile = g.desk.place.point(v(0.0,0.102-(n%3).to_f32()*0.143,0.052))
             vr_frame(mut w,mut g,tile,true,false,height,hand)
         }
     }
-    g.run.state == FINISHED && g.profile.cleared() == ROOMS && g.profile.cups() == ROOMS
+    dbg("Tour finished with ${handfuls} charges loaded by hand")
+    (standing || handfuls > 12) && g.run.state == FINISHED && g.profile.cleared() == ROOMS && g.profile.cups() == ROOMS
 }
 
 test "seated and standing VR tours win through the controller, including the desk and socket drags" {
@@ -654,6 +716,66 @@ test "Arterial bypass rewards both a single chain reaction and an all-mirror rou
         wait_for(mut r,mut p,0.36)
     }
     assert r.state == WON && r.rebounds == 2 && r.attempts == 6 && r.stars == 3
+    assert r.dare_done && r.dare_new && p.dares[31]
     for q in r.arena.pieces { if q.kind == KEG { assert q.active } }
     assert quick > 0 && r.points > 0
+}
+
+/// Fire once at every live piece at one moment. True when that shot, followed
+/// by ordinary play, settles the dare.
+priv fn patient(room: u64, gun: u64, pause: f32) -> bool {
+    let count = build_room(room).pieces.len()
+    for i in 0..count {
+        let p = Profile { gun,levels: [1u64; 36] }
+        let r = Run.new()
+        r.begin(p,CAMPAIGN,room)
+        // A gate has to be opened before its chain can be tried.
+        for j in 0..r.arena.pieces.len() {
+            let q = r.arena.pieces[j]
+            if q.kind != WEIGHT { continue }
+            assert r.arena.grab(1,eye(),q.pos.sub(eye()).normalize_or_zero())
+            for k in 0..r.arena.pieces.len() {
+                let s = r.arena.pieces[k]
+                if s.kind == SOCKET && s.link == q.link { r.arena.drag(eye(),s.pos.sub(eye()).normalize_or_zero(),0.02) }
+            }
+            r.arena.release(false)
+            wait_for(mut r,mut p,1.1)
+        }
+        wait_for(mut r,mut p,pause)
+        let q = r.arena.pieces[i]
+        if !q.solid() || q.kind == WEIGHT || q.kind == MINE { continue }
+        if gun == PIKE { r.charge = 1.0 }
+        aim(mut r,mut p,q.pos)
+        wait_for(mut r,mut p,0.4)
+        if r.state == PLAY { play_room(mut r,mut p,false,16) }
+        if (r.state == WON || r.state == FINISHED) && r.dare_done { return true }
+    }
+    false
+}
+
+test "every dare can be met from the stool with a gun the campaign grants" {
+    let failures = 0u64
+    for n in 0..ROOMS {
+        assert dare(n).kind <= D_UNHURT
+        // The test player always takes the barrels there. The mirror route of
+        // "Arterial bypass" has its own test above, which also checks the dare.
+        let done = n == 31
+        for k in 0..64u64 {
+            if done { break }
+            let p = Profile { gun: k%8,levels: [1u64; 36] }
+            let r = Run.new()
+            r.begin(p,CAMPAIGN,n)
+            wait_for(mut r,mut p,(k/16).to_f32()*0.31)
+            play_room(mut r,mut p,false,if k/8%2 == 0 { 16 } else { 31 })
+            done = p.dares[n]
+            if done { dbg("Dare ${n+1}, ${dare_text(n)}: gun ${k%8}") }
+        }
+        for k in 0..240u64 {
+            if done { break }
+            done = patient(n,k%8,(k/8).to_f32()*0.21)
+            if done { dbg("Dare ${n+1}, ${dare_text(n)}: gun ${k%8}, patient") }
+        }
+        if !done { dbg("Dare ${n+1} looks impossible: ${dare_text(n)}"); failures += 1 }
+    }
+    assert failures == 0
 }

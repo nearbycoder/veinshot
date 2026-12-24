@@ -38,6 +38,32 @@ test('WebXR enters stereo, aims, shoots, changes to tracked hands, and returns p
     assert.ok(Math.abs(report.height-1.55)<0.01)
     assert.ok(report.features.includes('hand-tracking'))
     assert.ok(report.draws>20)
+    // A first visit opens the lesson. Shoot, then load the empty gun by hand:
+    // squeeze a charge in the bowl and carry it to the breech.
+    assert.equal(await page.evaluate(()=>observed.status[64]),1)
+    await aim(page,[0,1.92,5.9])
+    await page.waitForFunction(()=>observed.status[61]===1)
+    await button(page,'trigger',1)
+    await page.waitForFunction(()=>observed.status[64]===2 && observed.status[6]===0)
+    await button(page,'trigger',0)
+    const left=(x,y,z,grip)=>page.evaluate(([x,y,z,grip])=>{
+      const c=device.controllers.left
+      c.position.set(x,y,z)
+      c.quaternion.set(0,0,0,1)
+      c.updateButtonValue('squeeze',grip)
+    },[x,y,z,grip])
+    await left(-.62,.72,-.49,0)
+    await progress(4)
+    await left(-.62,.72,-.49,1)
+    await progress(4)
+    await left(.13,1.0,-.26,1)
+    await page.waitForFunction(()=>observed.status[68]===1 && observed.status[6]===6)
+    await left(-.25,.9,-.2,0)
+    await page.waitForFunction(()=>observed.status[64]===3)
+    // Skipping hands over to the first chamber and is remembered.
+    await page.evaluate(()=>observed.action(6,0))
+    await page.waitForFunction(()=>observed.status[64]===0 && observed.status[2]===0 && observed.status[22]===0 && (observed.profile[127]&16)!==0)
+    await progress(12)
     for (const [i,target] of eyes.slice(0,2).entries()) {
       await aim(page,target)
       await page.waitForFunction(()=>observed.status[61]===1 && observed.status[60]===0)

@@ -18,13 +18,21 @@ struct Ripple {
     life: f32 = 0.0
 }
 
+/// Seconds from a Keeper's last heartbeat to the crown hitting the floor.
+const FALL: f32 = 1.55
+
 struct Effects {
     sparks: Vec<Spark> = []
     waves: Vec<Ripple> = []
     bolts: Vec<bxr.Entity> = []
     traces: Vec<bxr.Entity> = []
     ray: [bxr.Entity; 2] = [ROOT; 2]
-    reflected: bxr.Entity = ROOT
+    /// The predicted route of a banked shot, its last target, and the fuse a
+    /// barrel in the sights would light.
+    path: Vec<bxr.Entity> = []
+    fuse: Vec<bxr.Entity> = []
+    goal: bxr.Entity = ROOT
+    later: [Cue; 48] = [Cue { code: NONE,pos: ORIGIN }; 48]
     cross: [bxr.Entity; 2] = [ROOT; 2]
     at: u64 = 0
     ring: u64 = 0
@@ -63,13 +71,24 @@ fn Effects.new(mut w: bxr.World,a: Art) -> Effects {
         w.set_shown(fx.ray[i],false)
         w.set_shown(fx.cross[i],false)
     }
-    fx.reflected = a.put(mut w,ROOT,BEAM,VAPOR,BLUE,ORIGIN)
-    w.set_shown(fx.reflected,false)
+    for i in 0..6u64 {
+        let e = a.put(mut w,ROOT,BEAM,VAPOR,BLUE,ORIGIN)
+        w.set_shown(e,false)
+        fx.path.push(e)
+    }
+    for i in 0..14u64 {
+        let e = a.put(mut w,ROOT,BEAM,VAPOR,EMBER,ORIGIN)
+        w.set_shown(e,false)
+        fx.fuse.push(e)
+    }
+    fx.goal = a.put(mut w,ROOT,HALO,LIGHT,AQUA,ORIGIN,UNIT,face())
+    w.set_shown(fx.goal,false)
     fx
 }
 
 fn Effects.reset(mut fx: Effects, mut w: bxr.World) {
     fx.collapse = 0.0
+    for i in 0..48u64 { fx.later[i].wait = 0.0 }
     for i in 0..fx.sparks.len() { fx.sparks[i].life = 0.0; w.set_shown(fx.sparks[i].entity,false) }
     for i in 0..fx.waves.len() { fx.waves[i].life = 0.0; w.set_shown(fx.waves[i].entity,false) }
 }
@@ -103,8 +122,11 @@ fn Effects.burst(mut fx: Effects, mut w: bxr.World, a: Art, where: math.Vec3, co
     fx.ring = (fx.ring+1)%fx.waves.len()
 }
 
-fn Effects.step(mut fx: Effects, mut w: bxr.World, a: Art, r: Run, profile: Profile, gun: Gun, hand: u64, dt: f32) {
+fn Effects.step(mut fx: Effects, mut w: bxr.World, a: Art, r: Run, profile: Profile, mut gun: Gun, hand: u64, dt: f32) {
     let reduced = profile.options[OPT_MOTION] > 0 || profile.options[OPT_PERF] == 1
+    // The last break of a chamber hangs in the air for a moment.
+    let real = dt
+    let dt = if r.reveal > 0.0 && (r.state == WON || r.state == FINISHED) { real*0.36 } else { real }
     for i in 0..fx.sparks.len() {
         let s = fx.sparks[i]
         if s.life <= 0.0 { continue }
@@ -146,66 +168,100 @@ fn Effects.step(mut fx: Effects, mut w: bxr.World, a: Art, r: Run, profile: Prof
     for i in 0..40u64 {
         let t = r.arena.beams[i]
         let e = fx.traces[i]
-        if t.life <= 0.0 || r.state == VIEWER { w.set_shown(e,false); continue }
+        if t.life <= 0.0 || t.wait > 0.0 || r.state == VIEWER { w.set_shown(e,false); continue }
         let start = if t.kind == 0 { gun.muzzle } else { t.start }
-        let color = if t.kind == 2 { AQUA } else if t.kind == 1 { BLUE } else { gun_color(r.gun) }
+        let color = if t.kind == 3 { EMBER } else if t.kind == 2 { AQUA } else if t.kind == 1 { BLUE } else { gun_color(r.gun) }
         line(mut w,e,start,t.end,0.011+t.life*0.115)
         w.set_color(e,ink(color,(t.life*1830.0).to_u32()))
     }
     let budget = if reduced { 6u64 } else { 17u64 }
-    // Break the two wings, then the crown. Threshold crossings let the
-    // sequence survive a skipped frame without emitting a second fan.
+    // The Keeper comes apart in order: the heart cracks, each shoulder goes,
+    // the ring of teeth follows, and the crown falls last. Threshold crossings
+    // let the sequence survive a skipped frame without a second burst.
     if fx.collapse > 0.0 {
         let prev = fx.collapse
-        fx.collapse -= dt
-        if prev > 0.22 && fx.collapse <= 0.22 {
-            for side in [-1.0f32,1.0] {
-                let joint = fx.center.add(v(1.54*side,0.47,0.0))
-                fx.burst(mut w,a,joint,GOLD,budget,1.76,false)
-                w.sound(6,joint,0.62,0.77)
-            }
+        fx.collapse -= real
+        for i in 0..5u64 {
+            let due = FALL*(0.8-0.17*i.to_f32())
+            if prev <= due || fx.collapse > due { continue }
+            let side: f32 = if i%2 == 0 { -1.0 } else { 1.0 }
+            let joint = fx.center.add(if i < 2 { v(1.54*side,0.47,0.1) } else if i < 4 { v(0.62*side,-0.71,0.2) } else { v(0.0,0.2,0.5) })
+            fx.burst(mut w,a,joint,if i%2 == 0 { GOLD } else { RED },budget+budget/2,1.5+0.13*i.to_f32(),false)
+            w.sound(if i < 2 { 6 } else { 9 },joint,0.8,0.9-0.09*i.to_f32())
+            w.haptic(hand.to_u32(),0.24+0.06*i.to_f32(),36.0)
         }
         if fx.collapse <= 0.0 {
-            let crown = fx.center.add(v(0.0,1.34,0.23))
-            fx.burst(mut w,a,crown,RED,budget*3,2.25,false)
-            w.sound(7,crown,0.93,0.63)
-            w.haptic(hand.to_u32(),0.44,85.0)
+            let crown = fx.center.add(v(0.0,1.14,0.33))
+            fx.burst(mut w,a,crown,RED,budget*4,2.75,false)
+            fx.burst(mut w,a,fx.center,AMBER,budget*2,3.3,false)
+            w.sound(7,crown,1.0,0.56)
+            w.sound_near(10,0.9,0.72)
+            w.haptic(hand.to_u32(),0.9,180.0)
         }
     }
-    for c in r.arena.cues {
-        if c.code >= POINTS { continue }
-        let at = c.pos
-        match c.code {
-            0 => {
-                let spec = weapon(c.value)
-                w.sound_near(spec.sound,0.71,spec.tone*(0.97+chance(r.attempts)*0.065))
-                w.haptic(hand.to_u32(),if c.value == HORNET { 0.28 } else { 0.63 },38.0)
-            }
-            1 => {
-                let glass = c.value == GLASS
-                if c.value == BOSS && !reduced {
-                    fx.center = at
-                    fx.collapse = 0.34
-                    fx.burst(mut w,a,at,EMBER,budget*3,2.57,false)
-                    w.sound(7,at,1.0,0.92)
-                } else {
-                    fx.burst(mut w,a,at,if glass { 0x88caff } else { RED },budget*2,1.18,glass)
-                    w.sound(if glass { 6 } else { 9 },at,1.0,0.96+chance(fx.seed)*0.26)
-                }
-            }
-            2 => { fx.burst(mut w,a,at,BLUE,budget,0.6,false); w.sound(5,at,0.88,1.0) }
-            3 => { fx.burst(mut w,a,at,STEEL,budget/2,0.36,false); w.sound(8,at,0.66,0.54) }
-            4 => { fx.burst(mut w,a,at,EMBER,budget*3,2.26,false); w.sound(7,at,1.0,0.83) }
-            5 => { fx.burst(mut w,a,at,AMBER,budget,0.58,false); w.sound(8,at,0.95,0.84+0.15*c.value.to_f32()) }
-            6 => { w.sound_near(9,1.0,0.67); w.haptic(hand.to_u32(),0.78,112.0) }
-            7 => w.sound_near(4,0.8,1.04)
-            8 => w.sound(11,at,0.62,1.21)
-            9 => { fx.burst(mut w,a,at,GOLD,budget*2,1.11,false); w.sound(10,at,1.0,1.28) }
-            10 => { w.sound_near(10,0.91,1.0); w.haptic(hand.to_u32(),0.35,75.0) }
-            11 => w.sound_near(11,0.96,0.58)
-            12 => w.sound_near(7,0.74,0.47)
-            13 => w.sound_near(8,0.42,1.12)
-            _ => { fx.burst(mut w,a,at,RED,budget,0.68,false); w.sound(9,at,0.65,1.22) }
+    for i in 0..48u64 {
+        if fx.later[i].wait <= 0.0 { continue }
+        fx.later[i].wait -= real
+        if fx.later[i].wait <= 0.0 { fx.play(mut w,a,r,fx.later[i],mut gun,hand,budget,reduced) }
+    }
+    for i in 0..r.arena.cues.len() {
+        let c = r.arena.cues[i]
+        if c.wait <= 0.0 { fx.play(mut w,a,r,c,mut gun,hand,budget,reduced); continue }
+        for j in 0..48u64 {
+            if fx.later[j].wait <= 0.0 { fx.later[j] = c; break }
         }
+    }
+}
+
+fn Effects.play(mut fx: Effects, mut w: bxr.World, a: Art, r: Run, c: Cue, mut gun: Gun, hand: u64, budget: u64, reduced: bool) {
+    let at = c.pos
+    // Every hit in a streak rings a little higher than the one before.
+    let rise = 1.0 + 0.035*std.num.min(12u64,r.streak).to_f32()
+    match c.code {
+        0 => {
+            let spec = weapon(c.value)
+            let f = feel(c.value)
+            gun.punch(c.value,if c.value == PIKE && r.recoil < 0.99 { 0.7 } else { 1.0 })
+            w.sound_near(spec.sound,0.74,spec.tone*(0.97+chance(r.attempts)*0.065))
+            // Low shells and lances also shove some air.
+            if c.value == MORTAR || c.value == CHOIR { w.sound_near(16,0.34,0.8) }
+            w.haptic(hand.to_u32(),f.buzz,f.pulse)
+        }
+        1 => {
+            let glass = c.value == GLASS
+            if c.value == BOSS && !reduced {
+                fx.center = at
+                fx.collapse = FALL
+                fx.burst(mut w,a,at,EMBER,budget*3,2.57,false)
+                w.sound(7,at,1.0,0.92)
+            } else {
+                fx.burst(mut w,a,at,if glass { 0x88caff } else { RED },budget*2,1.18,glass)
+                w.sound(if glass { 6 } else { 9 },at,1.0,(0.94+chance(fx.seed)*0.14)*rise)
+            }
+        }
+        2 => {
+            if c.value == 1 { w.sound_near(18,0.3,1.24) }
+            else { fx.burst(mut w,a,at,BLUE,budget,0.6,false); w.sound(5,at,0.88,1.0) }
+        }
+        3 => { fx.burst(mut w,a,at,STEEL,budget/2,0.36,false); w.sound(8,at,0.66,0.54) }
+        4 => { fx.burst(mut w,a,at,EMBER,budget*3,2.26,false); w.sound(7,at,1.0,0.8+0.5*c.wait.abs()+chance(fx.seed)*0.08) }
+        5 => { fx.burst(mut w,a,at,AMBER,budget,0.58,false); w.sound(8,at,0.95,0.84+0.15*c.value.to_f32()) }
+        6 => { w.sound_near(9,1.0,0.67); w.haptic(0,0.6,112.0); w.haptic(1,0.6,112.0) }
+        7 => w.sound_near(4,0.8,1.04)
+        8 => w.sound(11,at,0.62,1.21)
+        9 => { fx.burst(mut w,a,at,GOLD,budget*2,1.11,false); w.sound(10,at,1.0,1.28) }
+        10 => { w.sound_near(10,0.91,1.0); w.haptic(hand.to_u32(),0.35,75.0) }
+        11 => w.sound_near(11,0.96,0.58)
+        12 => w.sound_near(7,0.74,0.47)
+        13 => { w.sound_near(19,0.4,1.1); w.haptic(hand.to_u32(),0.3,22.0) }
+        14 => { fx.burst(mut w,a,at,RED,budget,0.68,false); w.sound(9,at,0.65,1.22) }
+        15 => {}
+        // A clean bank rings a glass bell, a third higher with each in a row.
+        16 | 17 => w.sound(23,at,0.95,0.94*rise*rise)
+        18 => w.sound(22,at,0.85,0.86+0.07*c.value.to_f32())
+        19 => { w.sound_near(19,0.95,1.0) }
+        20 => { w.sound_near(20,0.8,1.0); w.haptic(hand.to_u32(),0.2,14.0) }
+        21 => w.sound(21,at,0.5,1.5)
+        _ => { w.sound_near(23,0.7,0.8); w.haptic(hand.to_u32(),0.35,75.0) }
     }
 }

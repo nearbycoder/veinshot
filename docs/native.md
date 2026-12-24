@@ -47,7 +47,7 @@ The host uses the Khronos loader, an OpenGL ES binding and the runtime's predict
 
 When the runtime supplies a pinch without finger joints, a sustained pinch is reserved for shooting or moving a weight. Use the lectern to pause, reload or change weapons. Thumb turns and L-shaped teleport gestures need hand joints from a capable WebXR runtime. The controller sticks work on both hosts.
 
-The action layer suggests Touch, Touch Plus, simple controller and [EXT hand interaction](https://github.com/KhronosGroup/OpenXR-Docs/blob/main/specification/sources/chapters/extensions/ext/ext_hand_interaction.adoc) profiles when supported. Meta's hand aim extension supplies a pinch fallback. Features depend on the runtime. Use the in-world desk if a secondary button, hand gesture or thumbstick is unavailable.
+The action layer suggests Touch, Touch Plus, simple controller and [EXT hand interaction](https://github.com/KhronosGroup/OpenXR-Docs/blob/main/specification/sources/chapters/extensions/ext/ext_hand_interaction.adoc) profiles when supported. Meta's hand aim extension supplies a pinch fallback. Features depend on the runtime. Use the keys on the in-world rail if a secondary button, hand gesture or thumbstick is unavailable.
 
 ## Linux replay
 

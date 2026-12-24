@@ -64,7 +64,7 @@ The built-in OpenAI image generation tool made the paintings, textures and mask 
 
 ## Sound session
 
-The OpenAI Sound plugin made the original effects, ambience and instrumental recordings. [encode-audio.mjs](../scripts/encode-audio.mjs) documents the cut points, gain, speed and fades for the 15 final clips. To use replacement WAV takes with the same timing, run `node scripts/encode-audio.mjs path/to/takes`. Use the names below with a `.wav` suffix. The original session masters are unnecessary for either game build.
+The OpenAI Sound plugin made the original effects, ambience and instrumental recordings. [encode-audio.mjs](../scripts/encode-audio.mjs) documents the cut points, gain, speed and fades for those 15 clips. To use replacement WAV takes with the same timing, run `node scripts/encode-audio.mjs path/to/takes`. Use the names below with a `.wav` suffix. The original session masters are unnecessary for either game build.
 
 ### iron · 18 s
 
@@ -115,3 +115,7 @@ The OpenAI Sound plugin made the original effects, ambience and instrumental rec
 ### lament · 64 s
 
 > Original instrumental boss fight soundtrack for an arcade action game set in a towering clockwork gothic cathedral. Urgent tense industrial percussion with massive low drum hits and crunchy metallic clanking, a pounding distorted gritty synth bass, rhythmic bowed cellos and an ominous pipe organ refrain. Evoke rising danger and grandeur, intense, fast and catchy. Lush, wide, polished soundtrack production. Continuous steady pulse from the very start to the end for gameplay looping, no long intro or fade, no voices.
+
+## Synthesized clips
+
+Nine later clips are original synthesis with no recordings or models involved: `dart`, `thump`, `lance`, `revenant`, `seat`, `dry`, `draw`, `dread` and `chime`. [synthesize-audio.mjs](../scripts/synthesize-audio.mjs) contains the full recipe for each one, from seeded noise and oscillators to envelopes and reverb. Run it to rebuild the same clips.

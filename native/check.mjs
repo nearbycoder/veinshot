@@ -73,9 +73,9 @@ export class Trace {
       input:Buffer.concat(this.steps),stdio:['pipe','inherit','inherit']})
     const bytes=readFileSync(work('status.bin'))
     const rows=new Float32Array(bytes.buffer,bytes.byteOffset,bytes.byteLength/4)
-    assert.equal(rows.length,this.records.length*64)
-    for (let k=0;k<this.records.length;k++) for (let j=0;j<64;j++) {
-      const value=rows[k*64+j], want=this.records[k][j]
+    assert.equal(rows.length,this.records.length*72)
+    for (let k=0;k<this.records.length;k++) for (let j=0;j<72;j++) {
+      const value=rows[k*72+j], want=this.records[k][j]
       if (Math.abs(value-want)<0.0002) continue
       assert.fail('Frame '+k+' field '+j+' expected '+want+' got '+value)
     }

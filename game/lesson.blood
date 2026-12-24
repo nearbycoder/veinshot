@@ -1,0 +1,139 @@
+/// First visit in a headset. Six short scenes, and each waits until the player
+/// has done the thing. Nothing can be failed, scored or spent here.
+namespace veinshot
+
+const LESSONS: u64 = 6
+
+priv fn lesson_room(step: u64) -> Arena {
+    let a = Arena { par: 99 }
+    a.pieces.reserve(MAX_PIECES)
+    a.cues.reserve(60)
+    match step {
+        1 => { a.set(HEART,0.0,1.92,5.9) }
+        2 => {}
+        3 => { a.bank(1.72,2.12,-2.08,2.02) }
+        4 => {
+            for i in 0..3u64 {
+                let x = -1.7+1.7*i.to_f32()
+                a.set(KEG,x,1.18,6.6)
+                a.set(HEART,x,2.42,6.9)
+            }
+        }
+        5 => { a.weight(-1.55,1.25,1.55,1.85) }
+        _ => {
+            let i = a.add(TURRET,0.0,2.38,8.2)
+            a.pieces[i].hp = 99
+            a.pieces[i].full = 99
+            a.pieces[i].delay = 1.4
+        }
+    }
+    a
+}
+
+fn lesson_name(step: u64) -> str {
+    match step {
+        1 => "Shoot"
+        2 => "Load"
+        3 => "Ricochet"
+        4 => "Chain"
+        5 => "Carry"
+        6 => "Defend"
+        _ => "Ready"
+    }
+}
+
+/// `way` is 0 for a flat screen, 1 for controllers and 2 for bare hands.
+fn lesson_text(step: u64, way: u64) -> str {
+    match step {
+        1 => match way {
+            0 => "Aim at the red eye and click, tap or hold."
+            1 => "Point the gun at the red eye. Pull the trigger."
+            _ => "Point the gun at the red eye. Pinch to fire."
+        }
+        2 => match way {
+            0 => "Empty. Press R or tap your ammo to reload."
+            1 => "Empty. With your other hand, grip a blood charge from the bowl. Touch it to the gun."
+            _ => "Empty. With your other hand, pinch a blood charge from the bowl. Touch it to the gun."
+        }
+        3 => "A blue shield stops a straight shot. Shoot the mirror and follow the line."
+        4 => "Barrels set each other off. Clear all three eyes with one shot."
+        5 => match way {
+            0 => "Hold on the brass weight, drag it to the ring and let go."
+            1 => "Point at the brass weight and hold grip. Carry it to the ring and let go."
+            _ => "Point at the brass weight and hold a pinch. Carry it to the ring and let go."
+        }
+        6 => "A glowing bolt is coming for you. Shoot it out of the air."
+        _ => "That is everything. The abbey is open."
+    }
+}
+
+fn Run.way(r: Run) -> u64 { if !r.hands { 0 } else if r.bare { 2 } else { 1 } }
+
+fn Run.hint(r: Run) -> str { if r.lesson > 0 { lesson_text(r.lesson,r.way()) } else { chapter(r.room).hint } }
+
+fn Run.teach(mut r: Run, p: Profile) {
+    r.mode = CAMPAIGN
+    r.skill = 0
+    r.oath = 0
+    r.boon = [0u64; 8]
+    r.round = 0
+    r.points = 0
+    r.max_hp = 9
+    r.hp = 9
+    r.open_room(p,0)
+    r.scene(1)
+}
+
+priv fn Run.scene(mut r: Run, step: u64) {
+    r.lesson = step
+    r.lesson_wait = 0.0
+    r.loads = 0
+    r.parried = 0
+    r.arena.release(true)
+    r.arena = lesson_room(step)
+    r.serial += 1
+    r.began = step == 6
+    r.message_time = 0.0
+    r.rounds = if step == 2 { 0 } else { r.mag() }
+    r.reloading = 0.0
+}
+
+priv fn Run.scene_done(r: Run) -> bool {
+    match r.lesson {
+        2 => r.loads > 0 && r.rounds > 0
+        5 => {
+            for p in r.arena.pieces { if p.kind == SOCKET && p.lit { return true } }
+            false
+        }
+        6 => r.parried > 0
+        7 => true
+        _ => r.arena.left() == 0
+    }
+}
+
+fn Run.lesson_tick(mut r: Run, dt: f32) {
+    r.hp = r.max_hp
+    if r.lesson_wait > 0.0 {
+        r.lesson_wait -= dt
+        if r.lesson_wait > 0.0 { return }
+        // The last scene hands over to the first real chamber. See `Run.dismiss`.
+        if r.lesson <= LESSONS { r.scene(r.lesson+1) }
+        if r.lesson > LESSONS { r.dismissed = true }
+        return
+    }
+    if r.scene_done() {
+        r.lesson_wait = if r.lesson == LESSONS { 1.1 } else { 0.95+r.arena.settle }
+        r.arena.cue(PRAISE,eye())
+        for i in 0..MAX_BOLTS { r.arena.bolts[i].ttl = 0.0 }
+    }
+}
+
+/// Finished or skipped. A new player walks into chamber one, everyone else
+/// returns to the menu they came from.
+fn Run.dismiss(mut r: Run, mut p: Profile) {
+    r.dismissed = false
+    r.lesson = 0
+    if !p.taught { p.taught = true; p.revision += 1 }
+    if p.cleared() == 0 { r.begin(p,CAMPAIGN,0) }
+    else { r.command(mut p,HOME,0) }
+}

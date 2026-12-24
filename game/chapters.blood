@@ -43,7 +43,7 @@ fn chapter(n: u64) -> Chapter {
         8 => Chapter { name: "Heavy industry", hint: "Shoot a hanging block to drop it. The impact bursts shields.", par: 3 }
         9 => Chapter { name: "Wing debt", hint: "Bats return fire. Shoot their bolts or use focus to slow time.", par: 7 }
         10 => Chapter { name: "Cross traffic", hint: "Slide the weight home, then shoot between moving shutters.", par: 8, time: 42.0 }
-        11 => Chapter { name: "The Foreman", hint: "Cut his seals. Time your shots between the iron shutters.", par: 22 }
+        11 => Chapter { name: "The Foreman", hint: "Cut his seals between the shutters. Then drop his own presses on him.", par: 22 }
         12 => Chapter { name: "Sound check", hint: "Shoot the bells in order, from 1 to 3. A wrong note resets them.", par: 6 }
         13 => Chapter { name: "High water", hint: "Stay in order while the bells move. Watch for mines.", par: 8 }
         14 => Chapter { name: "Dead air", hint: "Wraiths phase out. Fire while their red cores burn bright.", par: 8 }
@@ -52,21 +52,21 @@ fn chapter(n: u64) -> Chapter {
         17 => Chapter { name: "Mother Static", hint: "Her seals move in waves. Break them before the next volley.", par: 26 }
         18 => Chapter { name: "Split image", hint: "Each mirror covers the far side. Bank into both shields.", par: 5 }
         19 => Chapter { name: "Turn of the screw", hint: "Shoot the brass wheel to turn the mirror, then bank the shot.", par: 4 }
-        20 => Chapter { name: "Transparent lies", hint: "Open the sightlines. Hit a barrel from behind the glass.", par: 5 }
+        20 => Chapter { name: "Transparent lies", hint: "The crystal splits one shot in two. Fire when the shutter swings clear.", par: 2 }
         21 => Chapter { name: "Hard angles", hint: "Guards block head-on hits while blue. Break through on a rebound.", par: 7 }
         22 => Chapter { name: "Hall of errors", hint: "Tune the wheels separately. Follow the light from each mirror.", par: 7, time: 40.0 }
         23 => Chapter { name: "The Glass Widow", hint: "Her seals have shields. Use the mirrors or blast the barrels.", par: 29 }
-        24 => Chapter { name: "Stolen seconds", hint: "Race the clock. Focus also slows the countdown.", par: 8, time: 19.0 }
+        24 => Chapter { name: "Stolen seconds", hint: "The rails close on the barrel together. Wait for the beat.", par: 4, time: 19.0 }
         25 => Chapter { name: "Rush hour", hint: "Break the turrets before ringing the bells or risk their crossfire.", par: 12, time: 35.0 }
         26 => Chapter { name: "The pendulum", hint: "Let the shutters swing past. One falling weight can clear a side.", par: 5, time: 27.0 }
         27 => Chapter { name: "Short circuit", hint: "Shoot a switch to freeze its rail. Line up a chain reaction.", par: 7, time: 30.0 }
-        28 => Chapter { name: "Minute hand", hint: "Two sockets, four bells, one clock. Take the turrets out early.", par: 13, time: 56.0 }
-        29 => Chapter { name: "The Timekeeper", hint: "Counter-rotating seals protect the clock. Deflect the volleys.", par: 34, time: 65.0 }
+        28 => Chapter { name: "Minute hand", hint: "Ring the hours clockwise. The pendulum hides one at a time.", par: 9, time: 40.0 }
+        29 => Chapter { name: "The Timekeeper", hint: "His seals turn like clock hands. Shoot in the pause between ticks.", par: 34, time: 65.0 }
         30 => Chapter { name: "Transfusion", hint: "Open the gates, shatter the glass and bank into both hearts.", par: 10 }
         31 => Chapter { name: "Arterial bypass", hint: "The barrel chain bypasses the mirrors. Choose your route.", par: 7 }
-        32 => Chapter { name: "Quiet riot", hint: "Clear the swarm and ring four bells. Mines punish stray fire.", par: 14 }
-        33 => Chapter { name: "Clot", hint: "Seat the weights and drop the blocks. Sweep the turrets.", par: 10, time: 45.0 }
-        34 => Chapter { name: "Final notice", hint: "Ring, rotate, reflect. Keep a round for the return fire.", par: 15, time: 60.0 }
+        32 => Chapter { name: "Quiet riot", hint: "Feed the crystal. It strikes both guards behind their shields.", par: 9 }
+        33 => Chapter { name: "Clot", hint: "One gate holds everything back. Open it and burst the clot.", par: 5, time: 45.0 }
+        34 => Chapter { name: "Final notice", hint: "Turn the wheel. The mirror feeds the crystal behind the wall.", par: 7, time: 45.0 }
         _ => Chapter { name: "Saint Vey", hint: "Shatter three layers of seals. Save the barrels for his final shield.", par: 40 }
     }
 }
@@ -277,15 +277,11 @@ priv fn ossuary(mut a: Arena, n: u64) {
             a.trophy(3.8,1.23)
         }
         20 => {
-            a.set(BANK,0.0,3.75,8.67)
-            a.set(KEG,0.0,2.18,8.34)
-            a.set(GUARD,-1.61,2.34,8.62)
-            a.set(GUARD,1.61,2.34,8.62)
-            a.glass(0.0,2.51,6.99,4.3,3.7)
-            a.set(MINE,0.0,1.11,6.2)
-            a.set(BAT,3.09,2.83,8.0)
-            a.set(BAT,-3.09,2.83,8.0)
-            a.trophy(-2.13,4.48)
+            let left = a.add(BANK,-2.42,3.24,8.9)
+            let right = a.add(BANK,2.42,3.24,8.9)
+            a.prism(0.0,1.96,6.7,left,right)
+            a.shutter(0.0,2.02,5.6,1.12,1.84,1.72,1.38)
+            a.trophy(0.0,4.48)
         }
         21 => {
             let i = a.add(GUARD,2.65,2.55,8.9)
@@ -311,7 +307,7 @@ priv fn tower(mut a: Arena, n: u64) {
         24 => {
             for side in [-1.0f32,1.0] {
                 a.moving(HEART,2.06*side,1.19,7.77,1.4*side,0.0,1.88)
-                a.moving(HEART,2.06*side,3.45,7.77,1.4*side,0.0,1.88,3.14)
+                a.moving(HEART,2.06*side,3.45,7.77,1.4*side,0.0,1.88)
                 a.set(BAT,2.1*side,2.36,7.77)
             }
             a.set(KEG,0.0,2.34,7.8)
@@ -352,20 +348,16 @@ priv fn tower(mut a: Arena, n: u64) {
             a.trophy(3.82,4.36,9.9)
         }
         _ => {
-            a.weight(-2.52,1.06,-2.52,2.81)
-            a.weight(2.52,1.06,2.52,2.81,2)
-            a.set(TURRET,0.0,3.85,8.23)
-            a.lock(-1.37,2.06,6.21,2.31,2.75)
-            a.lock(1.37,2.06,6.21,2.31,2.75,2)
-            a.bell(4,-1.75,1.21,7.7)
-            a.bell(1,1.75,1.21,7.7)
-            a.bell(3,1.75,3.04,7.7)
-            a.bell(2,-1.75,3.04,7.7)
-            a.lock(0.0,2.31,8.82,3.6,3.2,0)
-            a.set(GUARD,0.0,2.57,10.22)
-            a.set(HEART,-1.43,1.36,10.22)
-            a.set(HEART,1.43,1.36,10.22)
-            a.trophy(-3.42,4.49,9.8)
+            a.bell(1,0.0,4.02,7.3)
+            a.bell(2,2.36,2.48,7.3)
+            a.bell(3,0.0,0.94,7.3)
+            a.bell(4,-2.36,2.48,7.3)
+            a.shutter(0.0,2.5,5.9,0.86,3.62,2.02,1.12)
+            a.lock(0.0,2.48,8.3,3.3,2.24,0)
+            a.set(GUARD,0.0,2.61,9.9)
+            a.set(HEART,-1.32,2.21,9.9)
+            a.set(HEART,1.32,2.21,9.9)
+            a.trophy(-3.62,4.49,9.8)
         }
     }
 }
@@ -397,45 +389,38 @@ priv fn engine(mut a: Arena, n: u64) {
             a.trophy(0.0,4.08)
         }
         32 => {
-            a.bell(3,-2.81,0.92)
-            a.bell(1,2.81,0.92)
-            a.bell(4,1.27,1.03)
-            a.bell(2,-1.27,1.03)
-            for s in [-1.0f32,1.0] {
-                a.set(BAT,2.86*s,3.53,8.33)
-                a.set(SHADE,2.58*s,2.08,8.1)
-                a.set(MINE,1.53*s,2.61,6.89)
-            }
-            a.set(GUARD,0.0,2.32,9.87)
-            a.set(HEART,0.0,3.84,9.87)
-            a.lock(0.0,2.91,7.43,2.24,2.71,0)
+            let left = a.add(GUARD,-2.52,2.31,8.9)
+            let right = a.add(GUARD,2.52,2.31,8.9)
+            a.prism(0.0,1.46,6.6,left,right)
+            a.set(BAT,-1.9,3.94,8.4)
+            a.set(BAT,1.9,3.94,8.4)
+            a.set(SHADE,0.0,2.92,9.4)
+            a.set(MINE,-1.02,1.18,6.3)
+            a.set(MINE,1.02,1.18,6.3)
             a.trophy(-4.25,2.86)
         }
         33 => {
-            a.weight(-2.44,1.1,0.0,2.99)
-            a.weight(2.44,1.1,0.0,0.98,2)
-            for i in 0..2u64 {
-                let s = if i == 0 { -1.0f32 } else { 1.0f32 }
-                a.lock(1.8*s,2.97,6.62,2.54,1.9,i+1)
-                a.set(ANVIL,2.42*s,3.55,8.47)
-                a.set(BANK,1.66*s,1.19,8.47)
-                a.set(KEG,2.94*s,1.13,8.47)
-                a.set(TURRET,3.99*s,2.6,8.47)
+            a.weight(-2.6,1.12,2.6,2.92)
+            a.lock(0.0,1.74,6.72,4.7,2.06)
+            a.set(KEG,0.0,1.4,8.4)
+            for s in [-1.0f32,1.0] {
+                a.set(KEG,2.0*s,1.3,8.4)
+                a.set(BANK,2.1*s,3.22,8.5)
+                a.set(TURRET,3.7*s,2.34,8.5)
             }
-            a.set(SHADE,0.0,2.08,8.79)
+            a.set(SHADE,0.0,2.96,8.79)
             a.trophy(1.2,4.69,9.92)
         }
         _ => {
-            a.bank(0.0,3.97,-2.75,2.92,1)
-            a.set(CRANK,2.88,1.25,6.67,1)
-            a.set(TURRET,-3.34,1.03,7.32)
-            a.set(SHADE,2.62,3.19,8.7)
-            a.bell(4,-1.63,1.67)
-            a.bell(3,0.0,1.04)
-            a.bell(1,1.63,1.67)
-            a.bell(2,0.0,2.69)
-            a.lock(-2.26,2.67,5.51,2.13,1.96,0)
-            a.shutter(0.0,1.73,5.19,0.84,2.47,1.48,1.74)
+            let high = a.add(BANK,3.12,3.62,9.4)
+            let low = a.add(BANK,3.22,1.34,9.4)
+            a.prism(0.94,2.36,8.4,high,low)
+            let _ = a.mirror(-2.72,2.08,6.42,a.pieces.len()-1,1)
+            // A fixed iron wall stands between the stool and the crystal.
+            let _ = a.panel(SHUTTER,0.79,2.2,7.0,1.62,1.72)
+            a.set(CRANK,2.62,1.06,6.3,1)
+            a.set(TURRET,0.0,4.12,8.7)
+            a.set(SHADE,-2.3,3.98,9.2)
             a.trophy(4.33,4.41,9.01)
         }
     }
@@ -460,7 +445,13 @@ priv fn keeper(mut a: Arena, d: u64) {
             }
         }
     }
-    if d == 1 { a.shutter(0.0,2.49,6.28,1.46,3.35,2.46,1.68) }
+    if d == 1 {
+        a.shutter(0.0,2.49,6.28,1.46,3.35,2.46,1.68)
+        for s in [-1.0f32,1.0] {
+            let press = a.add(ANVIL,1.52*s,4.34,9.0)
+            a.pieces[press].active = false
+        }
+    }
     if d == 2 { a.set(MINE,-3.58,1.13,7.62); a.set(MINE,3.58,1.13,7.62) }
     if d == 4 { a.moving(MINE,0.0,1.08,6.63,2.85,0.0,1.84) }
     if d == 5 { a.set(TURRET,3.72,3.29,8.5); a.set(TURRET,-3.72,3.29,8.5) }

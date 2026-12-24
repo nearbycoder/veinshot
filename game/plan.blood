@@ -1,0 +1,91 @@
+/// What the next shot would do, drawn before it is fired. The route uses the
+/// same casts as the bullet, so a line that ends on an eye is a promise.
+namespace veinshot
+
+fn Effects.unplan(mut fx: Effects, mut w: bxr.World) {
+    for e in fx.path { w.set_shown(e,false) }
+    for e in fx.fuse { w.set_shown(e,false) }
+    w.set_shown(fx.goal,false)
+}
+
+priv fn Effects.segment(fx: Effects, mut w: bxr.World, i: u64, from: math.Vec3, to: math.Vec3, good: bool) {
+    if i >= fx.path.len() { return }
+    line(mut w,fx.path[i],from,to,if good { 0.021 } else { 0.014 })
+    w.set_color(fx.path[i],ink(if good { AQUA } else { BLUE },if good { 235 } else { 140 }))
+}
+
+/// A bank breaks any shield, so every live goal except a sealed Keeper counts.
+priv fn Run.payoff(r: Run, hit: Hit) -> bool {
+    if !hit.any() || hit.bolt { return false }
+    let p = r.arena.pieces[hit.id]
+    if p.kind == BOSS { return r.arena.wards() == 0 }
+    p.goal() || p.kind == KEG || p.kind == KEY || (p.kind == BELL && p.link == r.arena.next_bell)
+}
+
+fn Effects.plan(mut fx: Effects, mut w: bxr.World, r: Run, first: Hit, forward: math.Vec3, margin: f32) {
+    let hit = first
+    let dir = forward
+    let used = 0u64
+    for step in 0..4u64 {
+        let p = r.arena.pieces[hit.id]
+        if p.kind == MIRROR {
+            dir = reflect(dir,hit.normal)
+            let next = r.arena.cast(hit.pos.add(dir.scale(0.01)),dir,margin,hit.id)
+            let more = next.any() && !next.bolt && (r.arena.pieces[next.id].kind == MIRROR || r.arena.pieces[next.id].kind == PRISM)
+            fx.segment(mut w,used,hit.pos,if next.any() { next.pos } else { hit.pos.add(dir.scale(8.0)) },more || r.payoff(next))
+            used += 1
+            if !next.any() || next.bolt { return }
+            hit = next
+            continue
+        }
+        if p.kind == PRISM {
+            for j in 0..2u64 {
+                let out = r.arena.facet(p,j)
+                let next = r.arena.cast(p.pos,out,margin,hit.id)
+                fx.segment(mut w,used,p.pos,if next.any() { next.pos } else { p.pos.add(out.scale(8.0)) },r.payoff(next))
+                used += 1
+            }
+            return
+        }
+        break
+    }
+    let p = r.arena.pieces[hit.id]
+    if used > 0 && r.payoff(hit) {
+        w.set_shown(fx.goal,true)
+        w.set_pos(fx.goal,p.pos.add(v(0.0,0.0,p.radius*0.9)))
+        w.set_scale(fx.goal,size(p.radius*2.5))
+    }
+    if p.kind == KEG { fx.forecast(mut w,r,p.pos,hit.id,2.34) }
+    else if r.gun == MORTAR && p.kind != MINE && p.kind != BOSS && p.kind != WARD {
+        fx.forecast(mut w,r,if p.flat() { hit.pos } else { p.pos },hit.id,if r.rank > 0 { 2.44 } else { 1.77 })
+    }
+}
+
+/// The fuse a blast would run along: barrel to barrel, then to every body in
+/// reach. On a moving rail the links come and go with the rhythm of the room.
+priv fn Effects.forecast(mut fx: Effects, mut w: bxr.World, r: Run, start: math.Vec3, origin: u64, radius: f32) {
+    let seen = [false; 32]
+    let queue = [ORIGIN; 33]
+    queue[0] = start
+    seen[origin] = true
+    let head = 0u64
+    let count = 1u64
+    let used = 0u64
+    while head < count {
+        let at = queue[head]
+        let range = if head == 0 { radius } else { 2.34f32 }
+        for i in 0..r.arena.pieces.len() {
+            let p = r.arena.pieces[i]
+            if seen[i] || !p.active || !(p.kind == KEG || p.goal()) || p.pos.sub(at).length_sq() > range*range { continue }
+            if p.kind == BOSS && r.arena.wards() > 0 { continue }
+            seen[i] = true
+            if used < fx.fuse.len() {
+                line(mut w,fx.fuse[used],at,p.pos,if p.kind == KEG { 0.042 } else { 0.026 })
+                w.set_color(fx.fuse[used],ink(if p.kind == KEG { AMBER } else { EMBER },215))
+                used += 1
+            }
+            if p.kind == KEG { queue[count] = p.pos; count += 1 }
+        }
+        head += 1
+    }
+}

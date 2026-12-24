@@ -70,7 +70,7 @@ export async function pcm(out) {
   const {existsSync,statSync}=await import('node:fs')
   const files=readFileSync(join(root,'web/lib/audio.js'),'utf8').match(/export const clips = \[(.+)\]/)[1]
     .split(',').map(name=>name.slice(1,-1))
-  if (files.length!==15 || !files.every(name=>/^[a-z]+$/.test(name))) throw Error('Check audio table')
+  if (files.length!==24 || !files.every(name=>/^[a-z]+$/.test(name))) throw Error('Check audio table')
   mkdirSync(join(out,'pcm'),{recursive:true})
   for (const [n,name] of files.entries()) {
     const src=join(root,'assets/audio',name+'.mp3'), dest=join(out,'pcm',n+'.pcm')

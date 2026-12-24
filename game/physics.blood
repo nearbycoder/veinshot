@@ -178,6 +178,7 @@ fn Run.animate(mut r: Run, dt: f32, head: math.Vec3) {
     let t = r.arena.elapsed
     let phase = r.arena.phase.to_f32()
     let district_id = r.room / 6
+    let hub = if r.arena.boss == NONE { ORIGIN } else { r.arena.pieces[r.arena.boss].pos.add(v(0.0,-0.07,0.81)) }
     for i in 0..r.arena.pieces.len() {
         let p = r.arena.pieces[i]
         if !p.active { continue }
@@ -193,9 +194,22 @@ fn Run.animate(mut r: Run, dt: f32, head: math.Vec3) {
             if district_id != 3 && district_id != 5 {
                 let sign: f32 = if district_id == 4 && i % 2 == 0 { -1.0 } else { 1.0 }
                 let angle = p.phase + t * (0.37 + 0.075*district_id.to_f32() + 0.13 * phase) * sign
+                // A second hand: a sharp step, then a rest long enough to aim.
+                if district_id == 4 && r.arena.phase > 0 {
+                    let beat = t / 0.92
+                    let step = beat.floor()
+                    let ease = std.f32.min(1.0,(beat-step)*4.6)
+                    angle = p.phase + (step + ease*ease*(3.0-2.0*ease))*0.523599*(if r.arena.phase == 2 { -1.0f32 } else { 1.0f32 })
+                }
                 let y: f32 = if district_id == 2 { (angle * 2.0).sin()*1.3 } else { angle.sin()*1.43 }
-                r.arena.pieces[i].pos = v(angle.cos()*2.59,2.52+y,-8.4)
+                let at = hub.add(v(angle.cos()*2.59,y,0.0))
+                at.y = std.f32.max(0.72,at.y)
+                r.arena.pieces[i].pos = at
             }
+        } else if p.kind == BOSS {
+            let sway = p.travel.scale((t*p.rate).sin())
+            let gap = p.home.add(sway).sub(p.pos)
+            if gap.length_sq() > 0.000001 { r.arena.pieces[i].pos = p.pos.add(gap.scale(1.0-(-1.9f32*dt).exp())) }
         } else if p.rate != 0.0 {
             let a = t*p.rate+p.phase
             let pos = p.home.add(p.travel.scale(a.sin()))
@@ -209,6 +223,7 @@ fn Run.animate(mut r: Run, dt: f32, head: math.Vec3) {
             }
             if !r.began { continue }
             r.arena.pieces[i].delay -= dt
+            if p.kind == BOSS && p.delay > 0.86 && p.delay-dt <= 0.86 { r.arena.cue(WARN,p.pos,district_id) }
             if r.arena.pieces[i].delay <= 0.0 { r.volley(i,head) }
         }
     }
@@ -245,11 +260,16 @@ fn Run.tick(mut r: Run, mut p: Profile, raw_dt: f32, head: math.Vec3) {
     r.message_time -= dt
     r.mark -= dt
     for i in 0..40u64 {
-        if r.arena.beams[i].life > 0.0 { r.arena.beams[i].life -= dt }
+        if r.arena.beams[i].wait > 0.0 { r.arena.beams[i].wait -= dt }
+        else if r.arena.beams[i].life > 0.0 { r.arena.beams[i].life -= dt }
     }
+    for i in 0..r.arena.pieces.len() {
+        if r.arena.pieces[i].linger > 0.0 { r.arena.pieces[i].linger -= dt }
+    }
+    r.arena.settle = std.f32.max(0.0,r.arena.settle-dt)
+    r.recoil = std.f32.max(0.0,r.recoil-dt*5.45)
     if r.state != PLAY || dt <= 0.0 { return }
     r.ready = std.f32.max(0.0,r.ready-dt)
-    r.recoil = std.f32.max(0.0,r.recoil-dt*5.45)
     r.invulnerable = std.f32.max(0.0,r.invulnerable-dt)
     r.focus = std.f32.max(0.0,r.focus-dt)
     let elapsed = if r.focus > 0.0 { dt*0.27 } else { dt }
@@ -279,11 +299,13 @@ fn Run.tick(mut r: Run, mut p: Profile, raw_dt: f32, head: math.Vec3) {
                     if r.echoes[j].uncredited == echo.uncredited { r.echoes[j].uncredited = 0 }
                 }
             }
+            r.spree = std.num.max(r.spree,r.kills-before)
             if r.kills >= before+3 { r.award(mut p,3) }
-            r.arena.cue(BOUNCE,echo.start)
+            r.arena.cue(BOUNCE,echo.start,1)
         }
     }
     r.physics(elapsed*r.speed(),head)
-    if r.hp <= 0 { r.finish(mut p,false) }
+    if r.lesson > 0 { r.lesson_tick(elapsed) }
+    else if r.hp <= 0 { r.finish(mut p,false) }
     else if r.arena.left() == 0 { r.finish(mut p,true) }
 }

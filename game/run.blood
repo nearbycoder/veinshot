@@ -65,6 +65,19 @@ struct Run {
     kills: u64 = 0
     rebounds: u64 = 0
     injuries: u64 = 0
+    /// Most targets broken by one trigger pull, and reloads in this chamber.
+    spree: u64 = 0
+    loads: u64 = 0
+    dare_done: bool = false
+    dare_new: bool = false
+    /// True while a headset has hands on the gun, so charges can be loaded.
+    hands: bool = false
+    /// One-based step of the lesson. Zero in every scored room.
+    lesson: u64 = 0
+    lesson_wait: f32 = 0.0
+    dismissed: bool = false
+    bare: bool = false
+    parried: u64 = 0
     stars: u64 = 0
     prize: u64 = 0
     prize_base: u64 = 0
@@ -90,7 +103,7 @@ fn Run.new() -> Run { Run { arena: build_room(0) } }
 fn Run.note(mut r: Run, id: u64, time: f32 = 1.35) { r.message = id; r.message_time = time }
 
 fn Run.award(mut r: Run, mut p: Profile, id: u64) {
-    if p.earn(id) { r.new_badge = id; r.badge_time = 2.8 }
+    if r.lesson == 0 && p.earn(id) { r.new_badge = id; r.badge_time = 2.8 }
 }
 
 fn Run.mag(r: Run) -> u64 {
@@ -159,6 +172,7 @@ fn Run.open_room(mut r: Run, p: Profile, id: u64) {
     r.mark = 0.0
     r.aimed = EMPTY
     r.page = 0
+    r.lesson = 0
     let limit = r.arena.limit
     if r.mode == ARCADE { limit = if r.arena.boss != NONE { 52.0 } else { 26.0 } }
     if r.mode == DAILY { limit = if r.arena.boss != NONE { 60.0 } else { 39.0 } }
@@ -185,6 +199,10 @@ fn Run.throws_reset(mut r: Run) {
     r.kills = 0
     r.rebounds = 0
     r.injuries = 0
+    r.spree = 0
+    r.loads = 0
+    r.dare_done = false
+    r.dare_new = false
     r.found = false
     r.first_clear = false
     r.stars = 0
@@ -253,10 +271,12 @@ fn Run.accuracy(r: Run) -> u64 {
 
 fn Run.finish(mut r: Run, mut p: Profile, win: bool) {
     if r.state != PLAY { return }
+    if r.lesson > 0 { return }
     r.state = if win { WON } else { LOST }
     let last = (r.mode == CAMPAIGN && r.room == ROOMS - 1) || (r.mode == ARCADE && r.round == 5) || (r.mode == DAILY && r.round == 4)
     if win {
-        if p.options[OPT_MOTION] == 0 { r.reveal = if r.arena.boss != NONE { 0.71 } else { 0.14 } }
+        // Let the last shard land. The chamber plays out in slow motion.
+        if p.options[OPT_MOTION] == 0 { r.reveal = if r.arena.boss != NONE { 2.1 } else { 0.62+r.arena.settle } }
         if last { r.state = FINISHED }
         r.stars = 1
         if r.attempts <= r.arena.par { r.stars += 1 }
@@ -274,6 +294,12 @@ fn Run.finish(mut r: Run, mut p: Profile, win: bool) {
             }
             if r.stars > prev { p.coins += r.stars - prev; p.levels[r.room] = r.stars }
             if r.found && p.relics[r.room] == 0 { p.relics[r.room] = 1; p.coins += 2 }
+            r.dare_done = r.dared()
+            if r.dare_done && !p.dares[r.room] {
+                p.dares[r.room] = true
+                r.dare_new = true
+                p.coins += 2
+            }
             if p.cups() >= 12 { r.award(mut p,6) }
             if p.cups() == 36 { r.award(mut p,11) }
             if p.stars() == 108 { r.award(mut p,15) }

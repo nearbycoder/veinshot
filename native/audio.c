@@ -10,8 +10,9 @@
 #include <android/asset_manager.h>
 #endif
 
-enum { CLIPS=15, FX=12, VOICES=21, QUEUE=128, PCM_RATE=24000 };
-static const float trims[FX]={1,1,1,.55f,1,1.42f,1,.88f,1.34f,1,.73f,1};
+enum { CLIPS=24, FIRST_LOOP=12, LOOPS=3, VOICES=21, QUEUE=128, PCM_RATE=24000 };
+static const float trims[CLIPS]={1,1,1,.55f,1,1.42f,1,.88f,1.34f,1,.73f,1,1,1,1,
+    .62f,.9f,.72f,.8f,.86f,.6f,.7f,.62f,.4f};
 typedef struct { const int16_t *data; int samples; void *source; } Clip;
 typedef struct { int id; float pos[3],gain,speed,levels[4],right[3]; } Cue;
 typedef struct { int id; double at; float gain,pitch,pos[3],l,r; bool active; } Voice;
@@ -179,7 +180,7 @@ void audio_update(Audio *a,const Engine *g,bool focused) {
     if (!focused) return;
     for (unsigned i=0;i<g->out[BXR_OUT_EVENTS];i++) {
         const uint32_t *ev=g->events+i*BXR_EVENT_STRIDE;
-        if (ev[0]!=BXR_EVENT_SOUND || ev[1]>=FX) continue;
+        if (ev[0]!=BXR_EVENT_SOUND || ev[1]>=CLIPS) continue;
         Cue shot={.id=(int)ev[1],.gain=as_float(ev[2])*trims[ev[1]],.speed=fmaxf(.2f,as_float(ev[3]))};
         for (int k=0;k<3;k++) shot.pos[k]=as_float(ev[4+k]);
         push(a,shot);
@@ -212,7 +213,7 @@ Audio *audio_open(void *assets) {
         fclose(f);
 #endif
         if (!c->data || c->samples<=0) { c->samples=0; continue; }
-        if (i>=FX) a->voice[i-FX]=(Voice){.id=i,.active=true,.pitch=1};
+        if (i>=FIRST_LOOP && i<FIRST_LOOP+LOOPS) a->voice[i-FIRST_LOOP]=(Voice){.id=i,.active=true,.pitch=1};
     }
     return a;
 }

@@ -118,7 +118,7 @@ pub fn bxr_status(h: u64, mut fields: [f32]) {
 }
 
 priv fn report(r: Run, p: Profile, mut fields: [f32]) {
-    if fields.len() < 64 { return }
+    if fields.len() < 72 { return }
     fields[0] = r.state.to_f32()
     fields[1] = r.mode.to_f32()
     fields[2] = r.room.to_f32()
@@ -178,6 +178,14 @@ priv fn report(r: Run, p: Profile, mut fields: [f32]) {
     fields[61] = r.aimed.to_f32()
     fields[62] = r.reload_time()
     fields[63] = if r.first_clear { 1.0 } else { 0.0 }
+    fields[64] = r.lesson.to_f32()
+    fields[65] = if r.lesson_wait > 0.0 { 1.0 } else { 0.0 }
+    fields[66] = if r.dare_done { 1.0 } else { 0.0 }
+    fields[67] = if r.dare_new { 1.0 } else { 0.0 }
+    fields[68] = r.loads.to_f32()
+    fields[69] = r.spree.to_f32()
+    fields[70] = r.arena.phase.to_f32()
+    fields[71] = p.black().to_f32()
 }
 
 @export("bxr_save")

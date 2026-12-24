@@ -38,8 +38,13 @@ static bool exercise(Host *x) {
             CHECK(x->game.status[0]==0);
             engine_action(&x->game,1,0);
             break;
+        case 7:
+            // A new player in a headset starts in the lesson. Skip it.
+            CHECK(x->game.status[0]==1 && x->game.status[64]==1);
+            engine_action(&x->game,AGAIN,0);
+            break;
         case 12:
-            CHECK(x->game.status[0]==1 && x->game.status[12]==3);
+            CHECK(x->game.status[0]==1 && x->game.status[64]==0 && x->game.status[12]==3);
             x->resumed=false;
             host_focus(x);
             break;

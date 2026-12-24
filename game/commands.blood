@@ -24,6 +24,7 @@ const CYCLE: u64 = 19
 const CENTER: u64 = 20
 const SOUND: u64 = 21
 const RESUME: u64 = 22
+const PRACTICE: u64 = 23
 
 fn Run.command(mut r: Run, mut p: Profile, code: u64, arg: u64) {
     if code == TODAY { r.day = arg; return }
@@ -39,6 +40,8 @@ fn Run.command(mut r: Run, mut p: Profile, code: u64, arg: u64) {
         return
     }
     if code == HOME {
+        r.lesson = 0
+        r.dismissed = false
         r.state = LOBBY
         r.parent = LOBBY
         r.page = 0
@@ -61,6 +64,8 @@ fn Run.command(mut r: Run, mut p: Profile, code: u64, arg: u64) {
         r.page = 0
         return
     }
+    if code == PRACTICE && (r.state == LOBBY || (r.state == HELP && r.parent == LOBBY)) { r.teach(p); return }
+    if code == AGAIN && r.lesson > 0 && (r.state == PLAY || r.state == PAUSE) { r.dismiss(mut p); return }
     if code == AGAIN && (r.state == WON || r.state == FINISHED || r.state == PAUSE || r.state == LOST) {
         r.retry(p)
         return
@@ -80,7 +85,7 @@ fn Run.command(mut r: Run, mut p: Profile, code: u64, arg: u64) {
         return
     }
     if code == BROWSE && r.state >= ARMORY {
-        let pages = [8u64,6,3,4,4]
+        let pages = [8u64,6,4,4,4]
         if arg < pages[r.state-ARMORY] { r.page = arg }
         return
     }
@@ -130,6 +135,13 @@ fn note_text(code: u64) -> str {
         14 => "Wait for red or bank a shot"
         15 => "Focus unlocks after room 3"
         16 => "Focus disabled by oath"
+        17 => "He steps closer to collect"
+        18 => "Drop the presses on him"
+        19 => "She moves with the tide"
+        20 => "The Widow sways. Lead her."
+        21 => "Shoot between the ticks"
+        22 => "Saint Vey rises"
+        23 => "Empty. Take a charge from the bowl."
         _ => ""
     }
 }
@@ -152,6 +164,8 @@ fn option_name(i: u64) -> str {
         13 => "Aim line"
         14 => "Oath"
         15 => "Graphics"
+        17 => "Reach"
+        18 => "Rail height"
         _ => "Comfort vignette"
     }
 }
@@ -166,12 +180,14 @@ fn option_value(key: u64, i: u64) -> str {
         5 => if i == 0 { "Off" } else if i == 1 { "Light" } else { "Strong" }
         6 => if i == 0 { "On" } else { "Off" }
         7 => if i == 0 { "Crimson" } else { "Amber" }
-        8 => if i == 0 { "Manual" } else if i == 1 { "Automatic" } else { "Point down (XR)" }
+        8 => if i == 0 { "Button" } else if i == 1 { "Automatic" } else if i == 2 { "Point down (XR)" } else { "By hand (XR)" }
         9 => if i == 0 { "Full" } else { "Reduced" }
         10 | 11 => "${i*10}%"
         12 => if i == 0 { "Standard" } else { "Large" }
         14 => if i == 0 { "None" } else if i == 1 { "One heart" } else if i == 2 { "Haste" } else { "No focus" }
         15 => if i == 0 { "Adaptive" } else if i == 1 { "Performance" } else { "Crisp" }
+        17 => if i == 0 { "Standard" } else if i == 1 { "Close" } else { "Long" }
+        18 => if i == 0 { "Standard" } else if i == 1 { "Low" } else { "High" }
         _ => if i == 0 { "Off" } else { "On" }
     }
 }
@@ -215,6 +231,9 @@ fn label(category: u64, id: u64) -> str {
         22 => "${(weapon(id).delay*1000.0).round().to_u64()}"
         23 => reward_name(id)
         24 => epitaph(id)
+        25 => dare_text(id)
+        26 => lesson_text(id,0)
+        27 => lesson_name(id)
         _ => ""
     }
 }

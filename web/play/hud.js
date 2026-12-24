@@ -20,7 +20,7 @@ export function notify(message) {
 export class Display {
   constructor() {
     icons()
-    this.before = new Float32Array(64)
+    this.before = new Float32Array(72)
     this.before.fill(-1000)
     this.seen = false
     this.x = -1
@@ -44,7 +44,7 @@ export class Display {
       const finale=b[0]===S.play && s[41]>0 && (state===S.won||state===S.finished) && !p[27]
       document.body.classList.toggle('keeper-down',finale)
       if (state>=S.won && state<=S.finished) {
-        this.frozen=performance.now()+(finale?910:360)
+        this.frozen=performance.now()+(finale?1950:p[27]?360:620)
         nodes.menus.inert=true
       } else nodes.menus.inert=false
     }
@@ -84,8 +84,9 @@ export class Display {
     if (fresh) {
       const district=game.label(2,Math.floor(room/6))
       nodes.district.textContent=s[1] ? originLabel(s) : padded(room+1)+'   /   '+district
-      nodes.title.textContent=game.label(0,room)
-      nodes.hint.textContent=game.label(1,room)
+      if (s[64]) nodes.district.textContent='Lesson '+Math.min(6,s[64])+' of 6'
+      nodes.title.textContent=s[64]?game.label(27,s[64]):game.label(0,room)
+      nodes.hint.textContent=s[64]?game.label(26,s[64]):game.label(1,room)
       nodes.cycle.disabled=s[1]===3 || cleared(p)<2
       display(nodes.focus,s[46]!==3 && (s[1]!==0||cleared(p)>=3))
       display(nodes.boss,s[41]>0)
