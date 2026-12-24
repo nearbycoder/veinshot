@@ -18,7 +18,7 @@
 static const char *const maps[]={
     NULL,"font/atlas.png","art/eclipse.webp","art/stone.webp","art/filigree.webp",
     "art/rose.webp","art/patina.webp","art/keepers.webp",
-    "art/furnace.webp","art/tide.webp","art/prism.webp"
+    "art/furnace.webp","art/tide.webp","art/prism.webp","art/smoke.webp"
 };
 enum { MAX_MESH=128, VIEW_FLOATS=32, ENV_FLOATS=100, VIEWS=0, ENVIRONMENT=1, MATERIAL=2 };
 typedef struct { GLuint vao, vertices, indices; uint32_t count; } Mesh;

@@ -123,6 +123,60 @@ static bool test_mix(Engine *g) {
     return true;
 }
 
+// The hall keeps answering after a recording ends, and Focus closes over the
+// music. Two racks fed the same frames differ only in the thing under test.
+static bool test_hall(Engine *g) {
+    Audio *a=audio_open("assets"),*b=audio_open("assets");
+    if (!a || !b) return false;
+    static float one[9600],two[9600];
+    memset(g->in,0,sizeof g->in);
+    g->in[BXR_IN_HEAD+6]=1;
+    g->save[28]=5;
+    g->save[29]=10;
+    uint32_t *e=g->events;
+    float data[]={.4f,4,1,0,-3};
+    e[0]=BXR_EVENT_SOUND;
+    e[1]=8;
+    memcpy(e+2,data,sizeof data);
+    float early=0,late=0,open=0,closed=0;
+    for (int pass=0;pass<30;pass++) {
+        g->out[BXR_OUT_EVENTS]=pass==10;
+        audio_update(a,g,true);
+        g->out[BXR_OUT_EVENTS]=0;
+        audio_update(b,g,true);
+        audio_mix(a,one,4800);
+        audio_mix(b,two,4800);
+        for (int k=0;k<9600;k++) {
+            float d=one[k]-two[k];
+            if (pass>=10 && pass<14) early+=d*d;
+            if (pass>=14 && pass<18) late+=d*d;
+            if (pass>28) if (fabsf(d)>1e-3f) return false;
+        }
+    }
+    LOG("Hall tail: %g then %g",early,late);
+    if (early<.001f || late<early*1e-6f || late>early*.5f) return false;
+    const float state=g->status[0],focus=g->status[15];
+    for (int pass=0;pass<14;pass++) {
+        g->status[0]=1;
+        g->status[15]=0;
+        audio_update(a,g,true);
+        g->status[15]=2;
+        audio_update(b,g,true);
+        audio_mix(a,one,4800);
+        audio_mix(b,two,4800);
+        if (pass>4) for (int k=2;k<9600;k++) {
+            open+=(one[k]-one[k-2])*(one[k]-one[k-2]);
+            closed+=(two[k]-two[k-2])*(two[k]-two[k-2]);
+        }
+    }
+    g->status[0]=state;
+    g->status[15]=focus;
+    audio_close(a);
+    audio_close(b);
+    LOG("Focus veil: %.5f open, %.5f closed",open,closed);
+    return closed>0 && closed<open*.5f;
+}
+
 static double milliseconds(void) {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC,&t);
@@ -189,7 +243,7 @@ int main(int argc,char **argv) {
     if ((times && fclose(times)!=0) || fclose(report)!=0 || ferror(stdin)) return 14;
     glFinish();
     LOG("Rendered %u image(s) at %dx%d",count,width,height);
-    if (!test_mix(&game)) { WARN("Mixer test failed"); return 16; }
+    if (!test_mix(&game) || !test_hall(&game)) { WARN("Mixer test failed"); return 16; }
     renderer_close(renderer);
     engine_close(&game);
     screen_close(&s);

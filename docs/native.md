@@ -6,7 +6,7 @@ Veinshot includes an Android NativeActivity host for the same Blood simulation u
 
 ## Download or build
 
-[GitHub Releases](https://github.com/nearbycoder/veinshot/releases) hosts the development packages and their SHA-256 list. Verify the directory with `sha256sum -c SHA256SUMS`. Build from source for changes or to use your own persistent development key.
+[GitHub Releases](https://github.com/nearbycoder/veinshot/releases) hosts the v1.0.0 development packages and their SHA-256 list. They predate the current web version, so build from source for the present game. Verify the directory with `sha256sum -c SHA256SUMS`. Build from source for changes or to use your own persistent development key.
 
 Use Linux x86-64, the [web build toolchain](../README.md#build-locally), Python 3, curl, FFmpeg, JDK 17 and Android SDK command-line tools. Set `JAVA_HOME` and `ANDROID_HOME` to the corresponding installations. The example uses a local SDK installed at `$HOME/Android/Sdk`.
 

@@ -84,6 +84,10 @@ flat out mediump vec4 v_color;
 #if SHADE == LIT
 out highp vec3 v_place;
 out mediump float v_height;
+flat out mediump float v_flicker;
+#endif
+#ifdef SPRITE
+flat out highp float v_life;
 #endif
 #ifdef NEEDS_VIEW
 out highp vec3 v_view;
@@ -157,6 +161,9 @@ void main() {
 #if SHADE == LIT
   v_place = world;
   v_height = a_pos.y;
+  // Each side of the hall burns to its own beat.
+  highp float beat = e_lamp_color.w * 7.1 + (i_pos.x > 0.0 ? 2.3 : 0.0);
+  v_flicker = 0.9 + 0.1 * sin(beat) * sin(beat * 1.63 + 1.0);
 #endif
   v_color = m_color * i_tint;
 #if SHADE == WET
@@ -167,7 +174,9 @@ void main() {
   v_made = vec4(a_pos, a_uv.x);
   v_facing = vec4(a_normal.xyz, a_uv.y);
 #endif
-#if SHADE == GLOW
+#if SHADE == GLOW && defined(SPRITE)
+  v_life = i_scale.w;
+#elif SHADE == GLOW
   v_color.rgb *= m_emissive.rgb * (1.0 + i_scale.w);
 #endif
 #ifdef NEEDS_VIEW
@@ -209,6 +218,15 @@ void main() {
   v_uv = vec2(floor(a_uv.y / 256.0), mod(a_uv.y, 256.0)) / 255.0;
 #elif defined(NEEDS_UV)
   v_uv = a_uv;
+#if SHADE == LIT && defined(TEXTURED)
+  // Scratches and engraving keep their proportions on a long thin part. The
+  // picture spans the longest side of a small one and repeats on a large one.
+  if (m_params.x == 1.0 || m_params.x == 2.0) {
+    vec3 s = abs(i_scale.xyz), f = abs(a_normal.xyz);
+    vec2 side = f.y > 0.7 ? s.xz : vec2(f.x > 0.7 ? s.z : s.x, s.y);
+    v_uv *= side / clamp(max(side.x, side.y), 0.02, 1.4) * (m_params.x == 2.0 ? 0.42 : 1.0);
+  }
+#endif
 #endif
 #ifdef GORE
 ${GORE_VERTEX_MAIN}
@@ -237,6 +255,10 @@ flat in mediump vec4 v_color;
 #if SHADE == LIT
 in highp vec3 v_place;
 in mediump float v_height;
+flat in mediump float v_flicker;
+#endif
+#ifdef SPRITE
+flat in highp float v_life;
 #endif
 #ifdef NEEDS_VIEW
 in highp vec3 v_view;
@@ -532,6 +554,67 @@ highp vec4 relief(highp vec3 p) {
 ${GORE_FRAGMENT}
 #endif
 
+#ifdef SPRITE
+// Fire, smoke and blood on one quad each, drawn from a single noise tile.
+// v_life holds a whole seed plus how much of its life has passed, 0 to 1.
+vec4 sprite(vec3 tint, float alpha) {
+  float kind = m_params.w;
+  // A fire whose age is past a half holds still, for reduced motion.
+  highp float t = kind == 1.0 && fract(v_life) > 0.5 ? 0.0 : e_lamp_color.w;
+  highp float seed = floor(v_life) * 0.1731;
+  float age = float(fract(v_life));
+  vec2 p = vec2(v_uv * 2.0 - 1.0);
+  float r = length(p);
+  if (kind == 1.0) {
+    // Two layers of cloud climb at different speeds and bend the outline.
+    float y = float(v_uv.y);
+    float n = texture(u_texture, vec2(v_uv.x * 0.34 + seed, v_uv.y * 0.3 - t * 0.41)).r * 0.62
+      + texture(u_texture, vec2(v_uv.x * 0.8 - seed, v_uv.y * 0.55 - t * 0.83)).r * 0.38;
+    float x = p.x + (n - 0.5) * 1.5 * y;
+    float wide = 0.78 * (1.0 - y * y) * smoothstep(-0.12, 0.2, y) + 0.05;
+    float f = 1.0 - abs(x) / wide - y * 0.42 + (n - 0.5) * (0.5 + 1.9 * y);
+    float body = smoothstep(0.0, 0.34, f) * smoothstep(0.0, 0.05, y) * (1.0 - smoothstep(0.75, 1.0, y));
+    float heart = smoothstep(0.42, 1.0, f) * (1.0 - 0.7 * y);
+    vec3 c = tint * (0.3 + 0.75 * f) + (tint * 0.55 + vec3(0.5, 0.26, 0.09)) * heart * heart * 1.25;
+    return vec4(c, body * alpha);
+  }
+  if (kind == 2.0) {
+    float n = texture(u_texture, p / max(r, 0.02) * 0.19 + seed).r;
+    float tongue = 0.16 + 1.05 * n * n * n * 2.1;
+    float f = max(0.0, 1.0 - r / min(tongue, 1.0));
+    float heart = max(0.0, 1.0 - r * 3.4);
+    return vec4(tint * f * 1.5 + mix(tint, vec3(1.0, 0.7, 0.4), 0.6) * (heart * 1.5 + f * f * 0.5), min(1.0, f * 2.0 + heart) * alpha);
+  }
+  if (kind == 3.0) {
+    // A shaft of light. Slow dust drifts through it.
+    float n = texture(u_texture, vec2(v_uv.x * 0.5 + t * 0.008, v_uv.y * 0.7 - t * 0.017)).r;
+    float edge = 1.0 - p.x * p.x;
+    float along = smoothstep(0.0, 0.42, float(v_uv.y)) * (1.0 - smoothstep(0.82, 1.0, float(v_uv.y)));
+    return vec4(tint, edge * edge * along * (0.3 + 1.1 * n) * alpha);
+  }
+  float n = texture(u_texture, vec2(p) * (0.21 - 0.07 * age) + seed + vec2(0.0, -0.05 * age)).r;
+  // Nothing may reach the edge of its square.
+  float hem = 1.0 - smoothstep(0.66, 0.98, r);
+  if (kind == 4.0) {
+    float f = 1.02 - r + (n - 0.5) * 1.25 - age * 1.05;
+    float body = smoothstep(0.0, 0.3, f) * hem;
+    float heat = clamp(f * 1.5 - age * 0.7, 0.0, 1.0);
+    vec3 c = tint * (0.22 + 0.7 * heat) + vec3(0.62, 0.3, 0.1) * heat * heat * heat;
+    return vec4(c, body * alpha * (1.0 - age));
+  }
+  if (kind == 5.0) {
+    float f = 0.95 - r + (n - 0.5) * 1.15 - age * 0.55;
+    float body = smoothstep(0.0, 0.55, f) * hem * smoothstep(0.0, 0.16, age);
+    return vec4(tint * (0.45 + 1.1 * n) * (1.0 + 0.4 * p.y), body * (1.0 - age) * alpha);
+  }
+  // Blood that landed: a ragged pool with fingers and a wet lip.
+  float cells = texture(u_texture, vec2(p) * 0.33 + seed).g;
+  float f = 0.62 - r + (cells - 0.5) * 1.05;
+  float lip = smoothstep(0.0, 0.07, f) * (1.0 - smoothstep(0.07, 0.24, f));
+  return vec4(tint * (0.45 + 0.4 * n) + (tint * 0.9 + vec3(0.012, 0.004, 0.004)) * lip, smoothstep(0.0, 0.05, f) * alpha * (1.0 - smoothstep(0.6, 1.0, age)));
+}
+#endif
+
 #if SHADE == TEXT
 // How much of a pixel a letter covers. Four samples keep the smallest text whole, as it is at the edges
 // of a headset's view, where pixels are large.
@@ -595,6 +678,10 @@ void main() {
   line = mix(line, want, clamp(px * 2.0 - 1.0, 0.0, 1.0));
   alpha *= mix(line.x, 1.0, line.y) * (1.0 - smoothstep(m_params.z, m_params.w, dist));
   c += m_emissive.rgb;
+#elif defined(SPRITE)
+  vec4 cloth = sprite(c, alpha);
+  c = cloth.rgb;
+  alpha = cloth.a;
 #elif SHADE == LIQUID
   vec3 left = pow(c, vec3(v_uv.x));
   float past = 1.0 - max(dot(n, v), 0.0);
@@ -620,10 +707,27 @@ void main() {
   } else if (m_params.x == 7.0) {
     vec3 ray = reflect(-v,n);
     sampleAt = vec2(0.5+atan(ray.x,-ray.z)*0.477465,clamp(0.65-ray.y*0.71,0.04,0.96));
+  } else if (m_params.x == 9.0) {
+    highp float t = e_lamp_color.w;
+    sampleAt = v_uv*vec2(0.7,0.42)+vec2(sin(t*0.4)*0.08,-t*0.045);
   }
 #endif
   vec4 texel = texture(u_texture, sampleAt);
+#if SHADE == LIT
+  if (m_params.x != 9.0) c *= texel.rgb;
+  if (m_params.y > 0.0) {
+    // Chisel marks and engraving stand up from the surface. Their slope is how
+    // the picture's brightness changes between pixels, so it fades with range.
+    highp vec3 sx = dFdx(v_view), sy = dFdy(v_view);
+    highp vec3 r1 = cross(sy, n), r2 = cross(n, sx);
+    highp float det = dot(sx, r1);
+    highp float rise = min(texel.g * 2.4, 1.0) * m_params.y * float(1.0 - smoothstep(3.0, 11.0, dist));
+    highp vec3 slope = (dFdx(rise) * r1 + dFdy(rise) * r2) * sign(det);
+    n = normalize(n + vec3(clamp(slope / max(abs(det), 1e-12), -0.7, 0.7)));
+  }
+#else
   c *= texel.rgb;
+#endif
   alpha *= texel.a;
 #endif
 #ifdef CUT
@@ -685,26 +789,60 @@ void main() {
     highp vec3 q = vec3(abs(v_place.x),v_place.y,v_place.z);
     highp vec3 fire = vec3(4.14,1.67,-5.15) - q;
     highp vec3 lantern = vec3(4.82,1.62,-8.25) - q;
-    float flank = max(0.0,1.0-dot(fire,fire)*0.076);
+    float flank = max(0.0,1.0-dot(fire,fire)*0.076)*v_flicker;
     float column = max(0.0,1.0-dot(lantern,lantern)*0.108);
     vec3 warmth = normalize(e_horizon.rgb+vec3(0.008,0.011,0.002));
-    vec3 faceted = vec3(n.x*sign(v_place.x),n.y,n.z);
-    vec3 incident = (base+0.08)*warmth;
-    c += incident*(flank*flank*(0.14+max(0.0,dot(faceted,normalize(fire+0.001))))+
+    // Most of what is in view stands out of reach of both.
+    if (flank+column > 0.0) {
+      vec3 faceted = vec3(n.x*sign(v_place.x),n.y,n.z);
+      c += (base+0.08)*warmth*(flank*flank*(0.14+max(0.0,dot(faceted,normalize(fire+0.001))))+
                    column*column*(0.13+max(0.0,dot(faceted,normalize(lantern+0.001))))) * 0.86;
+    }
     // Cool lintels and a narrow warm horizontal strip reflected by polished iron.
     vec3 reflection = reflect(-v,n);
     float strip = max(0.0,1.0-abs(reflection.y-0.33)*9.0);
     float top = max(0.0,reflection.y);
     c += (vec3(0.13,0.14,0.18)*top*top + vec3(0.29,0.20,0.14)*strip*strip)
       * m_emissive.w * (0.38+base*0.62) * (1.0+nearGun);
+    if (m_emissive.w > 0.5) {
+      // Polished metal mirrors the hall: the open sky past the altar, a fire at
+      // either hand and pale stone overhead. Dark gaps between them give it shape.
+      float low = reflection.y-0.07;
+      float sky_gate = smoothstep(0.3,0.86,-reflection.z)*smoothstep(-0.16,0.16,reflection.y)*(1.0-smoothstep(0.5,0.85,reflection.y));
+      float fires = smoothstep(0.38,0.86,abs(reflection.x))*max(0.0,1.0-low*low*9.0)*v_flicker;
+      float vault = smoothstep(0.55,0.98,reflection.y);
+      vec3 seen = e_horizon.rgb*4.6*sky_gate + (warmth*0.75+vec3(0.5,0.27,0.1))*fires*fires*1.15 + vec3(0.42,0.44,0.52)*vault;
+      c = c*0.8 + seen*(base*1.45+0.035)*(0.3+0.9*nearGun)*(0.75+0.25*edge);
+      if (nearGun > 0.0) {
+        // In the hand, a cold key light and one hard line of sky along each edge
+        // tell blued steel from brass.
+        float key = max(0.0,dot(n,vec3(-0.34,0.86,0.38)));
+        float band = 1.0-smoothstep(0.0,0.055,abs(reflection.y-0.2-0.18*reflection.x));
+        c += nearGun*(vec3(0.5,0.6,0.82)*key*key*(base*0.7+0.012)+vec3(0.75,0.72,0.7)*band*(base*0.9+0.02));
+      }
+    }
     vec3 bounce = e_horizon.rgb * (0.23+1.21*m_emissive.w);
     c += edge * bounce;
     highp vec3 delta = e_lamp.xyz-v_place;
     float falloff = max(0.0, 1.0 - dot(delta,delta)*e_lamp.w);
-    c += (base+0.03) * e_lamp_color.rgb * falloff * falloff * (0.34+max(0.0,dot(n,normalize(delta+0.00001))));
+    if (falloff > 0.0) c += (base+0.03) * e_lamp_color.rgb * falloff * falloff * (0.34+max(0.0,dot(n,normalize(delta+0.00001))));
     if (m_params.x == 4.0) {
       c = c*0.15 + base*(0.14+0.72*rim);
+      // The braziers stand in the basin. Ripples pull their light into streaks.
+      vec3 ray = reflect(-v,n);
+      highp vec2 aim = ray.xz/max(length(ray.xz),0.001);
+      float lift = ray.y/max(length(ray.xz),0.001);
+      vec3 fires = vec3(0.0);
+      for (int i=0;i<4;i++) {
+        highp vec2 post = vec2(i<2?4.14:5.11,i<2?-5.15:-10.22);
+        if ((i&1)==1) post.x = -post.x;
+        highp vec2 d = post-v_place.xz;
+        highp float run = dot(d,aim);
+        float miss = float(dot(d,d)-run*run);
+        float high = float(run)*lift-1.9;
+        fires += (run>0.0?1.0:0.0)/(1.0+miss*5.5)*max(0.0,1.0-high*high*0.33);
+      }
+      c += fires*(warmth+vec3(0.22,0.1,0.03))*0.2*v_flicker;
     } else if (m_params.x == 5.0) {
       // The core is a convex ruby. Its brightest color sits across from
       // the specular highlight, like light returning from the back facet.
@@ -714,7 +852,8 @@ void main() {
       float spot = max(0.0,dot(n,normalize(v+vec3(-0.38,0.48,0.0))));
       float streak = smoothstep(0.82,0.97,n.y) * max(0.0,1.0-n.x*n.x);
       float core = 0.049+depth*(0.54+2.14*glow*glow)+1.37*glow*returned;
-      c = base*core + vec3(0.99,0.72,0.52)*(0.13*glow*returned+0.22*streak);
+      // The shine keeps some of the stone's own colour, so a sapphire stays blue.
+      c = base*core + mix(vec3(0.99,0.72,0.52),base+0.2,0.6)*(0.13*glow*returned+0.22*streak);
       c += vec3(1.0,0.87,0.77)*(0.13*pow(spot,15.0)+1.9*pow(spot,146.0));
       c += base*edge*0.65;
     } else if (m_params.x == 6.0) {
@@ -727,6 +866,18 @@ void main() {
       c = dot(base,vec3(0.47,0.48,0.32))*v_color.rgb*1.6+
           v_color.rgb*(0.082+0.24*rim+0.19*glint);
       c += vec3(0.04,0.055,0.068)*strip;
+    } else if (m_params.x == 8.0) {
+      // Fresh blood: nearly black in the body, bright only where it is wet.
+      float spot = max(0.0,dot(n,normalize(v+vec3(-0.3,0.75,0.1))));
+      c = base*(0.13+0.5*max(0.0,n.y)+0.55*edge) + vec3(1.0,0.5,0.42)*(0.5*pow(spot,22.0)+0.16*strip*strip);
+#ifdef TEXTURED
+    } else if (m_params.x == 9.0) {
+      // Distilled blood behind glass. Clots of light turn slowly inside it.
+      float deep = max(dot(n,v),0.0);
+      float spot = max(0.0,dot(n,normalize(v+vec3(-0.25,0.7,0.0))));
+      c = base*(0.06+0.36*deep*deep+1.5*deep*texel.r*texel.r+0.55*texel.b*deep);
+      c += (base*0.35+vec3(0.6,0.62,0.66))*((0.3+0.9*nearGun)*pow(spot,64.0)+0.05*smoothstep(0.82,0.98,n.y)+0.05*rim*rim);
+#endif
     }
   }
 #elif SHADE == WET
@@ -764,8 +915,9 @@ void main() {
 #else
   c += m_emissive.rgb;
 #if SHADE == UNLIT && defined(TEXTURED)
-  // Undoes ahead what encode does, so that a picture of a screen keeps its own colours.
-  c = mix(c, c / (max(1.0 - c, 0.015) * e_sun.w), m_params.x);
+  // Undoes ahead what encode does, so that a picture of a screen keeps its own colours. The usual
+  // exposure is written out here, so a painted sky still dims when the whole hall fades.
+  c = mix(c, c / (max(1.0 - c, 0.015) * 1.04), m_params.x);
 #endif
 #endif
 #endif
@@ -855,6 +1007,7 @@ export function programSource(key) {
   if (lit || shade === abi.SHADE_GRID || on(KEY_FOG)) defines.push('#define NEEDS_VIEW');
   if (on(KEY_TEXTURE) || shade === abi.SHADE_WORN || shade === abi.SHADE_GRID || shade === abi.SHADE_BEAM || shade === abi.SHADE_LIQUID || gore) defines.push('#define NEEDS_UV');
   if (on(KEY_TEXTURE)) defines.push('#define TEXTURED');
+  if (on(KEY_TEXTURE) && shade === abi.SHADE_GLOW) defines.push('#define SPRITE');
   if (on(KEY_TWO_SIDED)) defines.push('#define TWO_SIDED');
   if (on(KEY_TUBE)) defines.push('#define TUBE');
   if (on(KEY_FOG)) defines.push('#define FOG');

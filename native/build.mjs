@@ -124,7 +124,7 @@ cpSync(join(root,'LICENSE'),join(assets,'LICENSE.txt'))
 cpSync(join(root,'licenses'),join(assets,'licenses'),{recursive:true})
 cpSync(join(root,'vendor/blood-xr/LICENSE'),join(assets,'Blood-XR-LICENSE.txt'))
 cpSync(join(root,'vendor/blood-xr/assets/font'),join(assets,'font'),{recursive:true})
-for (const map of ['eclipse','stone','filigree','rose','patina','keepers','furnace','tide','prism']) {
+for (const map of ['eclipse','stone','filigree','rose','patina','keepers','furnace','tide','prism','smoke']) {
   cpSync(join(root,'assets/art',map+'.webp'),join(assets,'art',map+'.webp'))
 }
 await pcm(assets)

@@ -220,12 +220,12 @@ test "a Keeper shatters in stages before the XR rewards appear, with an immediat
         }
         assert g.run.state == WON
         if motion == 0 {
-            assert g.desk.state == NONE && g.effects.collapse > 0.0
+            assert g.desk.state == PLAY && g.effects.collapse > 0.0
             // Still on stage, and coming apart, for the length of the fall.
             for i in 0..90u64 { vr_frame(mut w,mut g,at,true) }
-            assert g.desk.state == NONE && g.effects.collapse > 0.0 && g.run.arena.pieces[0].linger > 0.0
+            assert g.desk.state == PLAY && g.effects.collapse > 0.0 && g.run.arena.pieces[0].linger > 0.0
             for i in 0..60u64 { vr_frame(mut w,mut g,at,true) }
-            assert g.desk.state == NONE && g.effects.collapse <= 0.0 && g.run.arena.pieces[0].linger <= 0.0
+            assert g.desk.state == PLAY && g.effects.collapse <= 0.0 && g.run.arena.pieces[0].linger <= 0.0
             for i in 0..60u64 { vr_frame(mut w,mut g,at,true) }
         } else {
             assert g.effects.collapse == 0.0

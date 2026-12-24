@@ -7,7 +7,12 @@ struct Hall {
     district: u64 = NONE
     wheels: Vec<bxr.Entity> = []
     lights: Vec<bxr.Entity> = []
+    /// Fires are flat sprites that turn to the player.
     flames: Vec<bxr.Entity> = []
+    cogs: Vec<bxr.Entity> = []
+    swing: bxr.Entity = ROOT
+    /// Seconds since the chamber changed. The hall comes up out of the dark.
+    fresh: f32 = 0.0
     dust: Vec<bxr.Entity> = []
     tint: u32 = RED
     pulse: bxr.Entity = ROOT
@@ -44,7 +49,9 @@ fn Hall.rebuild(mut h: Hall, mut w: bxr.World, a: Art, id: u64) {
     h.flames.clear()
     h.dust.clear()
     h.pulse = ROOT
-    let colors = [0xff1704u32,0xff6005,0x078dee,0xc52fff,0xff8b19,0xff0108]
+    h.cogs.clear()
+    h.swing = ROOT
+    let colors = [0xff1704u32,0xff3a03,0x078dee,0xc52fff,0xff6410,0xff0108]
     let skies = [0xb6adbbu32,0xffe1cf,0xdbfeff,0x8a60be,0xb28561,0xef3348]
     let horizon = [FIRMAMENT,PANORAMA,PANORAMA+1,PANORAMA+2,PANORAMA,FIRMAMENT]
     let basin = [RIVER,REFLECTION,REFLECTION+1,REFLECTION+2,REFLECTION,RIVER]
@@ -79,15 +86,11 @@ fn Hall.rebuild(mut h: Hall, mut w: bxr.World, a: Art, id: u64) {
         for i in 0..6u64 {
             let z = 4.0 - i.to_f32()*4.0
             let x = side*(if i < 2 { 4.82f32 } else { 5.98f32 })
-            pillar(mut w,a,root,v(x,0.0,z),i % 2 == 0)
+            h.column(mut w,a,v(x,0.0,z),side,i)
             if i == 0 { continue }
-            let at = v(6.0*side,4.58,z+2.0)
-            a.part(mut w,root,ARCH,ROCK,0x766b70,at,v(4.24,3.93,1.25),ry(1.570796))
-            a.part(mut w,root,ARCH,METAL,BRASS,at.add(v(-0.65*side,0.0,0.0)),v(4.15,3.84,0.081),ry(1.570796))
-            if i % 2 == 1 {
-                h.sconce(mut w,a,v(side*4.82,1.62,z-0.25))
-                a.part(mut w,root,ORB,COLUMN,h.tint,v(side*5.2,3.3,z-1.5),v(2.6,12.0,2.6),rz(-side*0.41))
-            }
+            h.bay(mut w,a,v(6.0*side,4.58,z+2.0),side,i)
+            if i % 2 == 1 { h.sconce(mut w,a,v(side*4.82,1.62,z-0.25)) }
+            if i >= 2 && i != 4 { h.shaft(mut w,a,v(7.7*side,6.3,z+1.6),v(1.5*side,-0.35,z+2.4),2.3) }
             if i < 3 { continue }
             h.window(mut w,a,v(8.0*side,4.35,z+1.85),2.84,ry(-1.57*side))
         }
@@ -110,35 +113,190 @@ fn Hall.rebuild(mut h: Hall, mut w: bxr.World, a: Art, id: u64) {
     }
     for z in [-15.72f32,-8.0,0.0,4.0] {
         if z < -14.0 && (id == 1 || id >= 3) { continue }
-        let width = if z < -3.0 { 12.22f32 } else { 9.88f32 }
-        let at = v(0.0,4.63,z)
-        a.part(mut w,root,ARCH,ROCK,0x776572,at,v(width,5.35,1.14))
-        a.part(mut w,root,ARCH,METAL,BRASS,at,v(width-0.73,4.91,1.2))
-        a.part(mut w,root,ARCH,METAL,BLACK,at,v(width-1.12,4.80,1.21))
-        a.part(mut w,root,ARCH,METAL,BRASS,at,v(width-1.4,4.71,1.22))
+        h.portal(mut w,a,z,if z < -3.0 { 12.22 } else { 9.88 })
     }
     a.part(mut w,root,BOX,ROCK,0x6b636f,v(0.0,5.11,5.28),v(19.1,12.53,0.76))
     h.window(mut w,a,v(0.0,4.85,4.86),5.45,ry(3.14159))
     h.landmark(mut w,a,id)
     for i in 0..83u64 {
         let p = v(12.6*chance(i*8+4)-6.3,6.0*chance(i*8+5),2.5-16.2*chance(i*8+6))
-        let s = 0.009 + chance(i*8+7)*0.024
-        h.dust.push(a.put(mut w,root,SHARD,LIGHT,if i % 4 == 0 { AMBER } else { h.tint },p,v(s,1.78*s,s)))
+        let s = 0.016 + chance(i*8+7)*0.026
+        let mote = a.put(mut w,root,SHEET,FIREBALL,if i % 4 == 0 { AMBER } else { h.tint },p,size(s))
+        w.set_param(mote,i.to_f32()+0.22)
+        h.dust.push(mote)
     }
 }
 
-priv fn pillar(mut w: bxr.World, a: Art, root: bxr.Entity, base: math.Vec3, banner: bool) {
-    a.part(mut w,root,BOX,ROCK,0x564d58,base.add(v(0.0,4.76,0.0)),v(1.04,9.57,1.05))
-    for dx in [-0.48f32,0.48] {
-        for dz in [-0.46f32,0.46] {
-            a.part(mut w,root,HEX,METAL,IRON,base.add(v(dx,4.17,dz)),v(0.31,8.35,0.31))
-            a.part(mut w,root,HEX,METAL,BRASS,base.add(v(dx,4.46,dz)),v(0.38,0.15,0.38))
+/// Every district is built from its own bones: cut stone, riveted iron,
+/// drowned organ pipes, vertebrae, clockwork, and vessels that still run.
+priv fn Hall.column(mut h: Hall, mut w: bxr.World, a: Art, base: math.Vec3, side: f32, i: u64) {
+    let root = h.root
+    if h.district == 1 {
+        a.part(mut w,root,BOX,METAL,IRON,base.add(v(0.0,4.8,0.0)),v(0.2,9.6,0.84))
+        for z in [-0.45f32,0.45] { a.part(mut w,root,BOX,METAL,IRON,base.add(v(0.0,4.8,z)),v(1.04,9.6,0.11)) }
+        for y in [0.2f32,4.62,8.5] {
+            a.part(mut w,root,BEVEL,METAL,BRASS,base.add(v(0.0,y,0.0)),v(1.34,0.5,1.24))
+            for dx in [-0.42f32,0.42] {
+                a.part(mut w,root,ROD,METAL,STEEL,base.add(v(dx,y+0.02,0.63)),v(0.13,0.08,0.13),face())
+                a.part(mut w,root,ROD,METAL,STEEL,base.add(v(dx,y+1.3,0.51)),v(0.13,0.07,0.13),face())
+            }
+        }
+        a.part(mut w,root,ROD,METAL,STEEL,base.add(v(-0.72*side,4.8,0.1)),v(0.3,9.6,0.3))
+        a.part(mut w,root,ROD,BRIGHT,AMBER,base.add(v(-0.72*side,2.5,0.1)),v(0.31,0.34,0.31))
+        for y in [2.24f32,2.76,6.1] { a.part(mut w,root,ROD,METAL,BRASS,base.add(v(-0.72*side,y,0.1)),v(0.42,0.15,0.42)) }
+    } else if h.district == 2 {
+        a.part(mut w,root,HEX,ROCK,0x4f7377,base.add(v(0.0,0.1,0.0)),v(1.7,0.7,1.7))
+        a.part(mut w,root,ROD,ROCK,0x47666b,base.add(v(0.0,4.8,-0.14)),v(0.78,9.6,0.78))
+        for k in 0..5u64 {
+            let t = k.to_f32()*1.0472+0.5236
+            let tall = 4.4+3.9*chance(i*7+k+(if side > 0.0 { 50u64 } else { 0u64 }))
+            let at = base.add(v(t.cos()*0.55,tall*0.5,t.sin()*0.5-0.02))
+            a.part(mut w,root,ROD,METAL,if k%2 == 0 { STEEL } else { 0x3f6a68 },at,v(0.36,tall,0.36))
+            a.part(mut w,root,ROD,METAL,GOLD,at.add(v(0.0,tall*0.5-0.28,0.0)),v(0.41,0.13,0.41))
+            a.part(mut w,root,BOX,VOID,BLACK,v(at.x,1.05,at.z+0.178),v(0.2,0.24,0.03))
+        }
+        for y in [0.62f32,3.7] { a.part(mut w,root,ROD,METAL,0x4d7a6c,base.add(v(0.0,y,0.0)),v(1.62,0.16,1.55)) }
+    } else if h.district == 3 {
+        a.part(mut w,root,ROD,OSSEIN,0xa08c80,base.add(v(0.0,4.8,0.0)),v(0.42,9.6,0.42))
+        for k in 0..11u64 {
+            let y = 0.4+k.to_f32()*0.86
+            let wide = 0.98-0.036*k.to_f32()
+            a.part(mut w,root,BEVEL,OSSEIN,0xe0c8ae,base.add(v(0.0,y,0.0)),v(wide,0.5,wide*0.86))
+            a.part(mut w,root,BLADE,OSSEIN,0xcdb39c,base.add(v(0.0,y-0.04,0.5)),v(0.3,0.66,0.2),rx(1.05))
+            for dx in [-1.0f32,1.0] {
+                a.part(mut w,root,BLADE,OSSEIN,0xb79d8c,base.add(v(dx*(wide*0.5+0.12),y+0.05,0.0)),v(0.2,0.62,0.24),rz(-1.18*dx))
+            }
+        }
+        if i > 0 {
+            for k in 0..4u64 {
+                let t = k.to_f32()*1.3+i.to_f32()
+                let tall = 0.8+1.3*chance(i*5+k)
+                a.part(mut w,root,SHARD,CRYSTAL,h.tint,base.add(v(t.cos()*0.75,tall*0.3,t.sin()*0.75)),v(0.34,tall,0.34),rz(-t.cos()*0.45).mul(rx(t.sin()*0.45)))
+            }
+        }
+    } else if h.district == 4 {
+        a.part(mut w,root,ROD,METAL,BRASS,base.add(v(0.0,4.8,0.0)),v(0.42,9.6,0.42))
+        for dx in [-0.55f32,0.55] {
+            for dz in [-0.5f32,0.5] { a.part(mut w,root,HEX,METAL,IRON,base.add(v(dx,4.8,dz)),v(0.16,9.6,0.16)) }
+        }
+        for y in [0.2f32,2.5,5.2,8.5] { a.part(mut w,root,BEVEL,METAL,if y < 1.0 { STEEL } else { BRASS },base.add(v(0.0,y,0.0)),v(1.42,0.26,1.34)) }
+        for k in 0..3u64 {
+            let wide = 1.5+0.5*chance(i+k*3)
+            let cog = a.node(mut w,root,base.add(v(0.0,1.3+2.65*k.to_f32(),0.0)))
+            h.cogs.push(cog)
+            a.part(mut w,cog,GEAR,METAL,if k%2 == 0 { GOLD } else { STEEL },ORIGIN,v(wide,wide,0.24),face())
+            a.part(mut w,cog,ROD,METAL,BLACK,ORIGIN,v(wide*0.62,0.29,wide*0.62))
+        }
+    } else if h.district == 5 {
+        a.part(mut w,root,BOX,METAL,IRON,base.add(v(0.0,4.8,-0.24)),v(0.86,9.6,0.5))
+        for k in 0..3u64 {
+            let x = (k.to_f32()-1.0)*0.36
+            for j in 0..4u64 {
+                a.part(mut w,root,ROD,VIAL,if k == 1 { RED } else { 0xb00312 },base.add(v(x,1.28+j.to_f32()*2.4,0.2+(if k == 1 { 0.14f32 } else { 0.0 }))),v(0.33,2.3,0.33))
+            }
+        }
+        for j in 0..5u64 {
+            let y = 0.1+j.to_f32()*2.4
+            a.part(mut w,root,BEVEL,METAL,if j%2 == 0 { STEEL } else { BRASS },base.add(v(0.0,y,0.08)),v(1.4,0.34,1.12))
+            for dx in [-0.52f32,0.52] { a.part(mut w,root,ROD,METAL,GOLD,base.add(v(dx,y,0.65)),v(0.14,0.08,0.14),face()) }
+        }
+    } else {
+        a.part(mut w,root,BOX,ROCK,0x564d58,base.add(v(0.0,4.76,0.0)),v(1.04,9.57,1.05))
+        for dx in [-0.48f32,0.48] {
+            for dz in [-0.46f32,0.46] {
+                a.part(mut w,root,HEX,METAL,IRON,base.add(v(dx,4.17,dz)),v(0.31,8.35,0.31))
+                a.part(mut w,root,HEX,METAL,BRASS,base.add(v(dx,4.46,dz)),v(0.38,0.15,0.38))
+            }
+        }
+        for y in [0.18f32,0.52,4.52,4.8,8.52] {
+            a.part(mut w,root,BOX,ROCK,0x887885,base.add(v(0.0,y,0.0)),v(1.47,0.31,1.47))
+            a.part(mut w,root,BOX,METAL,if i%2 == 0 || y > 8.0 { BRASS } else { STEEL },base.add(v(0.0,y+0.15,0.0)),v(1.51,0.087,1.51))
         }
     }
-    for y in [0.18f32,0.52,4.52,4.8,8.52] {
-        a.part(mut w,root,BOX,ROCK,0x887885,base.add(v(0.0,y,0.0)),v(1.47,0.31,1.47))
-        a.part(mut w,root,BOX,METAL,if banner { BRASS } else { STEEL },base.add(v(0.0,y+0.15,0.0)),v(1.51,0.087,1.51))
+}
+
+/// What spans the gap between two columns along the side of the nave.
+priv fn Hall.bay(h: Hall, mut w: bxr.World, a: Art, at: math.Vec3, side: f32, i: u64) {
+    let root = h.root
+    let q = ry(1.570796)
+    if h.district == 1 {
+        for y in [0.35f32,3.4] { a.part(mut w,root,TRUSS,METAL,IRON,at.add(v(0.0,y,0.0)),v(4.0,0.82,0.42),q) }
+        a.part(mut w,root,ROD,METAL,BRASS,at.add(v(-0.5*side,1.24,0.0)),v(0.26,4.0,0.26),face())
+        a.part(mut w,root,ROD,METAL,STEEL,at.add(v(-0.42*side,1.66,0.0)),v(0.2,4.0,0.2),face())
+    } else if h.district == 2 {
+        // Half of the arcade has already fallen in.
+        if i%2 == 0 { a.part(mut w,root,ARCH,ROCK,0x567c80,at,v(4.24,3.93,1.25),q) }
+        else {
+            a.part(mut w,root,RIM,METAL,0x4d7a6c,at.add(v(0.0,2.2,0.0)),v(2.1,3.2,2.1),q.mul(face()))
+            a.part(mut w,root,BOX,ROCK,0x4c6a70,v(at.x-0.8*side,0.05,at.z),v(0.8,0.7,2.2),ry(0.5).mul(rx(0.3)))
+        }
+        for k in 0..3u64 {
+            let z = (k.to_f32()-1.0)*1.1+0.3*chance(i+k)
+            let long = 1.4+2.2*chance(i*3+k)
+            a.part(mut w,root,FLAG,CLOTH,0x1c4a3d,at.add(v(-0.64*side,3.0-long*0.5,z)),v(0.34,long,0.05),q)
+        }
+    } else if h.district == 3 {
+        a.part(mut w,root,RIB,OSSEIN,0xd9bfa6,at,v(4.5,4.2,0.7),q)
+        a.part(mut w,root,RIB,OSSEIN,0xa58d84,at.add(v(0.5*side,-1.2,0.0)),v(4.3,4.0,0.6),q)
+    } else if h.district == 4 {
+        a.part(mut w,root,HALO,METAL,GOLD,at.add(v(0.0,1.4,0.0)),v(3.7,4.0,3.7),q.mul(face()))
+        a.part(mut w,root,TRUSS,METAL,BRASS,at.add(v(0.0,3.75,0.0)),v(4.0,0.5,0.4),q)
+        a.part(mut w,root,GEAR,METAL,IRON,at.add(v(0.12*side,1.4,0.0)),v(2.5,2.5,0.16),q)
+    } else if h.district == 5 {
+        a.part(mut w,root,RIB,METAL,STEEL,at.add(v(0.0,-0.3,0.0)),v(4.4,4.6,0.9),q)
+        a.part(mut w,root,RIB,VIAL,RED,at.add(v(-0.26*side,-0.3,0.0)),v(4.02,4.3,0.5),q)
+    } else {
+        a.part(mut w,root,ARCH,ROCK,0x766b70,at,v(4.24,3.93,1.25),q)
+        a.part(mut w,root,ARCH,METAL,BRASS,at.add(v(-0.65*side,0.0,0.0)),v(4.15,3.84,0.081),q)
     }
+}
+
+/// The great frame across the nave. It must stay clear of the firing lanes.
+priv fn Hall.portal(h: Hall, mut w: bxr.World, a: Art, z: f32, width: f32) {
+    let root = h.root
+    let at = v(0.0,4.63,z)
+    if h.district == 1 {
+        a.part(mut w,root,TRUSS,METAL,IRON,v(0.0,8.05,z),v(width,1.25,0.8))
+        a.part(mut w,root,BOX,METAL,BRASS,v(0.0,7.36,z),v(width,0.13,0.95))
+        for s in [-1.0f32,1.0] {
+            a.bar(mut w,root,v(s*width*0.47,5.3,z),v(s*width*0.31,7.5,z),0.36,IRON)
+            a.part(mut w,root,ROD,METAL,STEEL,v(s*1.9,8.05,z+0.5),v(0.5,0.3,0.5),face())
+        }
+    } else if h.district == 3 {
+        a.part(mut w,root,RIB,OSSEIN,0xe6cdb2,v(0.0,-0.2,z),v(width,9.3,1.9))
+        a.part(mut w,root,RIB,OSSEIN,0xc3a996,v(0.0,-0.2,z-2.0),v(width*0.99,9.0,1.5))
+        a.part(mut w,root,BEVEL,OSSEIN,0xe6cdb2,v(0.0,8.75,z-1.0),v(0.7,0.7,3.0))
+    } else if h.district == 4 {
+        let c = v(0.0,4.4,z)
+        a.part(mut w,root,HALO,METAL,GOLD,c,v(width*0.98,9.0,width*0.98),face())
+        a.part(mut w,root,HALO,METAL,IRON,c.add(v(0.0,0.0,-0.3)),v(width*1.06,14.0,width*1.06),face())
+        for i in 0..12u64 {
+            let q = rz(i.to_f32()*0.523599)
+            a.part(mut w,root,BOX,METAL,if i%3 == 0 { GOLD } else { STEEL },c.add(q.mul_vec3(v(0.0,width*0.44,0.05))),v(if i%3 == 0 { 0.26 } else { 0.13 },0.8,0.14),q)
+        }
+    } else if h.district == 5 {
+        a.part(mut w,root,RIB,METAL,IRON,v(0.0,-0.2,z),v(width,9.4,2.6))
+        a.part(mut w,root,RIB,VIAL,RED,v(0.0,-0.2,z+0.3),v(width*0.95,9.0,1.1))
+        a.part(mut w,root,BEVEL,METAL,BRASS,v(0.0,9.0,z),v(1.1,0.9,1.0),rz(0.785))
+    } else {
+        a.part(mut w,root,ARCH,ROCK,if h.district == 2 { 0x5b8286 } else { 0x776572 },at,v(width,5.35,1.14))
+        a.part(mut w,root,ARCH,METAL,BRASS,at,v(width-0.73,4.91,1.2))
+        a.part(mut w,root,ARCH,METAL,BLACK,at,v(width-1.12,4.80,1.21))
+        a.part(mut w,root,ARCH,METAL,BRASS,at,v(width-1.4,4.71,1.22))
+    }
+}
+
+/// Light falls from a high window to the floor. The sprite's foot is at `to`.
+priv fn Hall.shaft(h: Hall, mut w: bxr.World, a: Art, from: math.Vec3, to: math.Vec3, width: f32) {
+    let d = from.sub(to)
+    let e = a.put(mut w,h.root,SHEET,SHAFT,if h.district == 2 { 0x1c6fa8 } else { h.tint },from.lerp(to,0.5),v(width,d.length(),1.0),rz(-std.f32.atan2(d.x,d.y)))
+    w.set_param(e,(from.z.abs()*3.0).floor())
+}
+
+priv fn Hall.fire(mut h: Hall, mut w: bxr.World, a: Art, foot: math.Vec3, wide: f32, tall: f32, color: u32) {
+    let e = a.put(mut w,h.root,SHEET,FLAME,color,foot.add(v(0.0,tall*0.5,0.0)),v(wide,tall,1.0))
+    w.set_param(e,1.0+h.flames.len().to_f32())
+    h.flames.push(e)
 }
 
 fn Hall.window(h: Hall, mut w: bxr.World, a: Art, pos: math.Vec3, diameter: f32, rot: math.Quat) {
@@ -147,7 +305,7 @@ fn Hall.window(h: Hall, mut w: bxr.World, a: Art, pos: math.Vec3, diameter: f32,
     a.part(mut w,h.root,DISK,ROSE,WHITE,pos,size(diameter),q)
     a.part(mut w,h.root,RIM,METAL,BRASS,pos.add(z.scale(0.05)),size(diameter*1.04),q)
     a.part(mut w,h.root,HALO,METAL,IRON,pos,size(diameter*1.18),q)
-    a.part(mut w,h.root,ORB,COLUMN,h.tint,pos.add(z.scale(0.17)),v(diameter*1.6,diameter*1.6,0.69),rot)
+    a.part(mut w,h.root,ORB,COLUMN,h.tint,pos.add(z.scale(0.17)),v(diameter*1.3,diameter*1.3,0.69),rot)
 }
 
 fn Hall.chain(h: Hall, mut w: bxr.World, a: Art, p: math.Vec3, count: u64, span: f32) {
@@ -182,7 +340,7 @@ fn Hall.sconce(mut h: Hall, mut w: bxr.World, a: Art, p: math.Vec3) {
         a.part(mut w,h.root,BOX,METAL,IRON,p.add(offset),v(0.041,0.787,0.041),ry(angle))
     }
     a.part(mut w,h.root,SPIKE,METAL,BRASS,p.add(v(0.0,0.61,0.0)),v(0.71,0.38,0.71))
-    h.lights.push(a.put(mut w,h.root,ORB,MIST,h.tint,p,size(1.88)))
+    h.lights.push(a.put(mut w,h.root,ORB,MIST,h.tint,p,size(1.4)))
 }
 
 fn Hall.brazier(mut h: Hall, mut w: bxr.World, a: Art, p: math.Vec3) {
@@ -193,15 +351,16 @@ fn Hall.brazier(mut h: Hall, mut w: bxr.World, a: Art, p: math.Vec3) {
     a.part(mut w,h.root,SPIKE,METAL,IRON,p.add(v(0.0,1.19,0.0)),v(1.31,0.75,1.31),rx(3.14159))
     a.part(mut w,h.root,RIM,METAL,BRASS,p.add(v(0.0,1.56,0.0)),v(1.35,2.1,1.35))
     a.part(mut w,h.root,DISK,LIGHT,AMBER,p.add(v(0.0,1.59,0.0)),size(1.16))
-    for i in 0..9u64 {
-        let t = i.to_f32()*2.39996
-        let r = 0.42 * chance(i + 121)
-        let center = p.add(v(t.cos()*r,1.76+chance(i + 249)*0.19,t.sin()*r))
-        let heat = if i%3 == 0 { AMBER } else { h.tint }
-        h.flames.push(a.put(mut w,h.root,HORN,WICK,heat,center,v(0.35,0.68+chance(i+627)*0.36,0.14),rz(t.sin()*0.31)))
-        if i == 2 { h.lights.push(a.put(mut w,h.root,ORB,MIST,heat,center,v(1.54,2.47,1.54))) }
+    if h.district == 2 {
+        // Nothing burns down here. Something else keeps the lamps lit.
+        a.part(mut w,h.root,ORB,VIAL,h.tint,p.add(v(0.0,1.96,0.0)),size(0.98))
+        for k in 0..4u64 { a.part(mut w,h.root,HALO,METAL,BRASS,p.add(v(0.0,1.96,0.0)),size(1.1),ry(k.to_f32()*0.785398).mul(face())) }
+    } else {
+        let hot = if h.district == 1 || h.district == 4 { 0xff4a0au32 } else { h.tint }
+        h.fire(mut w,a,p.add(v(-0.08,1.45,-0.2)),1.5,2.1,hot)
+        h.fire(mut w,a,p.add(v(0.12,1.47,0.16)),1.05,1.45,if h.district == 3 { 0xff7bffu32 } else { 0xff5a10 })
     }
-    h.lights.push(a.put(mut w,h.root,ORB,MIST,h.tint,p.add(v(0.0,1.99,0.0)),size(3.02)))
+    h.lights.push(a.put(mut w,h.root,ORB,MIST,h.tint,p.add(v(0.0,1.99,0.0)),size(2.2)))
 }
 
 fn Hall.wheel(mut h: Hall, mut w: bxr.World, a: Art, at: math.Vec3, r: f32, slot: u64) {
@@ -226,7 +385,7 @@ fn Hall.landmark(mut h: Hall, mut w: bxr.World, a: Art, id: u64) {
                 let at = v(side*(1.85+chance(i+4)*2.75),0.32,-12.6+chance(i+6)*0.35)
                 let height = 0.26+chance(i+8)*0.67
                 a.part(mut w,root,ROD,CLOTH,BONE,at,v(0.16,height,0.16))
-                a.part(mut w,root,DROP,LIGHT,GOLD,at.add(v(0.0,height*0.5+0.104,0.0)),v(0.105,0.25,0.065))
+                h.fire(mut w,a,at.add(v(0.0,height*0.5-0.02,0.03)),0.2,0.44,0xff9a3a)
             }
         }
     } else if id == 1 {
@@ -242,6 +401,15 @@ fn Hall.landmark(mut h: Hall, mut w: bxr.World, a: Art, id: u64) {
                 }
                 a.part(mut w,root,ORB,COLUMN,h.tint,v(x,y,-16.55),v(1.08,5.5,1.05))
             }
+            // A ladle on its chain, still pouring.
+            let lip = v(s*4.35,5.7,-11.4)
+            a.part(mut w,root,SPIKE,METAL,IRON,lip,v(1.9,1.8,1.9),rx(3.14159))
+            a.part(mut w,root,RIM,METAL,BRASS,lip.add(v(0.0,0.85,0.0)),v(1.9,2.4,1.9))
+            a.part(mut w,root,DISK,LIGHT,AMBER,lip.add(v(0.0,0.88,0.0)),size(1.7))
+            a.part(mut w,root,ROD,LIGHT,0xff4a08,v(lip.x,2.2,lip.z),v(0.17,5.4,0.17))
+            h.lights.push(a.put(mut w,root,ORB,COLUMN,0xff6a12,v(lip.x,2.4,lip.z),v(1.3,6.0,1.3)))
+            h.fire(mut w,a,v(lip.x,-0.5,lip.z+0.1),2.1,1.5,0xff6a12)
+            h.chain(mut w,a,v(lip.x,7.0,lip.z),10,0.25)
         }
     } else if id == 2 {
         for i in 0..23u64 {
@@ -257,7 +425,12 @@ fn Hall.landmark(mut h: Hall, mut w: bxr.World, a: Art, id: u64) {
                 let y = i.to_f32()*0.22
                 a.part(mut w,root,RIM,METAL,BRASS,v(3.9*s,4.57+y,-8.56),v(1.35-y,1.6,1.35-y))
             }
-            a.part(mut w,root,ORB,CRYSTAL,h.tint,v(3.9*s,4.77,-8.56),v(0.77,0.85,0.77))
+            a.part(mut w,root,ORB,VIAL,h.tint,v(3.9*s,4.77,-8.56),v(0.77,0.85,0.77))
+            // A drowned bell, and water that never stopped coming in.
+            a.part(mut w,root,SPIKE,METAL,0x7a9a5a,v(5.0*s,3.0,-12.6),v(1.5,1.7,1.5))
+            a.part(mut w,root,RIM,METAL,GOLD,v(5.0*s,2.18,-12.6),v(1.5,3.0,1.5))
+            h.shaft(mut w,a,v(2.5*s,9.5,-13.7),v(2.5*s,-1.6,-13.7),1.5)
+            h.shaft(mut w,a,v(4.4*s,9.0,-5.9),v(4.1*s,-1.6,-5.9),1.0)
         }
     } else if id == 3 {
         for i in 0..24u64 {
@@ -275,6 +448,11 @@ fn Hall.landmark(mut h: Hall, mut w: bxr.World, a: Art, id: u64) {
             h.wheel(mut w,a,v(side*3.52,0.37,-13.87),3.39,0)
             h.chain(mut w,a,v(2.98*side,5.03,-11.9),22,0.22)
         }
+        h.swing = a.node(mut w,root,v(0.0,12.4,-13.4))
+        a.part(mut w,h.swing,ROD,METAL,GOLD,v(0.0,-4.0,0.0),v(0.12,8.0,0.12))
+        a.part(mut w,h.swing,ROD,GILT,GOLD,v(0.0,-8.4,0.0),v(1.7,0.2,1.7),face())
+        a.part(mut w,h.swing,RIM,METAL,STEEL,v(0.0,-8.4,0.0),v(1.8,3.0,1.8),face())
+        a.part(mut w,h.swing,DROP,BRIGHT,h.tint,v(0.0,-8.4,0.12),v(0.6,0.8,0.05))
         for i in 0..12u64 {
             let t = i.to_f32()*0.523599
             a.part(mut w,root,BOX,LIGHT,AMBER,v(3.51*t.sin(),6.96+3.51*t.cos(),-16.32),v(0.105,0.59,0.065),rz(-t))
@@ -299,19 +477,25 @@ fn Hall.landmark(mut h: Hall, mut w: bxr.World, a: Art, id: u64) {
     }
 }
 
-fn Hall.step(h: Hall, mut w: bxr.World, time: f32, dt: f32, still: bool) {
-    if still { return }
+fn Hall.step(mut h: Hall, mut w: bxr.World, time: f32, dt: f32, still: bool, head: math.Vec3) {
+    // A quarter second of dark hides the scene change, then the lights come up.
+    h.fresh += dt
+    let dawn = clamp((h.fresh-0.08)*2.4,0.0,1.0)
+    w.env.exposure = 1.04*dawn*dawn*(3.0-2.0*dawn)
     for i in 0..h.flames.len() {
-        let t = time*7.36+i.to_f32()*6.91
-        let wave = (t*0.91).sin()
-        w.set_scale(h.flames[i],v(0.351+wave*0.038,0.82+(t*1.41).sin()*0.19+wave*0.13,0.14))
-        w.set_rot(h.flames[i],rz(t.sin()*0.22+wave*0.29))
+        let e = h.flames[i]
+        let p = w.pos(e)
+        w.set_rot(e,ry(std.f32.atan2(head.x-p.x,head.z-p.z)))
+        w.set_param(e,1.0+i.to_f32()+(if still { 0.75 } else { 0.0 }))
     }
+    if still { return }
     for i in 0..h.lights.len() { w.set_param(h.lights[i],0.26*(time*6.51 + i.to_f32()*3.36).sin()) }
     for i in 0..h.wheels.len() {
         let speed: f32 = if i%2 == 0 { 0.132 } else { -0.168 }
         w.set_rot(h.wheels[i],rz(time*speed))
     }
+    for i in 0..h.cogs.len() { w.set_rot(h.cogs[i],ry(time*(if i%2 == 0 { 0.31f32 } else { -0.31 }))) }
+    if h.swing.gen > 0 { w.set_rot(h.swing,rz(0.34*(time*1.35).sin())) }
     if h.pulse.gen > 0 { w.set_scale(h.pulse,size(1.0+0.061*(time*4.9).sin())) }
     for i in 0..h.dust.len() {
         let e = h.dust[i]

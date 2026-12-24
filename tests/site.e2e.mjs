@@ -82,7 +82,7 @@ test('the trailer starts on request, plays captions and returns audio to the sit
     await new Promise(ok=>video.addEventListener('seeked',ok,{once:true}))
     return [video.duration,video.currentTime,video.videoWidth]
   })
-  assert.ok(result[0]>37 && result[0]<38 && result[1]>=24 && result[2]>=1280)
+  assert.ok(result[0]>40 && result[0]<41.5 && result[1]>=24 && result[2]>=1280)
   await page.waitForFunction(()=>document.querySelector('video').textTracks[0].cues?.length>3)
   await page.getByRole('button',{name:'Close trailer'}).click()
   await page.waitForFunction(()=>document.querySelector('video').paused)

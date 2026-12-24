@@ -14,6 +14,8 @@ struct Rail {
     slots: [bxr.Entity; 8] = [ROOT; 8]
     /// The free hand and whatever it carries.
     glove: bxr.Entity = ROOT
+    fingers: Glove = Glove {}
+    then: f32 = 0.0
     charge: bxr.Entity = ROOT
     side: f32 = 0.0
     holding: bool = false
@@ -28,7 +30,7 @@ fn slot_x(i: u64) -> f32 { (i.to_f32()-3.5)*0.112 }
 fn ampoule(mut w: bxr.World, a: Art, e: bxr.Entity, at: math.Vec3, s: f32, q: math.Quat = STILL) -> bxr.Entity {
     let root = a.node(mut w,e,at)
     w.set_rot(root,q)
-    a.part(mut w,root,ROD,CRYSTAL,RED,ORIGIN,v(0.86,1.6,0.86).scale(s))
+    a.part(mut w,root,ROD,VIAL,RED,ORIGIN,v(0.86,1.6,0.86).scale(s))
     a.part(mut w,root,ROD,METAL,GOLD,v(0.0,-0.82*s,0.0),v(1.0,0.42,1.0).scale(s))
     a.part(mut w,root,ROD,METAL,GOLD,v(0.0,0.82*s,0.0),v(1.0,0.3,1.0).scale(s))
     a.part(mut w,root,ORB,LIGHT,EMBER,v(0.0,1.03*s,0.0),size(0.46*s))
@@ -93,7 +95,7 @@ fn Lectern.shelf(mut l: Lectern, mut w: bxr.World, a: Art, r: Run, p: Profile) {
     let board = a.node(mut w,ROOT,sign.pos)
     w.set_rot(board,sign.rot)
     l.board = board
-    a.part(mut w,board,BEVEL,METAL,BRASS,v(0.0,0.0,-0.034),v(1.83,0.392,0.05))
+    a.part(mut w,board,BEVEL,METAL,BRASS,v(0.0,0.0,-0.034),v(1.83,0.406,0.05))
     a.part(mut w,board,BEVEL,VOID,0x08070a,v(0.0,0.0,-0.016),v(1.79,0.352,0.04))
     a.part(mut w,board,BOX,METAL,GOLD,v(0.0,0.052,0.005),v(1.68,0.003,0.004))
     for side in [-1.0f32,1.0] {
@@ -105,11 +107,11 @@ fn Lectern.shelf(mut l: Lectern, mut w: bxr.World, a: Art, r: Run, p: Profile) {
     l.engrave(mut w,a,sign,"",0.31,0.112,0.05,PAPER,0.4)
     l.engrave(mut w,a,sign,"",0.66,0.112,0.05,MONEY,0.4)
     l.engrave(mut w,a,sign,weapon(r.gun).name,0.0,0.112,0.05,MONEY,0.34)
-    l.engrave(mut w,a,sign,"",0.0,-0.034,0.042,PAPER,1.7,true)
+    l.engrave(mut w,a,sign,"",0.0,-0.028,0.046,PAPER,1.72,true)
     let title = if r.lesson > 0 { "Lesson ${std.num.min(r.lesson,LESSONS)} of ${LESSONS}    /    ${lesson_name(r.lesson)}" }
                 else if r.mode == ENDLESS { "Wave ${r.round+1}    /    ${chapter(r.room).name}" }
                 else { "${district(r.room/6)}    /    ${r.room+1}   ${chapter(r.room).name}" }
-    l.engrave(mut w,a,sign,title,0.0,-0.141,0.029,MONEY,1.6)
+    l.engrave(mut w,a,sign,title,0.0,-0.143,0.036,MONEY,1.66)
     // The shelf itself.
     a.part(mut w,e,BEVEL,METAL,BRASS,v(0.0,0.0,-0.024),v(1.0,0.252,0.03))
     a.part(mut w,e,BEVEL,LEATHER,0x1b0e10,v(0.0,0.0,-0.01),v(0.972,0.226,0.02))
@@ -173,8 +175,9 @@ fn Rail.hand(mut l: Rail, mut w: bxr.World, a: Art, r: Run, act: bxr.interact.Ac
         if l.glove.gen != 0 { w.despawn(l.glove) }
         l.lefty = left
         l.glove = a.node(mut w)
-        glove(mut w,a,l.glove,if left { -1.0 } else { 1.0 })
-        l.charge = ampoule(mut w,a,l.glove,v(0.0,0.012,-0.075),0.021)
+        let side: f32 = if left { -1.0 } else { 1.0 }
+        l.fingers = glove(mut w,a,l.glove,side)
+        l.charge = ampoule(mut w,a,l.glove,v(-0.004*side,-0.006,-0.052),0.021)
         w.set_shown(l.glove,false)
     }
     if !show { l.holding = false }
@@ -188,4 +191,9 @@ fn Rail.hand(mut l: Rail, mut w: bxr.World, a: Art, r: Run, act: bxr.interact.Ac
     w.set_pos(l.glove,act.aim.point(v(0.0,-0.067,-0.003)))
     w.set_rot(l.glove,act.aim.rot)
     w.set_shown(l.charge,l.holding)
+    let want: f32 = if l.holding { 0.72 } else if act.grab.held || act.select.held { 1.0 } else { 0.0 }
+    let passed = clamp(time-l.then,0.0,0.1)
+    l.then = time
+    l.fingers.curl += (want-l.fingers.curl)*(1.0-(-24.0f32*passed).exp())
+    l.fingers.pose(mut w,l.fingers.curl,0.0,false)
 }

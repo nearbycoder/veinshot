@@ -5,7 +5,7 @@
   <a href="https://nearbycoder.github.io/veinshot/play/?go=campaign"><b>Play now</b></a> ·
   <a href="https://nearbycoder.github.io/veinshot/">Explore the game</a> ·
   <a href="https://nearbycoder.github.io/veinshot/assets/trailer.mp4">Watch gameplay</a> ·
-  <a href="https://github.com/nearbycoder/veinshot/releases">Web ZIP and development APKs</a>
+  <a href="https://github.com/nearbycoder/veinshot/releases">v1.0.0 downloads</a> (older than the web version)
 </p>
 
 [![The Collector guarding the Red Abbey, captured from the game](assets/previews/room-5.webp)](https://nearbycoder.github.io/veinshot/play/)
@@ -36,13 +36,13 @@ Keep the trigger held to keep firing. Penance fires on release. Movement is opti
 
 The web build uses WebAssembly, WebGL 2 and Web Audio. Desktop and touch play work without XR. Immersive play requires HTTPS or localhost and a browser that offers an `immersive-vr` WebXR session. The site checks this at runtime. On Quest 3 and 3S use Meta Quest Browser. On Android XR try Chrome. A secure first play caches the game for repeat visits, subject to browser storage availability.
 
-The [native OpenXR host](docs/native.md) also builds separate ARM64 development APKs for Quest and Android XR. They package the Blood game, renderer, sounds and textures locally. They are development builds signed with a test key.
+The [native OpenXR host](docs/native.md) also builds separate ARM64 development APKs for Quest and Android XR. They package the Blood game, renderer, sounds and textures locally. They are development builds signed with a test key. The packages attached to v1.0.0 predate the hand-loaded weapons, the lesson, dares and the current art. Play in a browser or [build from source](docs/native.md) for the present game.
 
 **Validation boundary.** Automated checks exercise Chromium desktop and touch input, simulated Quest 3 WebXR controllers and hands, native Linux GLES rendering, spatial mixing, and Android compilation and packaging. The OpenXR session has also run against a simulated Monado headset and two controllers. Physical Quest 3, Quest 3S and Android XR play sessions are still needed. The game requests 90 Hz where available. No on-headset frame rate, comfort or store certification is claimed. See [testing](docs/testing.md).
 
 ## Self-host a release
 
-Download [the current static site](https://github.com/nearbycoder/veinshot/releases/latest/download/veinshot-web.zip). Extract it into a dedicated directory. From that directory run `python3 -m http.server 4173 --bind 127.0.0.1` and visit [the local game](http://localhost:4173/play/). To play on a separate headset, upload the extracted files to an HTTPS static host. Keep subdirectories intact and serve the module as `application/wasm`. Opening the HTML from a filesystem URL skips the required HTTP origin.
+Download [the v1.0.0 static site](https://github.com/nearbycoder/veinshot/releases/latest/download/veinshot-web.zip). It is older than the version at the play link. `npm run bundle` in a checkout packages the current one. Extract it into a dedicated directory. From that directory run `python3 -m http.server 4173 --bind 127.0.0.1` and visit [the local game](http://localhost:4173/play/). To play on a separate headset, upload the extracted files to an HTTPS static host. Keep subdirectories intact and serve the module as `application/wasm`. Opening the HTML from a filesystem URL skips the required HTTP origin.
 
 ## Build locally
 

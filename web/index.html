@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <title>Veinshot — A Blood XR puzzle shooter</title>
   <meta name="theme-color" content="#09080a">
-  <meta name="description" content="Bank shots, break blood seals and hunt the six Keepers of Saint Vey. Play this free, open-source puzzle shooter in WebXR or on desktop and mobile.">
+  <meta name="description" content="Bank shots, load by hand, break blood seals and hunt the six Keepers of Saint Vey. Play this free, open-source puzzle shooter in WebXR or on desktop and mobile.">
   <meta property="og:title" content="Veinshot — A Blood XR puzzle shooter">
   <meta property="og:description" content="36 chambers. Six Keepers. Play the full game in your browser.">
   <meta property="og:type" content="website">
@@ -79,10 +79,10 @@
     </section>
 
     <section id="gameplay" class="chapter wrap gameplay" aria-labelledby="gameplay-title">
-      <button class="film" data-watch aria-label="Watch the 37 second gameplay trailer">
+      <button class="film" data-watch aria-label="Watch the 41 second gameplay trailer">
         <img src="assets/previews/room-5.webp" alt="The masked Collector, flanked by two orbiting blood seals in the Red Abbey" width="1280" height="720" loading="lazy">
         <span class="play-glyph" data-icon="play"></span>
-        <span class="film-label micro"><span>Gameplay trailer</span><time datetime="PT37S">00:37</time></span>
+        <span class="film-label micro"><span>Gameplay trailer</span><time datetime="PT41S">00:41</time></span>
       </button>
       <div class="brief">
         <p class="eyebrow">The hunt</p>
@@ -94,6 +94,23 @@
           <li><span data-icon="drop"></span><p><strong>Spend the spoils.</strong> Hunt hidden chalices, upgrade your guns and choose a gift after each clear.</p></li>
         </ul>
       </div>
+    </section>
+
+    <section id="in-hand" class="chapter wrap gameplay in-hand" aria-labelledby="hand-title">
+      <div class="brief">
+        <p class="eyebrow">In your hands</p>
+        <h2 class="display" id="hand-title">Load it<br><em>yourself.</em></h2>
+        <p class="copy">In a headset, a brass rail holds your guns and a bowl of blood charges. Empty the cylinder, take a charge and press it home.</p>
+        <ul class="highlights">
+          <li><span data-icon="guide"></span><p><strong>Learn by doing.</strong> A six-step lesson waits for you to try each move. Skip it any time.</p></li>
+          <li><span data-icon="bankshot"></span><p><strong>See the bounce.</strong> Aim at a mirror to preview the ricochet before you fire.</p></li>
+          <li><span data-icon="target"></span><p><strong>Take the dare.</strong> Every chamber sets a second challenge, such as clearing it with one shot.</p></li>
+        </ul>
+      </div>
+      <figure class="window">
+        <img src="assets/previews/headset.webp" alt="Two gauntleted hands over the brass rail, one holding a blood charge beside an open revolver" width="1280" height="720" loading="lazy">
+        <figcaption class="micro">Headset view, rendered in the game engine</figcaption>
+      </figure>
     </section>
 
     <section id="arsenal" class="chapter arsenal" aria-labelledby="arm-title">
@@ -192,7 +209,7 @@
           <dl>
             <div><dt>Shoot and select</dt><dd>Trigger or pinch</dd></div>
             <div><dt>Grab a weight</dt><dd>Hold grip or pinch</dd></div>
-            <div><dt>Reload</dt><dd>Grip, A or X on gun hand</dd></div>
+            <div><dt>Reload</dt><dd>Touch a charge to the gun, or grip</dd></div>
             <div><dt>Slow time</dt><dd>Off-hand trigger</dd></div>
             <div><dt>Pause</dt><dd>B, Y or the desk</dd></div>
           </dl>
@@ -230,7 +247,7 @@
       <p>Built in <a href="https://blood-lang.org/">Blood</a> with <a href="https://github.com/nearbycoder/blood-xr">Blood XR</a>.</p>
       <div>
         <a href="https://github.com/nearbycoder/veinshot" class="source"><span data-icon="github"></span>Source on GitHub<span data-icon="upRight"></span></a>
-        <a href="https://github.com/nearbycoder/veinshot/releases">Web ZIP &amp; APKs</a>
+        <a href="https://github.com/nearbycoder/veinshot/releases" title="Packaged before the current web version. Play in the browser for the latest build.">v1.0.0 downloads (older build)</a>
         <a href="https://github.com/nearbycoder/veinshot/blob/main/LICENSE">MIT license</a>
         <a href="https://buymeacoffee.com/nearbycoder" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:inline;width:1em;height:1em;vertical-align:-.125em;margin-right:.35em"><path d="M4 9h13v7a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4zM17 10h1a3 3 0 0 1 0 6h-1M8 3v2M13 3v2"/></svg>Buy me a coffee</a>
       </div>

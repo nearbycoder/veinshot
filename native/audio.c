@@ -10,11 +10,16 @@
 #include <android/asset_manager.h>
 #endif
 
-enum { CLIPS=24, FIRST_LOOP=12, LOOPS=3, VOICES=21, QUEUE=128, PCM_RATE=24000 };
+enum { CLIPS=24, FIRST_LOOP=12, LOOPS=3, VOICES=21, QUEUE=128, PCM_RATE=24000,
+       BLOCK=256, LINES=4, ECHO=4096 };
 static const float trims[CLIPS]={1,1,1,.55f,1,1.42f,1,.88f,1.34f,1,.73f,1,1,1,1,
     .62f,.9f,.72f,.8f,.86f,.6f,.7f,.62f,.4f};
 typedef struct { const int16_t *data; int samples; void *source; } Clip;
-typedef struct { int id; float pos[3],gain,speed,levels[4],right[3]; } Cue;
+// Four feedback lines stand for the hall. Their lengths share no factor, so
+// the answer to a shot thickens instead of ringing. Seconds: 30 to 58 ms.
+static const int spans[LINES]={1447,1867,2293,2777};
+static const float HALL_SEND=.166f,HALL_SECONDS=1.4f;
+typedef struct { int id; float pos[3],gain,speed,levels[4],right[3]; bool focus; } Cue;
 typedef struct { int id; double at; float gain,pitch,pos[3],l,r; bool active; } Voice;
 struct Audio {
     Clip clips[CLIPS];
@@ -22,6 +27,10 @@ struct Audio {
     _Atomic unsigned read,write;
     Voice voice[VOICES];
     float master,rate;
+    // Music and air: a duck under loud recordings and a two-pole veil in Focus.
+    float bed,hold,veil,low[4];
+    float echo[LINES][ECHO],damp[LINES];
+    unsigned head;
 #ifdef __ANDROID__
     AAudioStream *stream;
     _Atomic bool disconnected;
@@ -55,6 +64,7 @@ static void consume(Audio *a) {
         }
         *v=(Voice){.id=c->id,.active=true,.pitch=c->speed,.gain=c->gain};
         memcpy(v->pos,c->pos,sizeof c->pos);
+        if (c->id==1 || c->id==7 || c->id==16 || c->id==17) a->hold=.2f;
     }
     atomic_store_explicit(&a->read,last,memory_order_release);
 }
@@ -80,42 +90,96 @@ static float limit(float x) {
     return copysignf(1-.0784f/(level-.44f),x);
 }
 
-void audio_mix(Audio *a,float *out,int frames) {
-    memset(out,0,(size_t)frames*2*sizeof *out);
-    consume(a);
-    for (int j=0;j<VOICES;j++) {
-        Voice *v=a->voice+j;
-        if (!v->active) continue;
-        Clip clip=a->clips[v->id];
-        bool loop=j<3;
-        float l,r;
-        if (loop) l=r=a->listener.levels[j+1];
-        else stereo(v,&a->listener,&l,&r);
-        float smooth=1/(a->rate*(loop?.26f:.007f));
-        if (!loop && v->at==0) { v->l=l; v->r=r; }
-        double step=(double)v->pitch*PCM_RATE/a->rate;
-        for (int k=0;k<frames;k++) {
-            if (v->at>=clip.samples) {
-                if (!loop) { v->active=false; break; }
-                v->at-=clip.samples;
-            }
-            int i=(int)v->at;
-            int next=(i+1<clip.samples)?i+1:(loop?0:i);
-            float t=(float)(v->at-i);
-            const int16_t *first=clip.data+i*2,*second=clip.data+next*2;
-            v->l+=(l-v->l)*smooth;
-            v->r+=(r-v->r)*smooth;
-            out[k*2]+=v->l*(first[0]+t*(second[0]-first[0]));
-            out[k*2+1]+=v->r*(first[1]+t*(second[1]-first[1]));
-            v->at+=step;
+static void voice_mix(Audio *a,Voice *v,bool loop,float *out,float *send,int frames) {
+    Clip clip=a->clips[v->id];
+    float l,r;
+    if (loop) l=r=a->listener.levels[v-a->voice+1];
+    else stereo(v,&a->listener,&l,&r);
+    float smooth=1/(a->rate*(loop?.26f:.007f));
+    if (!loop && v->at==0) { v->l=l; v->r=r; }
+    double step=(double)v->pitch*PCM_RATE/a->rate;
+    // Interface sounds have no place in the hall, so the hall ignores them.
+    if (loop || !isfinite(v->pos[0])) send=NULL;
+    for (int k=0;k<frames;k++) {
+        if (v->at>=clip.samples) {
+            if (!loop) { v->active=false; break; }
+            v->at-=clip.samples;
+        }
+        int i=(int)v->at;
+        int next=(i+1<clip.samples)?i+1:(loop?0:i);
+        float t=(float)(v->at-i);
+        const int16_t *first=clip.data+i*2,*second=clip.data+next*2;
+        v->l+=(l-v->l)*smooth;
+        v->r+=(r-v->r)*smooth;
+        float x=v->l*(first[0]+t*(second[0]-first[0]));
+        float y=v->r*(first[1]+t*(second[1]-first[1]));
+        out[k*2]+=x;
+        out[k*2+1]+=y;
+        if (send) { send[k*2]+=x; send[k*2+1]+=y; }
+        v->at+=step;
+    }
+}
+
+static void bed_mix(Audio *a,float *out,int frames) {
+    float second=1/a->rate,cut=1-expf(-6.2832f*620*second);
+    float veil=a->listener.focus?1:0;
+    for (int k=0;k<frames;k++) {
+        a->hold-=second;
+        a->bed+=a->hold>0?(.42f-a->bed)*second/.015f:(1-a->bed)*second/.36f;
+        a->veil+=(veil-a->veil)*second/.07f;
+        for (int c=0;c<2;c++) {
+            float x=out[k*2+c]*a->bed,*low=a->low+c*2;
+            low[0]+=(x-low[0])*cut;
+            low[1]+=(low[0]-low[1])*cut;
+            out[k*2+c]=x+(low[1]-x)*a->veil;
         }
     }
+    a->hold=fmaxf(a->hold,0);
+}
+
+static void hall_mix(Audio *a,const float *send,float *out,int frames) {
+    float keep[LINES];
+    int span[LINES];
+    for (int i=0;i<LINES;i++) {
+        span[i]=(int)fminf(ECHO-1,spans[i]*a->rate/48000);
+        keep[i]=powf(10,-3*span[i]/(a->rate*HALL_SECONDS));
+    }
+    for (int k=0;k<frames;k++) {
+        float y[LINES],sum=0;
+        for (int i=0;i<LINES;i++) {
+            float x=a->echo[i][(a->head-(unsigned)span[i])%ECHO];
+            a->damp[i]+=(x-a->damp[i])*.8f;
+            y[i]=a->damp[i]*keep[i];
+            sum+=y[i];
+        }
+        for (int i=0;i<LINES;i++) {
+            // The offset is far below hearing. It keeps the tail out of denormals.
+            a->echo[i][a->head%ECHO]=y[i]-sum*.5f+send[k*2+(i&1)]+1e-6f;
+        }
+        a->head++;
+        out[k*2]+=(y[0]-y[2])*HALL_SEND;
+        out[k*2+1]+=(y[1]-y[3])*HALL_SEND;
+    }
+}
+
+static void block_mix(Audio *a,float *out,int frames) {
+    float send[BLOCK*2]={0};
+    memset(out,0,(size_t)frames*2*sizeof *out);
+    for (int j=0;j<LOOPS;j++) if (a->voice[j].active) voice_mix(a,a->voice+j,true,out,NULL,frames);
+    bed_mix(a,out,frames);
+    for (int j=LOOPS;j<VOICES;j++) if (a->voice[j].active) voice_mix(a,a->voice+j,false,out,send,frames);
+    hall_mix(a,send,out,frames);
     for (int k=0;k<frames;k++) {
         a->master+=(a->listener.levels[0]-a->master)/(a->rate*.022f);
         float gain=a->master/32768.f;
         out[2*k]=limit(out[2*k]*gain);
         out[2*k+1]=limit(out[2*k+1]*gain);
     }
+}
+
+void audio_mix(Audio *a,float *out,int frames) {
+    consume(a);
+    for (int at=0;at<frames;at+=BLOCK) block_mix(a,out+at*2,frames-at<BLOCK?frames-at:BLOCK);
 }
 
 #ifdef __ANDROID__
@@ -173,6 +237,7 @@ void audio_update(Audio *a,const Engine *g,bool focused) {
     const bool play=g->status[0]==1,boss=play && g->status[41]>0;
     float music=g->save[29]*.1f;
     c.levels[0]=focused?g->save[28]*.1f:0;
+    c.focus=play && g->status[15]>0;
     c.levels[1]=play?.33f:.21f;
     c.levels[2]=boss?0:music*(play?.53f:.68f);
     c.levels[3]=boss?music*.49f:0;
@@ -191,6 +256,7 @@ Audio *audio_open(void *assets) {
     Audio *a=calloc(1,sizeof *a);
     if (!a) return NULL;
     a->rate=48000;
+    a->bed=1;
     for (int i=0;i<CLIPS;i++) {
         char name[512];
         Clip *c=a->clips+i;

@@ -9,7 +9,28 @@ struct Spark {
     spin: math.Quat = STILL
     radius: f32 = 0.01
     life: f32 = 0.0
+    /// Drops and sparks stretch along their flight. Everything else tumbles.
+    streak: bool = false
+    wet: bool = false
 }
+
+/// A flat sprite that turns to the player: smoke, fire or blood in the air.
+@derive(Copy)
+struct Puff {
+    entity: bxr.Entity
+    vel: math.Vec3 = ORIGIN
+    size: f32 = 0.1
+    grow: f32 = 0.0
+    life: f32 = 0.0
+    span: f32 = 1.0
+    seed: f32 = 0.0
+}
+
+/// What a burst is made of.
+const CHIPS: u64 = 0
+const SHEER: u64 = 1
+const FLESH: u64 = 2
+const BLAST: u64 = 3
 
 @derive(Copy)
 struct Ripple {
@@ -24,6 +45,11 @@ const FALL: f32 = 1.55
 struct Effects {
     sparks: Vec<Spark> = []
     waves: Vec<Ripple> = []
+    puffs: Vec<Puff> = []
+    puff: u64 = 0
+    stains: Vec<Puff> = []
+    stain: u64 = 0
+    dazzle: bool = true
     bolts: Vec<bxr.Entity> = []
     traces: Vec<bxr.Entity> = []
     ray: [bxr.Entity; 2] = [ROOT; 2]
@@ -47,6 +73,16 @@ fn Effects.new(mut w: bxr.World,a: Art) -> Effects {
         let e = a.put(mut w,ROOT,SHARD,METAL,RED,ORIGIN)
         w.set_shown(e,false)
         fx.sparks.push(Spark { entity: e })
+    }
+    for i in 0..44u64 {
+        let e = a.put(mut w,ROOT,SHEET,FUME,WHITE,ORIGIN)
+        w.set_shown(e,false)
+        fx.puffs.push(Puff { entity: e })
+    }
+    for i in 0..22u64 {
+        let e = a.put(mut w,ROOT,SHEET,STAIN,WINE,ORIGIN)
+        w.set_shown(e,false)
+        fx.stains.push(Puff { entity: e })
     }
     for i in 0..12u64 {
         let e = a.put(mut w,ROOT,HALO,VAPOR,WHITE,ORIGIN,UNIT,face())
@@ -91,26 +127,101 @@ fn Effects.reset(mut fx: Effects, mut w: bxr.World) {
     for i in 0..48u64 { fx.later[i].wait = 0.0 }
     for i in 0..fx.sparks.len() { fx.sparks[i].life = 0.0; w.set_shown(fx.sparks[i].entity,false) }
     for i in 0..fx.waves.len() { fx.waves[i].life = 0.0; w.set_shown(fx.waves[i].entity,false) }
+    for i in 0..fx.puffs.len() { fx.puffs[i].life = 0.0; w.set_shown(fx.puffs[i].entity,false) }
+    for i in 0..fx.stains.len() { fx.stains[i].life = 0.0; w.set_shown(fx.stains[i].entity,false) }
 }
 
-fn Effects.burst(mut fx: Effects, mut w: bxr.World, a: Art, where: math.Vec3, color: u32, count: u64, scale: f32, glass: bool) {
+/// The height of whatever is under a falling drop: the player's platform, the
+/// altar steps, the side walks, or the basin.
+fn ground(p: math.Vec3) -> f32 {
+    if p.x*p.x+p.z*p.z < 13.5 { return 0.016 }
+    if p.z < -10.73 { return -0.258+0.105*std.f32.min(4.0,((-10.73-p.z)/0.69).floor()) }
+    if p.x.abs() > 4.47 { return 0.07 }
+    -0.415
+}
+
+fn Effects.haze(mut fx: Effects, mut w: bxr.World, a: Art, surface: u64, color: u32, at: math.Vec3, vel: math.Vec3, width: f32, grow: f32, span: f32) {
+    let e = fx.puffs[fx.puff].entity
+    fx.puffs[fx.puff] = Puff { entity: e,vel,size: width,grow,life: span,span,seed: (fx.seed%97).to_f32() }
+    w.set_look(e,a.mesh[SHEET],a.mat[surface])
+    w.set_color(e,color)
+    w.set_pos(e,at)
+    w.set_scale(e,size(width))
+    w.set_param(e,(fx.seed%97).to_f32())
+    w.set_shown(e,true)
+    fx.puff = (fx.puff+1)%fx.puffs.len()
+    fx.seed = (fx.seed+7)%999983
+}
+
+fn Effects.blot(mut fx: Effects, mut w: bxr.World, at: math.Vec3, width: f32) {
+    let e = fx.stains[fx.stain].entity
+    let span: f32 = 7.0
+    fx.stains[fx.stain] = Puff { entity: e,size: width,life: span,span,seed: (fx.seed%89).to_f32() }
+    w.set_pos(e,v(at.x,ground(at)+0.004+0.0006*fx.stain.to_f32(),at.z))
+    w.set_rot(e,ry(chance(fx.seed)*6.0).mul(rx(-1.5707963)))
+    w.set_color(e,ink(0x360104))
+    w.set_scale(e,size(width*0.4))
+    w.set_shown(e,true)
+    fx.stain = (fx.stain+1)%fx.stains.len()
+}
+
+fn Effects.burst(mut fx: Effects, mut w: bxr.World, a: Art, where: math.Vec3, color: u32, count: u64, scale: f32, kind: u64) {
     for i in 0..count {
         let e = fx.sparks[fx.at].entity
         let s = fx.seed
         let d = v(chance(s)*2.0-1.0,chance(s+1)*2.0-0.5,chance(s+2)*1.5-0.38)
-        let hot = i % 3 == 0
         let radius = (0.046+chance(s+3)*0.13)*scale
+        let part = i%8
+        let look = (SHARD,METAL,IRON)
+        let speed = 1.96+chance(s+6)*4.22
+        let stretch = false
+        let wet = false
+        // Glass and gore fly from an eye with a few pieces of its gold setting.
+        // Stone and iron throw sparks. A blast is mostly hot metal.
+        if kind == FLESH {
+            if part < 4 { look = (SHARD,GORE,0x7a0208); radius *= 0.95; stretch = true; wet = true }
+            else if part < 6 { look = (SPLINTER,CRYSTAL,color); radius *= 2.3 }
+            else if part == 6 { look = (BLADE,GILT,GOLD); radius *= 1.3 }
+            else { look = (SPLINTER,BRIGHT,0xff6a5a); radius *= 1.1 }
+        } else if kind == SHEER {
+            if part == 7 { look = (SHARD,LIGHT,color); radius *= 0.2; stretch = true }
+            else { look = (SPLINTER,if part%2 == 0 { PANE } else { MERCURY },if part < 3 { WHITE } else { color }); radius *= 1.9 }
+        } else if part < (if kind == BLAST { 5u64 } else { 4u64 }) {
+            look = (SHARD,LIGHT,if part%2 == 0 { AMBER } else { color })
+            radius *= 0.26
+            speed *= 1.5
+            stretch = true
+        } else { look = (if part == 6 { BEVEL } else { SPLINTER },METAL,if part == 5 { BRASS } else { IRON }) }
         let spin = math.Quat.from_euler(.Yxz,s.to_f32()*0.153,chance(s+5)*6.0,chance(s+8)*6.0)
-        fx.sparks[fx.at] = Spark { entity: e, vel: d.scale(1.96+chance(s+6)*4.22),spin,radius,life: 0.4+chance(s+7)*0.64 }
-        w.set_look(e, a.mesh[if glass { BLADE } else if hot { BOX } else { SHARD }],
-                   a.mat[if hot { LIGHT } else if glass { PANE } else { METAL }])
-        w.set_color(e,ink(if hot && i % 2 == 0 { AMBER } else { color }))
+        fx.sparks[fx.at] = Spark { entity: e,vel: d.scale(speed),spin,radius,life: 0.5+chance(s+7)*0.7,streak: stretch,wet }
+        w.set_look(e,a.mesh[look.0],a.mat[look.1])
+        w.set_color(e,ink(look.2))
         w.set_pos(e,where.add(d.scale(0.19)))
         w.set_rot(e,spin)
         w.set_scale(e,v(radius*0.72,radius*1.28,radius*0.58))
         w.set_shown(e,true)
         fx.at = (fx.at+1)%fx.sparks.len()
         fx.seed = (s+9)%999983
+    }
+    let glow = ink(color,if fx.dazzle { 235 } else { 96 })
+    if kind == FLESH {
+        fx.haze(mut w,a,FIREBALL,glow,where.add(v(0.0,0.0,0.1)),ORIGIN,0.95*scale,3.4,0.27)
+        for i in 0..2u64 {
+            let side = v(chance(fx.seed)-0.5,chance(fx.seed+1)*0.7-0.1,0.25)
+            fx.haze(mut w,a,FUME,ink(0x2c0103,235),where.add(side.scale(0.4*scale)),side.scale(1.3),0.9*scale,1.6,0.62+0.22*i.to_f32())
+        }
+    } else if kind == BLAST {
+        for i in 0..5u64 {
+            let side = v(chance(fx.seed)*2.0-1.0,chance(fx.seed+1)*1.7-0.6,chance(fx.seed+2)*0.8)
+            fx.haze(mut w,a,FIREBALL,ink(if i%2 == 0 { 0xff2804 } else { 0xff4207 },if fx.dazzle { 205 } else { 90 }),
+                where.add(side.scale(0.27*scale)),side.scale(1.5),(0.42+0.16*chance(fx.seed+3))*scale,1.7*scale,0.36+0.09*i.to_f32())
+        }
+        for i in 0..2u64 {
+            let side = v(i.to_f32()-0.5,0.8,0.1)
+            fx.haze(mut w,a,FUME,ink(0x0b090a,205),where.add(side.scale(0.2*scale)),side.scale(0.9),0.55*scale,1.0*scale,1.05+0.35*i.to_f32())
+        }
+    } else {
+        fx.haze(mut w,a,if kind == SHEER { FIREBALL } else { FUME },if kind == SHEER { ink(color,120) } else { ink(0x1c1a1e,150) },where,v(0.0,0.35,0.3),0.5*scale,1.4*scale,0.42)
     }
     let e = fx.waves[fx.ring].entity
     fx.waves[fx.ring].life = 0.31
@@ -122,7 +233,8 @@ fn Effects.burst(mut fx: Effects, mut w: bxr.World, a: Art, where: math.Vec3, co
     fx.ring = (fx.ring+1)%fx.waves.len()
 }
 
-fn Effects.step(mut fx: Effects, mut w: bxr.World, a: Art, r: Run, profile: Profile, mut gun: Gun, hand: u64, dt: f32) {
+fn Effects.step(mut fx: Effects, mut w: bxr.World, a: Art, r: Run, profile: Profile, mut gun: Gun, hand: u64, dt: f32, head: math.Vec3) {
+    fx.dazzle = profile.options[OPT_FLASH] == 0
     let reduced = profile.options[OPT_MOTION] > 0 || profile.options[OPT_PERF] == 1
     // The last break of a chamber hangs in the air for a moment.
     let real = dt
@@ -137,12 +249,53 @@ fn Effects.step(mut fx: Effects, mut w: bxr.World, a: Art, r: Run, profile: Prof
         let pos = w.pos(e).add(s.vel.scale(dt))
         let velocity = s.vel
         velocity.y -= dt*11.81
-        if pos.y < -0.25 { velocity.y = velocity.y.abs()*0.42; pos.y = -0.25 }
+        let floor = ground(pos)
+        if pos.y < floor {
+            if s.wet {
+                if chance(i+fx.stain*13) < 0.5 { fx.blot(mut w,pos,0.3+s.radius*4.0) }
+                fx.sparks[i].life = 0.0
+                w.set_shown(e,false)
+                continue
+            }
+            velocity.y = velocity.y.abs()*0.36
+            velocity.x *= 0.7
+            velocity.z *= 0.7
+            pos.y = floor
+        }
         fx.sparks[i].vel = velocity
         let radius = s.radius * std.f32.min(1.0,life*3.0)
-        w.set_scale(e,v(radius*0.48,radius*1.42,radius*0.41))
         w.set_pos(e,pos)
-        w.set_rot(e,s.spin.mul(rx(life*10.5)))
+        if s.streak {
+            let speed = velocity.length()
+            w.set_scale(e,v(radius*0.6,radius*(0.7+0.42*speed),radius*0.6))
+            if speed > 0.01 { w.set_rot(e,math.Quat.from_rotation_arc(math.Vec3.Y,velocity.scale(1.0/speed))) }
+        } else {
+            w.set_scale(e,v(radius*0.9,radius*1.15,radius*0.9))
+            w.set_rot(e,s.spin.mul(rx(life*10.5)))
+        }
+    }
+    for i in 0..fx.puffs.len() {
+        let b = fx.puffs[i]
+        if b.life <= 0.0 { continue }
+        let life = b.life-dt
+        fx.puffs[i].life = life
+        if life <= 0.0 { w.set_shown(b.entity,false); continue }
+        let age = 1.0-life/b.span
+        let pos = w.pos(b.entity).add(b.vel.scale(dt*(1.0-0.7*age)))
+        w.set_pos(b.entity,pos)
+        // Quick at first, then hanging in the air.
+        w.set_scale(b.entity,size(b.size+b.grow*(1.0-(1.0-age)*(1.0-age))*b.span))
+        w.set_rot(b.entity,bxr.ui.facing(pos,head))
+        w.set_param(b.entity,b.seed+clamp(age,0.0,0.99))
+    }
+    for i in 0..fx.stains.len() {
+        let b = fx.stains[i]
+        if b.life <= 0.0 { continue }
+        fx.stains[i].life -= dt
+        if fx.stains[i].life <= 0.0 { w.set_shown(b.entity,false); continue }
+        let age = 1.0-b.life/b.span
+        w.set_scale(b.entity,size(b.size*(0.4+0.6*std.f32.min(1.0,age*18.0))))
+        w.set_param(b.entity,b.seed+clamp(age,0.0,0.99))
     }
     for i in 0..fx.waves.len() {
         let b = fx.waves[i]
@@ -186,14 +339,14 @@ fn Effects.step(mut fx: Effects, mut w: bxr.World, a: Art, r: Run, profile: Prof
             if prev <= due || fx.collapse > due { continue }
             let side: f32 = if i%2 == 0 { -1.0 } else { 1.0 }
             let joint = fx.center.add(if i < 2 { v(1.54*side,0.47,0.1) } else if i < 4 { v(0.62*side,-0.71,0.2) } else { v(0.0,0.2,0.5) })
-            fx.burst(mut w,a,joint,if i%2 == 0 { GOLD } else { RED },budget+budget/2,1.5+0.13*i.to_f32(),false)
+            fx.burst(mut w,a,joint,if i%2 == 0 { GOLD } else { RED },budget+budget/2,1.5+0.13*i.to_f32(),if i < 2 { FLESH } else { CHIPS })
             w.sound(if i < 2 { 6 } else { 9 },joint,0.8,0.9-0.09*i.to_f32())
             w.haptic(hand.to_u32(),0.24+0.06*i.to_f32(),36.0)
         }
         if fx.collapse <= 0.0 {
             let crown = fx.center.add(v(0.0,1.14,0.33))
-            fx.burst(mut w,a,crown,RED,budget*4,2.75,false)
-            fx.burst(mut w,a,fx.center,AMBER,budget*2,3.3,false)
+            fx.burst(mut w,a,crown,RED,budget*3,2.6,FLESH)
+            fx.burst(mut w,a,fx.center,AMBER,budget*2,3.0,BLAST)
             w.sound(7,crown,1.0,0.56)
             w.sound_near(10,0.9,0.72)
             w.haptic(hand.to_u32(),0.9,180.0)
@@ -221,6 +374,20 @@ fn Effects.play(mut fx: Effects, mut w: bxr.World, a: Art, r: Run, c: Cue, mut g
         0 => {
             let spec = weapon(c.value)
             let f = feel(c.value)
+            // Smoke curls off the muzzle, and spent brass leaves the breech.
+            let out = at.add(v(0.0,0.02,0.0))
+            fx.haze(mut w,a,FUME,ink(0x3a363a,64),if gun.muzzle == ORIGIN { out } else { gun.muzzle },v(0.0,0.42,-0.6),0.07,0.5,0.62)
+            if c.value == HORNET || c.value == STITCH || c.value == ECHO {
+                let k = fx.at
+                let e = fx.sparks[k].entity
+                let toss = 0.7+0.5*chance(fx.seed)
+                fx.sparks[k] = Spark { entity: e,vel: v(if gun.left { -toss } else { toss },1.6+toss,0.5),spin: ry(chance(fx.seed+1)*3.0),radius: if c.value == STITCH { 0.021 } else { 0.013 },life: 1.4 }
+                w.set_look(e,a.mesh[ROD],a.mat[METAL])
+                w.set_color(e,ink(GOLD))
+                w.set_pos(e,gun.breech)
+                w.set_shown(e,true)
+                fx.at = (k+1)%fx.sparks.len()
+            }
             gun.punch(c.value,if c.value == PIKE && r.recoil < 0.99 { 0.7 } else { 1.0 })
             w.sound_near(spec.sound,0.74,spec.tone*(0.97+chance(r.attempts)*0.065))
             // Low shells and lances also shove some air.
@@ -232,29 +399,29 @@ fn Effects.play(mut fx: Effects, mut w: bxr.World, a: Art, r: Run, c: Cue, mut g
             if c.value == BOSS && !reduced {
                 fx.center = at
                 fx.collapse = FALL
-                fx.burst(mut w,a,at,EMBER,budget*3,2.57,false)
+                fx.burst(mut w,a,at,EMBER,budget*3,2.2,BLAST)
                 w.sound(7,at,1.0,0.92)
             } else {
-                fx.burst(mut w,a,at,if glass { 0x88caff } else { RED },budget*2,1.18,glass)
+                fx.burst(mut w,a,at,if glass { 0x88caff } else { RED },budget*2,1.18,if glass { SHEER } else if c.value == ANVIL || c.value == KEY || c.value == BELL { CHIPS } else { FLESH })
                 w.sound(if glass { 6 } else { 9 },at,1.0,(0.94+chance(fx.seed)*0.14)*rise)
             }
         }
         2 => {
             if c.value == 1 { w.sound_near(18,0.3,1.24) }
-            else { fx.burst(mut w,a,at,BLUE,budget,0.6,false); w.sound(5,at,0.88,1.0) }
+            else { fx.burst(mut w,a,at,BLUE,budget,0.6,SHEER); w.sound(5,at,0.88,1.0) }
         }
-        3 => { fx.burst(mut w,a,at,STEEL,budget/2,0.36,false); w.sound(8,at,0.66,0.54) }
-        4 => { fx.burst(mut w,a,at,EMBER,budget*3,2.26,false); w.sound(7,at,1.0,0.8+0.5*c.wait.abs()+chance(fx.seed)*0.08) }
-        5 => { fx.burst(mut w,a,at,AMBER,budget,0.58,false); w.sound(8,at,0.95,0.84+0.15*c.value.to_f32()) }
+        3 => { fx.burst(mut w,a,at,STEEL,budget/2,0.44,CHIPS); w.sound(8,at,0.66,0.54) }
+        4 => { fx.burst(mut w,a,at,EMBER,budget*2,2.1,BLAST); w.sound(7,at,1.0,0.8+0.5*c.wait.abs()+chance(fx.seed)*0.08) }
+        5 => { fx.burst(mut w,a,at,AMBER,budget,0.58,CHIPS); w.sound(8,at,0.95,0.84+0.15*c.value.to_f32()) }
         6 => { w.sound_near(9,1.0,0.67); w.haptic(0,0.6,112.0); w.haptic(1,0.6,112.0) }
         7 => w.sound_near(4,0.8,1.04)
         8 => w.sound(11,at,0.62,1.21)
-        9 => { fx.burst(mut w,a,at,GOLD,budget*2,1.11,false); w.sound(10,at,1.0,1.28) }
+        9 => { fx.burst(mut w,a,at,GOLD,budget*2,1.0,CHIPS); w.sound(10,at,1.0,1.28) }
         10 => { w.sound_near(10,0.91,1.0); w.haptic(hand.to_u32(),0.35,75.0) }
         11 => w.sound_near(11,0.96,0.58)
         12 => w.sound_near(7,0.74,0.47)
         13 => { w.sound_near(19,0.4,1.1); w.haptic(hand.to_u32(),0.3,22.0) }
-        14 => { fx.burst(mut w,a,at,RED,budget,0.68,false); w.sound(9,at,0.65,1.22) }
+        14 => { fx.burst(mut w,a,at,RED,budget,0.68,FLESH); w.sound(9,at,0.65,1.22) }
         15 => {}
         // A clean bank rings a glass bell, a third higher with each in a row.
         16 | 17 => w.sound(23,at,0.95,0.94*rise*rise)

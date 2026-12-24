@@ -10,6 +10,31 @@ const loops = i => i >= FIRST_LOOP && i <= LAST_LOOP
 export const clipURL = i => new URL('../assets/audio/'+clips[i]+'.mp3',import.meta.url)
 const trim = [1,1,1,0.55,1,1.42,1,0.88,1.34,1,0.73,1,0,0,0,0.62,0.9,0.72,0.8,0.86,0.6,0.7,0.62,0.4]
 const MAX_SOURCES = 18
+// The hall answers every sound with a place in it. Music and air step back for
+// the four loudest recordings, and close up while Focus holds time.
+const LOUD = new Set([1,7,16,17])
+const HALL = 0.2, HALL_SECONDS = 1.4, OPEN = 20000, CLOSED = 620
+
+// Seeded noise that decays 60 dB and grows darker, at unit energy per channel.
+function hall(ctx) {
+  const rate = ctx.sampleRate, n = Math.floor(rate*HALL_SECONDS)
+  const room = ctx.createBuffer(2,n,rate)
+  let seed = 0x5eed
+  for (let c=0;c<2;c++) {
+    const data = room.getChannelData(c)
+    let low = 0, energy = 0
+    for (let i=Math.floor(rate*0.012);i<n;i++) {
+      seed = Math.imul(seed,1664525)+1013904223|0
+      const t = i/n
+      low += (seed/0x80000000-low)*(0.62-0.5*t)
+      data[i] = low*Math.pow(10,-3*t)
+      energy += data[i]*data[i]
+    }
+    const scale = 1/Math.sqrt(energy)
+    for (let i=0;i<n;i++) data[i] *= scale
+  }
+  return room
+}
 
 export class AudioRack {
   constructor() {
@@ -51,6 +76,18 @@ export class AudioRack {
       limit.attack.value = 0.002
       limit.release.value = 0.18
       this.main.connect(limit).connect(ctx.destination)
+      this.bed = ctx.createGain()
+      this.veil = ctx.createBiquadFilter()
+      this.veil.type = 'lowpass'
+      this.veil.Q.value = 0.5
+      this.veil.frequency.value = OPEN
+      this.bed.connect(this.veil).connect(this.main)
+      this.hall = ctx.createGain()
+      this.hall.gain.value = HALL
+      const room = ctx.createConvolver()
+      room.normalize = false
+      room.buffer = hall(ctx)
+      this.hall.connect(room).connect(this.main)
       ctx.resume().catch(()=>{})
       for (let i=0;i<clips.length;i++) this.load(i)
     } catch {
@@ -73,7 +110,7 @@ export class AudioRack {
         const src = this.context.createBufferSource()
         src.buffer = buf
         src.loop = true
-        src.connect(gain).connect(this.main)
+        src.connect(gain).connect(this.bed)
         src.start()
         this.music[i-12] = gain.gain
         this.targets[i-12] = -1
@@ -137,11 +174,19 @@ export class AudioRack {
       at.rolloffFactor = 0.82
       at.setPosition(x,y,z)
       src.connect(at).connect(gain)
+      gain.connect(this.hall)
     } else src.connect(gain)
     gain.connect(this.main)
     this.voices.add(src)
     src.onended = () => { this.voices.delete(src); gain.disconnect(); src.disconnect() }
     src.start()
+    if (LOUD.has(id)) this.duck()
+  }
+  duck() {
+    const g = this.bed.gain, now = this.context.currentTime
+    g.cancelScheduledValues(now)
+    g.setTargetAtTime(0.42,now,0.015)
+    g.setTargetAtTime(1,now+0.2,0.36)
   }
   fade(index, level) {
     if (!this.music[index] || this.targets[index] === level) return
@@ -161,6 +206,11 @@ export class AudioRack {
       if (this.audible) this.listen(x.input)
       const play = s[0] === S.play
       const boss = play && s[41] > 0
+      const focus = play && s[15] > 0
+      if (this.focus !== focus) {
+        this.focus = focus
+        this.veil.frequency.setTargetAtTime(focus ? CLOSED : OPEN,this.context.currentTime,0.07)
+      }
       this.fade(0,play ? 0.33 : 0.21)
       this.fade(1,boss ? 0 : music * (play ? 0.53 : 0.68))
       this.fade(2,boss ? music * 0.49 : 0)

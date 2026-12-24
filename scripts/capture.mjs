@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { root } from './build.mjs'
 import { Trace, compile, out } from '../native/check.mjs'
+import { headset } from './headset.mjs'
 import { flatInput, Action as A } from '../dist/lib/bridge.js'
 
 const previews=join(root,'assets/previews')
@@ -51,10 +52,27 @@ async function rooms() {
   trace.run(2560,1440)
   for (let id=0;id<roomCount;id++) convert(200+id,'room-'+id,1280,85)
 }
+// Empty the gun, take a charge from the bowl and hold it up beside the breech.
+async function hands() {
+  const trace=await Trace.open()
+  trace.load()
+  trace.command(A.home)
+  trace.command(A.begin,8)
+  const scene={look:[[0,-.3]],shots:[24,38,52,66,80,94],grab:[118,999],
+    gunhand:[[0,.17,1.3,-.44,0,4,8],[100,.17,1.3,-.44,0,4,8],[140,.16,1.33,-.46,.7,2.3,8]],
+    free:[[0,-.3,1.2,-.42,-.3,1.2,4],[100,-.6,1.03,-.5,-.6,.8,4],[120,-.6,1.03,-.5,-.6,.8,4],[150,-.09,1.31,-.5,.2,1.4,4]]}
+  for (let k=0;k<166;k++) {
+    headset(trace.input,scene,k,k/60,1/60)
+    trace.frame(k===165?300:0)
+  }
+  if (trace.game.status[6]!==0) throw Error('The gun should be open and empty')
+  trace.run(2560,1440)
+  convert(300,'headset',1280,87)
+}
 export async function capture() {
   await compile()
   mkdirSync(previews,{recursive:true})
   if (!process.argv.includes('--worlds')) await guns()
-  if (!process.argv.includes('--guns')) await rooms()
+  if (!process.argv.includes('--guns')) { await rooms(); await hands() }
 }
 if (process.argv[1]===fileURLToPath(import.meta.url)) await capture()

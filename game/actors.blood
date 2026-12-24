@@ -76,7 +76,7 @@ fn Puppet.new(mut w: bxr.World, a: Art, p: Piece, room: u64, contrast: bool) -> 
         // A cut stone in a brass claw. The two bright faces match its two beams.
         a.part(mut w,e,SHARD,CRYSTAL,0x7fdcff,ORIGIN,v(0.86,1.24,0.86),ry(0.4))
         a.part(mut w,e,SHARD,PANE,WHITE,ORIGIN,v(1.02,1.46,1.02),ry(1.1))
-        m.core = a.put(mut w,e,ORB,LIGHT,AQUA,ORIGIN,size(0.24))
+        m.core = a.put(mut w,e,ORB,LIGHT,0x9fdcff,ORIGIN,size(0.24))
         m.shine = a.put(mut w,e,ORB,MIST,BLUE,ORIGIN,size(1.8))
         m.dial = a.put(mut w,e,RIM,METAL,GOLD,ORIGIN,size(1.36),face())
         for side in [-1.0f32,1.0] {
@@ -232,18 +232,25 @@ fn Puppet.mechanism(mut m: Puppet, mut w: bxr.World, a: Art, p: Piece) {
     }
 }
 
-fn Art.skull(a: Art, mut w: bxr.World, at: bxr.Entity, bone: u32, eyes: u32) {
-    a.part(mut w,at,MASK,METAL,bone,ORIGIN,v(0.96,0.9,0.39))
+/// A sculpted skull. The eyes burn deep in their sockets.
+fn Art.skull(a: Art, mut w: bxr.World, at: bxr.Entity, bone: u32, eyes: u32, surface: u64 = METAL) {
+    a.part(mut w,at,MASK,METAL,IRON,v(0.0,0.0,-0.03),v(0.9,0.96,0.2))
+    a.part(mut w,at,FACE,surface,bone,v(0.0,0.0,0.03),v(1.04,1.0,1.02))
     for side in [-1.0f32,1.0] {
-        a.part(mut w,at,BEVEL,VOID,BLACK,v(0.214*side,0.056,0.207),v(0.369,0.215,0.092),rz(side*0.26))
-        a.part(mut w,at,BEVEL,LIGHT,eyes,v(0.212*side,0.05,0.262),v(0.243,0.072,0.075),rz(side*0.26))
-        a.part(mut w,at,BLADE,METAL,IRON,v(0.31*side,-0.19,0.176),v(0.19,0.41,0.13),rz(3.14159-side*0.39))
+        a.part(mut w,at,LENS,VOID,BLACK,v(0.194*side,0.045,0.142),v(0.235,0.15,0.16),rz(side*0.34))
+        a.part(mut w,at,LENS,LIGHT,eyes,v(0.186*side,0.04,0.206),v(0.15,0.056,0.07),rz(side*0.36))
+        a.part(mut w,at,HORN,METAL,IRON,v(0.33*side,-0.32,0.08),v(0.16,0.42,0.13),if side < 0.0 { rz(2.7) } else { ry(3.14159).mul(rz(2.7)) })
+        a.part(mut w,at,BLADE,VOID,BLACK,v(0.026*side,-0.105,0.262),v(0.05,0.1,0.05),rz(side*0.2))
     }
-    for j in 0..5u64 {
-        let x = (j.to_f32()-2.0)*0.073
-        a.part(mut w,at,BOX,VOID,BLACK,v(x,-0.284,0.21),v(0.033,0.317-x.abs()*0.78,0.039))
+    // Two rows of long teeth with a dark mouth behind them.
+    a.part(mut w,at,LENS,VOID,BLACK,v(0.0,-0.335,0.29),v(0.31,0.14,0.2))
+    for j in 0..6u64 {
+        let x = (j.to_f32()-2.5)*0.047
+        let z = 0.392-x*x*3.4
+        a.part(mut w,at,SPIKE,surface,bone,v(x,-0.302,z),v(0.045,0.11,0.045),rx(3.14159))
+        if j%5 != 0 { a.part(mut w,at,SPIKE,surface,bone,v(x,-0.385,z-0.012),v(0.042,0.08,0.042)) }
     }
-    a.part(mut w,at,DROP,BRIGHT,WINE,v(0.0,0.321,0.218),v(0.14,0.253,0.06))
+    a.part(mut w,at,DROP,CRYSTAL,WINE,v(0.0,0.345,0.292),v(0.13,0.2,0.05),rx(-0.55))
 }
 
 fn Puppet.plumes(mut m: Puppet, mut w: bxr.World, a: Art, s: f32, bat: bool) {
@@ -276,7 +283,7 @@ fn Puppet.enemy(mut m: Puppet, mut w: bxr.World, a: Art, k: u64, color: u32) {
     let at = a.node(mut w,e,v(0.0,0.0,0.037))
     if k == BAT {
         m.plumes(mut w,a,0.81,true)
-        a.skull(mut w,at,NICKEL,color)
+        a.skull(mut w,at,0xc79a94,color,OSSEIN)
         for side in [-1.0f32,1.0] {
             a.part(mut w,at,HORN,METAL,IRON,v(side*0.3,0.436,-0.067),v(0.35,0.61,0.16),ry(if side < 0.0 { 3.14159 } else { 0.0 }))
         }
@@ -288,7 +295,7 @@ fn Puppet.enemy(mut m: Puppet, mut w: bxr.World, a: Art, k: u64, color: u32) {
             a.part(mut w,e,BEVEL,METAL,BLACK,v(s*0.36,-0.61,-0.051),v(0.21,0.81,0.46),rz(0.41*s))
         }
     } else if k == GUARD {
-        a.skull(mut w,at,BONE,color)
+        a.skull(mut w,at,BONE,color,OSSEIN)
         a.part(mut w,e,HEX,METAL,IRON,ORIGIN,v(1.09,0.34,1.09),face())
         a.part(mut w,e,HALO,METAL,GOLD,ORIGIN,size(1.19),face())
         for y in [-1.0f32,1.0] {
@@ -307,7 +314,7 @@ fn Puppet.enemy(mut m: Puppet, mut w: bxr.World, a: Art, k: u64, color: u32) {
     }
     m.core = a.put(mut w,e,ORB,CRYSTAL,color,v(0.0,if k == TURRET { 0.0 } else { -0.29 },0.29),
         if k == TURRET { size(0.57) } else { size(0.212) })
-    m.shine = a.put(mut w,e,ORB,MIST,color,v(0.0,0.0,0.32),size(1.36))
+    m.shine = a.put(mut w,e,ORB,MIST,color,v(0.0,0.0,-0.22),size(1.9))
     for i in 0..3u64 {
         m.lights.push(a.put(mut w,e,BOX,LIGHT,color,v((i.to_f32()-1.0)*0.18,0.78,0.08),v(0.132,0.052,0.051)))
     }
@@ -323,7 +330,17 @@ fn Puppet.keeper(mut m: Puppet, mut w: bxr.World, a: Art, d: u64, color: u32) {
     a.part(mut w,skull,VISOR+d,PORCELAIN,WHITE,ORIGIN,size(if d == 1 { 1.36 } else { 1.24 }))
     a.part(mut w,skull,MASK,METAL,IRON,v(0.0,0.05,-0.112),v(0.86,1.08,0.281))
     a.part(mut w,e,MASK,CLOTH,coats[d],v(0.0,0.88,-0.323),v(1.22,1.4,0.42))
-    a.part(mut w,e,FLAG,CLOTH,coats[d],v(0.0,-0.15,-0.34),v(1.45,2.81,0.56))
+    a.part(mut w,e,FLAG,CLOTH,coats[d],v(0.0,-0.15,-0.34),v(1.45,2.81,0.4))
+    // Heavy folds hang from the collar, and bare ribs close around the heart.
+    for j in 0..7u64 {
+        let x = j.to_f32()/3.0-1.0
+        let long = 2.3-x.abs()*0.62
+        a.part(mut w,e,HEX,CLOTH,coats[d],v(x*0.63,0.42-long*0.5,-0.1-x.abs()*0.1),v(0.27,long,0.21),rz(x*0.09))
+    }
+    for j in 0..4u64 {
+        let k = j.to_f32()
+        a.part(mut w,e,RIB,OSSEIN,if d == 1 || d == 4 { trims[d] } else { 0xd8c0a6 },v(0.0,-0.42-k*0.25,0.03-k*0.03),v(1.72-k*0.2,1.1-k*0.1,0.42),rx(0.34))
+    }
     if d == 1 || d == 4 {
         m.dial = a.put(mut w,e,GEAR,METAL,trim,v(0.0,0.73,-0.69),v(2.24,2.24,0.23))
         a.part(mut w,e,HALO,LIGHT,AMBER,v(0.0,0.71,-0.49),size(1.63),face())
@@ -359,7 +376,8 @@ fn Puppet.keeper(mut m: Puppet, mut w: bxr.World, a: Art, d: u64, color: u32) {
     a.part(mut w,e,ROD,METAL,BLACK,ORIGIN,v(1.11,0.41,1.11),face())
     a.part(mut w,e,RIM,METAL,trim,v(0.0,0.0,0.19),size(1.05),face())
     m.core = a.put(mut w,e,LENS,CRYSTAL,color,v(0.0,0.0,0.156),v(0.87,0.87,0.61))
-    a.part(mut w,e,DROP,LIGHT,WHITE,v(0.0,0.0,0.47),v(0.38,0.54,0.071))
+    a.part(mut w,e,DROP,VOID,BLACK,v(0.0,0.0,0.43),v(0.43,0.62,0.07))
+    a.part(mut w,e,DROP,BRIGHT,0xffd9b8,v(0.0,-0.012,0.462),v(0.23,0.41,0.05))
     m.shine = a.put(mut w,e,ORB,MIST,color,v(0.0,0.0,0.46),size(2.59))
     // Breakable brass teeth. Three groups, one per phase, with a gap between.
     let span = 3u64+d
@@ -459,7 +477,7 @@ fn Puppet.step(mut m: Puppet, mut w: bxr.World, p: Piece, r: Run, time: f32, con
         let on = p.lit || r.arena.grabbed != NONE && p.kind == WEIGHT && p.pos == r.arena.pieces[r.arena.grabbed].pos
         let tint = if p.goal() {
             if shielded { BLUE } else if contrast { 0xff6e0d } else { RED }
-        } else if on || k == PRISM { AQUA } else { AMBER }
+        } else if k == PRISM { 0x9fdcff } else if on { AQUA } else { AMBER }
         w.set_color(m.core,ink(if p.flash > 0.0 { WHITE } else { tint }))
         if m.shine.gen != 0 {
             w.set_color(m.shine,ink(if p.enemy() && p.delay < 0.64 { AMBER } else { tint }))

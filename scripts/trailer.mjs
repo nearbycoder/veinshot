@@ -6,13 +6,13 @@ import {mkdirSync,rmSync,statSync} from 'node:fs'
 import {Trace,compile,out} from '../native/check.mjs'
 import {flatInput,Action as A,State as S} from '../dist/lib/bridge.js'
 import * as abi from '../dist/xr/host/abi.js'
+import {headset,smooth} from './headset.mjs'
 import {root} from './build.mjs'
 
 const fps=30, width=2304, height=1296
 const scratch=join(out,'play.rgba'), mix=join(out,'mix.f32')
 const film=join(root,'assets/trailer.mp4')
 const fixed={x:0,y:1.55,z:0,pitch:.096,tanY:.456}
-const smooth=x=>Math.max(0,Math.min(1,x))**2*(3-2*Math.max(0,Math.min(1,x)))
 const dolly=(from,to)=>t=>Object.fromEntries(Object.keys(from).map(key=>[key,from[key]+(to[key]-from[key])*t]))
 const intro=dolly({x:-.46,y:1.04,z:.58,pitch:.249,tanY:.487},{x:0,y:1.55,z:-.1,pitch:.095,tanY:.405})
 const glide=dolly({x:.35,y:1.42,z:0,pitch:.085,tanY:.489},{x:-.29,y:1.69,z:-.36,pitch:.116,tanY:.417})
@@ -25,12 +25,16 @@ const scenes=[
   {room:0,frames:95,camera:intro,from:59,cues:[[0,-3.9,1.124,8],[65,-2.15,1.88,6.5,2],[84,0,3.13,7.3,2],[94,2.15,1.88,6.5]]},
   {room:1,gun:2,frames:65,camera:glide,cues:[[0,-.78,1.27,6.8],[15,-2.25,2.45,7.5,2],[39,2.25,2.45,7.5,2],[57,0,1.12,6.4,2]]},
   {room:2,frames:83,cues:[[0,-.31,2.46,7],[10,-3.05,1.31,6.8,2],[26,3.05,1.31,6.8,2],[47,1.35,2.31,8.9,2],[61,0,3.4,8.9,2],[75,-1.35,2.31,8.9,2]]},
+  {room:0,frames:112,lead:66,vr:true,shots:[-60,-50,-40,-30,-20,-10,66,83,100],grab:[21,46],
+    look:[[0,-.4],[40,-.36],[62,-.13]],
+    gunhand:[[-66,.17,1.29,-.42,0,5,8],[0,.17,1.29,-.42,.6,2.2,8],[46,.15,1.31,-.42,.5,2,8],[62,.16,1.3,-.44,-2.15,1.88,6.5],[69,.16,1.3,-.44,-2.15,1.88,6.5],[80,.16,1.3,-.44,0,3.13,7.3],[86,.16,1.3,-.44,0,3.13,7.3],[97,.16,1.3,-.44,2.15,1.88,6.5]],
+    free:[[0,-.3,1.2,-.42,-.3,1.2,4],[16,-.6,1.03,-.5,-.6,.8,4],[23,-.6,1.03,-.5,-.6,.8,4],[43,.12,1.31,-.47,.4,1.4,4],[48,.12,1.31,-.47,.4,1.4,4],[62,-.27,1.17,-.43,-.2,1.2,4]]},
   {room:7,gun:7,frames:103,camera:glide,cues:[[0,-.47,2.28,5.8],[13,-2.35,1.25,5.8,47],[18,-2.35,1.25,5.8],[36,-.29,1.87,5.8],[53,2.35,1.25,5.8],[62,2.35,1.25,5.8],[76,1.52,2.81,8.5,2],[93,0,3.92,8.5,2]]},
   {room:18,frames:85,cues:[[0,.55,1.94,6.5],[12,-2.7,1.68,6.5],[24,-2.7,1.68,6.5,2],[54,2.7,1.68,6.5,2],[76,0,1.17,6.9,2]]},
   {room:12,gun:3,frames:94,cues:[[0,-2.3,2.5,6.8],[17,0,1.14,6.8,2],[31,-2.7,1.14,6.8,2],[49,2.7,1.14,6.8,2],[68,2.18,3.26,8.7,2],[78,0,3.26,8.7,2],[86,-2.18,3.26,8.7,2]]},
   {room:8,gun:1,frames:74,camera:glide,cues:[[0,1.6,1.54,7.5],[11,2.24,3.75,7.5,2],[34,-2.24,3.75,7.5,2],[54,-2.4,1.05,7.5]]},
   {room:3,gun:4,frames:44,camera:glide,cues:[[0,3.3,2.5,7.5],[12,1.1,1.5,7.5,1],[39,-1.1,1.5,7.5]]},
-  {room:14,gun:5,frames:61,camera:glide,cues:[[0,-3.1,1.34,7.5],[8,0,2.53,7.5,2],[23,3.19,2.54,7.88,2],[38,3.12,2.77,7.89,2]]},
+  {room:14,gun:5,frames:61,lead:78,camera:glide,cues:[[0,-3.1,1.34,7.5],[8,0,2.53,7.5,2],[23,3.19,2.54,7.88,2],[38,3.12,2.77,7.89,2]]},
   {room:5,frames:82,camera:glide,cues:[[0,0,2.59,9.2],[9,2.57,2.71,8.4,2],[23,-2.49,2.1,8.4,2],[39,0,2.59,9.21,19]]},
   {room:11,frames:34,camera:vault,from:50},
   {room:17,frames:43,camera:boss,from:50},
@@ -65,10 +69,17 @@ async function record(check=false) {
     t.command(A.back)
     t.command(A.begin,scene.room)
     let work=[],grab=0
+    // A new room fades up from black. Let that pass unseen, so cuts stay sharp.
+    for (let k=-(scene.lead??(index?16:0));k<0;k++) {
+      if (scene.vr) headset(t.input,scene,k,(index+k)/fps,1/fps)
+      else flatInput(t.input,16/9,{...point(scene.cues||[[0,0,2.6,8]],0,scene.camera?scene.camera(0):fixed),down:false},(index+k)/fps,1/fps,false,scene.camera?scene.camera(0):fixed)
+      t.frame(0)
+    }
     for (let k=0;k<scene.frames;k++) {
       const camera=scene.camera?scene.camera(k/scene.frames):fixed
       const hand=point(scene.cues||[[0,0,2.6,8]],k,camera)
-      flatInput(t.input,16/9,hand,index/fps,1/fps,false,camera)
+      if (scene.vr) headset(t.input,scene,k,index/fps,1/fps)
+      else flatInput(t.input,16/9,hand,index/fps,1/fps,false,camera)
       if (k<(scene.from||0)) t.input.fill(0,abi.IN_HANDS,abi.IN_POINTERS)
       t.frame(++index)
       const {x,status:s}=t.game
@@ -96,11 +107,12 @@ function encode(){
   const filters=[
     '[0:v]vflip,scale=1536:864:flags=lanczos,setsar=1,format=yuv444p,fade=t=in:d=0.75',
     'vignette=angle=0.47:eval=init',
-    "drawbox=x=48:y=707:w=6:h=58:color=0xff2039:t=fill:enable='between(t,0.5,2.1)+between(t,8.4,11.2)+between(t,12,14)+between(t,24.9,28.2)'",
+    "drawbox=x=48:y=707:w=6:h=58:color=0xff2039:t=fill:enable='between(t,0.5,2.1)+between(t,8.5,11.3)+between(t,12.1,14.9)+between(t,15.7,17.7)+between(t,28.6,31.9)'",
     caption('THE BLOOD TITHE ENDS TONIGHT',.5,2.1,711),
-    caption('MOVE THE MACHINERY',8.4,11.2,711),
-    caption('BANK THE IMPOSSIBLE SHOT',12,14,711),
-    caption('SIX KEEPERS. ONE CITY.',24.9,28.2,711),
+    caption('LOAD IT BY HAND IN VR',8.5,11.3,711),
+    caption('MOVE THE MACHINERY',12.1,14.9,711),
+    caption('BANK THE IMPOSSIBLE SHOT',15.7,17.7,711),
+    caption('SIX KEEPERS. ONE CITY.',28.6,31.9,711),
     "drawbox=color=0x08060a@0.89:t=fill:enable='gte(t,"+end+")'[scene]",
   ].join(',')
   const logo="[2:v]format=rgba,scale=820:-2[title];[scene][title]overlay=x=(main_w-overlay_w)/2:y=(main_h-overlay_h)/2-37:enable='gte(t,"+end+")',"+

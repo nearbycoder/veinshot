@@ -7,8 +7,10 @@ struct Gun {
     drum: bxr.Entity = ROOT
     slide: bxr.Entity = ROOT
     hand: bxr.Entity = ROOT
+    glove: Glove = Glove {}
     flare: bxr.Entity = ROOT
     shells: Vec<bxr.Entity> = []
+    sparks: Vec<bxr.Entity> = []
     index: u64 = NONE
     left: bool = false
     muzzle: math.Vec3 = ORIGIN
@@ -121,11 +123,11 @@ fn Gun.equip(mut g: Gun, mut w: bxr.World, a: Art, id: u64, left: bool) {
         a.part(mut w,mount,BEVEL,METAL,IRON,v(0.013*s,0.05,0.073),v(0.013,0.015,0.018))
         a.part(mut w,mount,BOX,LIGHT,tint,v(0.011*s,0.052,0.083),v(0.006,0.005,0.003))
         a.part(mut w,mount,BEVEL,GILT,trim,v(0.023*s,0.004,0.064),v(0.014,0.068,0.049))
-        a.part(mut w,mount,DROP,BRIGHT,tint,v(0.032*s,0.006,0.065),v(0.016,0.028,0.004),grip)
+        a.part(mut w,mount,DROP,CRYSTAL,tint,v(0.032*s,0.006,0.065),v(0.016,0.028,0.004),grip)
     }
     a.part(mut w,mount,BEVEL,METAL,IRON,v(0.0,0.0,0.071),v(0.043,0.063,0.046))
     a.part(mut w,mount,BEVEL,GILT,BRASS,v(0.0,0.0,0.095),v(0.041,0.053,0.006))
-    a.part(mut w,mount,DROP,BRIGHT,tint,v(0.0,0.0,0.1),v(0.015,0.025,0.004))
+    a.part(mut w,mount,DROP,CRYSTAL,tint,v(0.0,0.0,0.1),v(0.015,0.025,0.004))
     if id == VESPER || id == ECHO || id == MORTAR {
         let radius: f32 = if id == MORTAR { 0.055 } else { 0.038 }
         a.part(mut w,drum,ROD,METAL,IRON,ORIGIN,v(1.68*radius,0.104,1.68*radius),face())
@@ -136,7 +138,7 @@ fn Gun.equip(mut g: Gun, mut w: bxr.World, a: Art, id: u64, left: bool) {
             let turn = rz(i.to_f32()*1.047198)
             let p = turn.mul_vec3(v(0.0,0.72*radius,0.0))
             a.part(mut w,drum,ROD,METAL,BLACK,p,v(0.6*radius,0.096,0.6*radius),face())
-            let cap = a.put(mut w,drum,ROD,CRYSTAL,tint,p.scale(1.13),v(0.48*radius,0.075,0.48*radius),face())
+            let cap = a.put(mut w,drum,ROD,VIAL,tint,p.scale(1.13),v(0.48*radius,0.075,0.48*radius),face())
             g.shells.push(cap)
             a.part(mut w,drum,ROD,METAL,GOLD,p.add(v(0.0,0.0,0.054)),v(radius*0.44,0.004,radius*0.44),face())
             let rib = turn.mul_vec3(v(0.49*radius,0.84*radius,0.0))
@@ -149,7 +151,7 @@ fn Gun.equip(mut g: Gun, mut w: bxr.World, a: Art, id: u64, left: bool) {
             for j in 0..4u64 {
                 let pos = v(0.038*side,0.0,-0.043+j.to_f32()*0.025)
                 a.part(mut w,drum,BEVEL,METAL,BLACK,pos,v(0.006,0.051,0.021),rx(0.24))
-                g.shells.push(a.put(mut w,drum,BEVEL,CRYSTAL,tint,pos,v(0.008,0.041,0.012),rx(0.24)))
+                g.shells.push(a.put(mut w,drum,BEVEL,VIAL,tint,pos,v(0.008,0.041,0.012),rx(0.24)))
             }
         }
     }
@@ -162,7 +164,7 @@ fn Gun.equip(mut g: Gun, mut w: bxr.World, a: Art, id: u64, left: bool) {
     } else if id == MORTAR {
         barrel(mut w,a,mount,v(0.0,0.0,center),length,0.103,trim,tint)
         a.part(mut w,mount,GEAR,METAL,IRON,v(0.0,0.0,center-0.027),v(0.139,0.139,0.042))
-        a.part(mut w,mount,ROD,CRYSTAL,tint,v(0.0,-0.003,center),v(0.11,0.038,0.11),face())
+        a.part(mut w,mount,ROD,VIAL,tint,v(0.0,-0.003,center),v(0.11,0.038,0.11),face())
     } else {
         barrel(mut w,a,mount,v(0.0,0.01,center),length,if id == HORNET { 0.031 } else { 0.044 },trim,tint)
         a.part(mut w,mount,BEVEL,METAL,plate,v(0.0,0.025,center),v(0.038,0.033,length))
@@ -223,7 +225,7 @@ fn Gun.equip(mut g: Gun, mut w: bxr.World, a: Art, id: u64, left: bool) {
             }
         } else if id == STITCH {
             let p = v(side*0.027,-0.016,center-0.03)
-            a.part(mut w,mount,ROD,CRYSTAL,tint,p,v(0.017,length*0.62,0.017),face())
+            a.part(mut w,mount,ROD,VIAL,tint,p,v(0.017,length*0.62,0.017),face())
             a.part(mut w,mount,SPIKE,METAL,NICKEL,p.add(v(0.0,0.0,-length*0.44)),v(0.021,0.11,0.021),rx(-1.57))
         } else if id == MORTAR {
             let p = v(side*0.038,-0.023,center)
@@ -259,13 +261,17 @@ fn Gun.equip(mut g: Gun, mut w: bxr.World, a: Art, id: u64, left: bool) {
         }
     }
     g.flare = a.node(mut w,mount,v(0.0,0.011,-g.length+0.014))
-    a.part(mut w,g.flare,ORB,MIST,AMBER,ORIGIN,size(0.41))
-    for i in 0..6u64 {
-        let q = rz(i.to_f32()*1.047198)
-        a.part(mut w,g.flare,SPIKE,LIGHT,if i%2 == 1 { GOLD } else { AMBER },q.mul_vec3(v(0.0,0.039,0.0)),v(0.034,0.12,0.041),q.mul(rx(-0.49)))
+    // One star facing back at the player and two crossed tongues along the bore.
+    let burn: u32 = if id == VESPER || id == CHOIR || id == HORNET || id == MORTAR { 0xff4a10 } else { tint }
+    let wide = (if id == MORTAR || id == CHOIR { 0.42f32 } else if id == HORNET { 0.2 } else { 0.3 })
+    g.sparks.clear()
+    g.sparks.push(a.put(mut w,g.flare,SHEET,FLASH,burn,v(0.0,0.0,-0.02),size(wide)))
+    for i in 0..2u64 {
+        g.sparks.push(a.put(mut w,g.flare,SHEET,FLASH,burn,v(0.0,0.0,-wide*0.4),v(wide*1.7,wide*0.62,1.0),rz(i.to_f32()*1.5708).mul(rx(1.5708)).mul(rz(1.5708))))
     }
     g.hand = a.node(mut w,root)
-    glove(mut w,a,g.hand,if left { -1.0 } else { 1.0 })
+    g.glove = glove(mut w,a,g.hand,if left { -1.0 } else { 1.0 })
+    g.glove.pose(mut w,1.0,0.0,true)
 }
 
 priv fn barrel(mut w: bxr.World, a: Art, e: bxr.Entity, at: math.Vec3, len: f32, diameter: f32, trim: u32, color: u32) {
@@ -279,18 +285,73 @@ priv fn barrel(mut w: bxr.World, a: Art, e: bxr.Entity, at: math.Vec3, len: f32,
     a.part(mut w,e,ROD,VOID,BLACK,at.add(v(0.0,0.0,-len*0.5-0.004)),v(d*0.81,0.006,d*0.81),face())
 }
 
-fn glove(mut w: bxr.World, a: Art, e: bxr.Entity, side: f32) {
-    a.part(mut w,e,BEVEL,LEATHER,BLACK,v(0.025*side,-0.037,0.024),v(0.058,0.099,0.098),rx(-0.12))
-    for i in 0..3u64 {
-        let p = v(0.0,-0.02-i.to_f32()*0.022,-0.032+i.to_f32()*0.008)
-        a.part(mut w,e,BEVEL,LEATHER,BLACK,p,v(0.091,0.021,0.031))
-        a.part(mut w,e,BEVEL,METAL,IRON,p.add(v(0.032*side,0.0,-0.012)),v(0.034,0.019,0.016))
+/// A plated gauntlet. The knuckles stand at the front of the palm, thumb side
+/// up, so fingers flex inwards about the vertical and close round a pistol grip.
+struct Glove {
+    /// Four fingers from index to small, three joints each, then the thumb's two.
+    joints: Vec<bxr.Entity> = []
+    side: f32 = 1.0
+    curl: f32 = 0.0
+}
+
+fn glove(mut w: bxr.World, a: Art, e: bxr.Entity, side: f32) -> Glove {
+    let h = Glove { side }
+    a.part(mut w,e,PALM,LEATHER,BLACK,v(0.038*side,-0.034,0.03),v(0.03*side.abs(),0.084,0.096),rx(-0.16).mul(ry(-0.1*side)))
+    // A plate over the back of the hand, with a drop of blood set in it.
+    a.part(mut w,e,PALM,METAL,IRON,v(0.047*side,-0.032,0.027),v(0.021,0.066,0.075),rx(-0.16).mul(ry(-0.1*side)))
+    a.part(mut w,e,DROP,CRYSTAL,RED,v(0.057*side,-0.03,0.026),v(0.02,0.024,0.006),ry(1.5708*side))
+    for i in 0..4u64 {
+        let fi = i.to_f32()
+        let len = [0.94f32,1.04,0.98,0.8][i]
+        let thick = [0.0195f32,0.0205,0.0195,0.0175][i]
+        let parent = a.node(mut w,e,v((0.041-0.002*(fi-1.0).abs())*side,0.002-fi*0.0205,-0.017+fi*0.0045))
+        let bones = [0.043f32*len,0.028*len,0.021*len]
+        for j in 0..3u64 {
+            if j > 0 { parent = a.node(mut w,parent,v(0.0,0.0,-bones[j-1])) }
+            h.joints.push(parent)
+            let t = thick*(1.0-j.to_f32()*0.07)
+            a.part(mut w,parent,PHALANX,LEATHER,BLACK,ORIGIN,v(t,t,bones[j]))
+            if j < 2 {
+                // Overlapping lames ride on the outside of the finger.
+                a.part(mut w,parent,PHALANX,METAL,if j == 0 { IRON } else { 0x1b1a22 },v(0.0036*side,0.0,-bones[j]*0.1),v(t*0.93,t*0.86,bones[j]*0.62))
+            }
+        }
+        a.part(mut w,h.joints[i*3],ORB,GILT,BRASS,v(0.0055*side,0.0,0.002),v(0.013,0.0145,0.0145))
     }
-    a.part(mut w,e,BEVEL,LEATHER,BLACK,v(0.026*side,0.001,-0.038),v(0.021,0.023,0.09))
-    a.part(mut w,e,BEVEL,LEATHER,BLACK,v(-0.026*side,-0.023,0.026),v(0.026,0.038,0.095),rx(0.32))
-    a.part(mut w,e,ROD,LEATHER,BLACK,v(0.014*side,-0.09,0.138),v(0.095,0.25,0.095),rx(-1.14))
-    a.part(mut w,e,HEX,GILT,BRASS,v(0.014*side,-0.066,0.084),v(0.103,0.049,0.103),rx(-1.14))
-    a.part(mut w,e,HEX,CLOTH,WINE,v(0.014*side,-0.113,0.174),v(0.12,0.127,0.12),rx(-1.14))
+    let base = a.node(mut w,e,v(0.014*side,-0.002,0.056))
+    h.joints.push(base)
+    a.part(mut w,base,PHALANX,LEATHER,BLACK,ORIGIN,v(0.027,0.027,0.043))
+    let tip = a.node(mut w,base,v(0.0,0.0,-0.043))
+    h.joints.push(tip)
+    a.part(mut w,tip,PHALANX,LEATHER,BLACK,ORIGIN,v(0.0205,0.0205,0.032))
+    a.part(mut w,tip,PHALANX,METAL,IRON,v(0.0,0.004,-0.002),v(0.018,0.018,0.018))
+    // Sleeve, cuff and two gilt bands along the forearm.
+    let arm = rx(0.43)
+    let along = v(0.0,-0.4169,0.909)
+    let wrist = v(0.022*side,-0.05,0.082)
+    a.part(mut w,e,ROD,CLOTH,WINE,wrist.add(along.scale(0.11)),v(0.081,0.15,0.081),arm.mul(face()))
+    a.part(mut w,e,PHALANX,LEATHER,BLACK,wrist.add(along.scale(0.022)),v(0.056,0.066,0.052),arm)
+    a.part(mut w,e,BRACER,METAL,0x121117,wrist.add(along.scale(0.055)),v(0.112,0.112,0.118),arm)
+    for at in [0.013f32,0.111] {
+        let d: f32 = if at < 0.05 { 0.092 } else { 0.121 }
+        a.part(mut w,e,RIM,GILT,GOLD,wrist.add(along.scale(at)),v(d,0.13,d),arm.mul(face()))
+    }
+    h
+}
+
+/// Close the fingers by an amount from open to shut. `trigger` pulls the index
+/// finger alone. Angles are the flex of each joint in radians.
+fn Glove.pose(h: Glove, mut w: bxr.World, close: f32, trigger: f32, grip: bool) {
+    for i in 0..4u64 {
+        let fi = i.to_f32()
+        let k = if i == 0 && grip { trigger } else { close }
+        let open = if i == 0 && grip { [0.16f32,0.5,0.3] } else if grip { [0.95f32,1.28,0.8] } else { [0.18f32+fi*0.1,0.3+fi*0.09,0.2+fi*0.05] }
+        let shut = if i == 0 && grip { [0.3f32,1.0,0.5] } else if grip { [0.95f32,1.28,0.8] } else { [0.56f32+fi*0.09,0.8+fi*0.12,0.55+fi*0.1] }
+        for j in 0..3u64 { w.set_rot(h.joints[i*3+j],ry((open[j]+(shut[j]-open[j])*k)*h.side)) }
+    }
+    let inward: f32 = if grip { 0.86 } else { 0.62+0.1*close }
+    w.set_rot(h.joints[12],ry(inward*h.side).mul(rx(if grip { 0.1 } else { 0.24-0.24*close })))
+    w.set_rot(h.joints[13],ry((if grip { -0.72f32 } else { -0.5+0.1*close })*h.side))
 }
 
 fn Gun.show(mut g: Gun, mut w: bxr.World, a: Art, r: Run, p: Profile, head: bxr.input.Pose,
@@ -364,6 +425,7 @@ fn Gun.show(mut g: Gun, mut w: bxr.World, a: Art, r: Run, p: Profile, head: bxr.
     w.set_pos(g.slide,v(0.0,0.059,-0.058+back*0.55-slam*0.011).add(action))
     w.set_rot(g.slide,hinge)
     w.set_shown(g.hand,!viewer)
+    if !viewer { g.glove.pose(mut w,1.0,std.f32.min(1.0,std.f32.max(0.0,r.recoil)*1.6),true) }
     let revolver = r.gun == VESPER || r.gun == MORTAR || r.gun == ECHO
     w.set_pos(g.drum,if revolver { v(-mirror*load*0.082,-0.012*load,0.0) }
         else if r.gun == HORNET || r.gun == ARC { v(0.0,-load*0.126,0.0) }
@@ -376,7 +438,9 @@ fn Gun.show(mut g: Gun, mut w: bxr.World, a: Art, r: Run, p: Profile, head: bxr.
         let scale = if revolver { 6u64 } else { 4u64 }
         w.set_shown(g.shells[i],viewer || n*capacity < r.rounds*scale)
     }
-    w.set_shown(g.flare,!viewer && blend && r.recoil > 0.70)
+    let lit = !viewer && blend && r.recoil > 0.70
+    w.set_shown(g.flare,lit)
+    if lit { for i in 0..g.sparks.len() { w.set_param(g.sparks[i],(r.attempts*3+i).to_f32()) } }
     g.muzzle = pos.add(rot.mul_vec3(v(0.0,0.071,-g.length-0.03).scale(distance)))
     g.breech = pos.add(rot.mul_vec3(v(0.0,0.052,-0.052).scale(distance)))
     if tally {

@@ -122,6 +122,8 @@ html:has(dialog[open]){overflow:hidden}
   width:clamp(4rem,6.4vw,7.1rem);aspect-ratio:1;border:1.5px solid #fff;border-radius:50%;font-size:1.64rem;
   background:#0a090ba3;transition:background-color .22s}
 .film:hover .play-glyph{background-color:var(--accent);border-color:var(--accent)}
+.in-hand{grid-template-columns:1fr 1.35fr;padding-top:0;scroll-margin-top:7.5rem}
+.in-hand .window{aspect-ratio:16/9;margin:0}
 .film-label{position:absolute;bottom:1.75rem;left:2.1rem;right:2.1rem;display:flex;align-items:center;justify-content:space-between}
 .brief>.copy,.guide>.copy,.guide>div>.copy{margin-top:1.6rem;max-width:30em;color:#efe9e2;font-size:clamp(1.08rem,1.36vw,1.42rem)}
 .highlights{list-style:none;margin-top:1.7rem;display:grid;gap:1.16rem}
@@ -251,6 +253,7 @@ dialog :is(video,img){width:100%;height:auto;display:block;aspect-ratio:16/9}
   .cta .btn{min-width:10.65rem}
   .gameplay,.guide{gap:4.6vw}
   .gameplay{grid-template-columns:1.16fr 1fr}
+  .in-hand{grid-template-columns:1fr 1.16fr}
   .film{aspect-ratio:1.29}
   .bench{gap:3.4%}
   .atlas{gap:3.5%}
@@ -379,6 +382,7 @@ dialog :is(video,img){width:100%;height:auto;display:block;aspect-ratio:16/9}
   .arsenal .section-head .display{font-size:clamp(1.85rem,8.7vw,3.7rem)}
   .chapter .section-head{gap:.62rem;margin-bottom:1.8rem}
   .gameplay{padding-top:3.7rem;gap:1.95rem}
+  .in-hand{padding-top:0}
   .brief>.copy,.guide>div>.copy{font-size:1.01rem;margin-top:1rem}
   .highlights p,.copy{font-size:.96rem}
   .film-label{left:1.12rem;right:1.12rem;bottom:1rem;font-size:.58rem}

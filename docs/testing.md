@@ -9,7 +9,7 @@ Run commands from the repository root after [installing the toolchain](../README
 | `npm test` | Blood type checking, unit and integration cases, a release web build, WASM interface, WebXR host tests, content, asset and link checks |
 | `BLOOD_NO_VERDICT_CACHE=1 blood test game` | Rerun Blood simulations without cached test results |
 | `npm run e2e` | Chromium, real pointer and touch events, a simulated Quest 3 WebXR session using IWER with pose loss and recovery, the website, both galleries, playback, captions, early taps, sound, saved gift choices, a mirror route, a weight puzzle and offline reload |
-| `npm run native:test` | 2,000 native vs WASM HUD snapshots, offscreen GLES readbacks, left and right views, listener movement and mute |
+| `npm run native:test` | 2,000 native vs WASM HUD snapshots, offscreen GLES readbacks, left and right views, listener movement, hall reverb, Focus filter and mute |
 | `npm run perf` | Two warmed tours, draw-list sizes and timings for 3,564 measured frames each in flat and simulated stereo modes |
 | `npm run perf:gles` | Optional Linux two-pass GLES benchmark covering every room, with GPU completion fences |
 | `npm run openxr:test` | Optional [OpenXR session check](native.md#openxr-session-check) on Linux with Monado and the simulated device driver |
@@ -37,8 +37,12 @@ A Linux development run on an AMD Ryzen 9 8945HS, Node 26.10.0, Blood 0.0.19, re
 
 | Sample | Frame p50 | p95 | p99 | Peak draw groups | Peak triangles | WASM memory after both tours |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Flat | 0.071 ms | 0.079 ms | 0.085 ms | 61 | 82,262 | 3.625 MiB |
-| Stereo | 0.045 ms | 0.052 ms | 0.057 ms | 70 | 96,556 | 3.625 MiB |
+| Flat | 0.079 ms | 0.094 ms | 0.104 ms | 66 | 96,104 | 3.938 MiB |
+| Stereo | 0.052 ms | 0.059 ms | 0.067 ms | 83 | 121,482 | 3.938 MiB |
+| v1.0.0, flat | 0.071 ms | 0.081 ms | 0.107 ms | 61 | 82,262 | 3.625 MiB |
+| v1.0.0, stereo | 0.046 ms | 0.054 ms | 0.066 ms | 70 | 96,556 | 3.625 MiB |
+
+These are the middle of three runs, alternating the two builds. The unit tests fail above 99 draw groups, 1,699 instances or 134,999 triangles.
 
 Use `/play/?go=campaign&stats` for the browser's diagnostic overlay. It shows the observed animation callback rate, draw groups, triangles and module memory on the page. The headset compositor may report different rates. Use runtime profiling tools for device measurements.
 
@@ -46,7 +50,14 @@ Use `/play/?go=campaign&stats` for the browser's diagnostic overlay. It shows th
 
 After the [native prerequisites](native.md#linux-replay), run `npm run perf:gles`. The default is 36 measured frames per room after eight warm-up frames, at 1,440 square pixels per eye. The replay includes shots and advances Keeper rooms to the opening volley. Every simulation sample is checked against the web module. The timing starts after simulation and ends when both single-sample GPU passes finish. Each eye reuses the same offscreen buffer and waits for GL completion. Full raw timings are in `.work/native/pairs.csv` with room numbers from 1 to 36. The number 99 identifies warm-up samples.
 
-A longer `EYE_SIZE=2048 EYE_FRAMES=96 npm run perf:gles` pass on the Linux Radeon 780M produced 3,456 measured stereo pairs at 2,048 × 2,048 per eye. Median render time was 3.958 ms, p95 was 6.563 ms and p99 was 7.129 ms. This is a local regression baseline. It excludes headset composition, audio, hardware tracking, mobile thermal limits and the mobile multiview path. Do not convert the numbers to a predicted Quest frame rate.
+Other programs on a shared GPU stretch these times, so one run cannot compare two builds. The comparison below alternates the builds five times at `EYE_SIZE=2048 EYE_FRAMES=10` on a Linux Radeon 780M, giving 1,800 stereo pairs each. It takes each chamber's tenth percentile, which other work rarely touches, and averages the 36 chambers.
+
+| Build | Mean of chambers | Slowest chamber |
+| --- | ---: | ---: |
+| v1.0.0 | 3.60 ms | 4.05 ms |
+| Current | 3.63 ms | 4.33 ms |
+
+This is a local regression baseline. It excludes headset composition, audio, hardware tracking, mobile thermal limits and the mobile multiview path. Do not convert the numbers to a predicted Quest frame rate.
 
 ## Physical device checklist
 
