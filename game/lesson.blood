@@ -16,14 +16,12 @@ priv fn lesson_room(step: u64) -> Arena {
             for i in 0..3u64 {
                 let x = -1.7+1.7*i.to_f32()
                 a.set(KEG,x,1.18,6.6)
-                a.set(HEART,x,2.42,6.9)
+                a.set(BANK,x,2.42,6.9)
             }
         }
         5 => { a.weight(-1.55,1.25,1.55,1.85) }
         _ => {
             let i = a.add(TURRET,0.0,2.38,8.2)
-            a.pieces[i].hp = 99
-            a.pieces[i].full = 99
             a.pieces[i].delay = 1.4
         }
     }
@@ -56,7 +54,7 @@ fn lesson_text(step: u64, way: u64) -> str {
             _ => "Empty. With your other hand, pinch a blood charge from the bowl. Touch it to the gun."
         }
         3 => "A blue shield stops a straight shot. Shoot the mirror and follow the line."
-        4 => "Barrels set each other off. Clear all three eyes with one shot."
+        4 => "Barrels set each other off. Blast all three shields with one shot."
         5 => match way {
             0 => "Hold on the brass weight, drag it to the ring and let go."
             1 => "Point at the brass weight and hold grip. Carry it to the ring and let go."
@@ -70,6 +68,14 @@ fn lesson_text(step: u64, way: u64) -> str {
 fn Run.way(r: Run) -> u64 { if !r.hands { 0 } else if r.bare { 2 } else { 1 } }
 
 fn Run.hint(r: Run) -> str { if r.lesson > 0 { lesson_text(r.lesson,r.way()) } else { chapter(r.room).hint } }
+
+/// Load, Carry and Defend have one task each, regardless of the target count.
+fn Run.left(r: Run) -> u64 {
+    if r.lesson == 2 || r.lesson == 5 || r.lesson == 6 {
+        return if r.lesson_wait > 0.0 { 0 } else { 1 }
+    }
+    r.arena.left()
+}
 
 fn Run.teach(mut r: Run, p: Profile) {
     r.mode = CAMPAIGN
@@ -95,6 +101,10 @@ priv fn Run.scene(mut r: Run, step: u64) {
     r.began = step == 6
     r.message_time = 0.0
     r.rounds = if step == 2 { 0 } else { r.mag() }
+    r.ready = 0.0
+    r.fired_since_load = 0
+    r.charge = 0.0
+    r.echoes = [Echo {}; 3]
     r.reloading = 0.0
 }
 

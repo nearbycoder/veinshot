@@ -37,6 +37,8 @@ The game keeps pools for beams, bolts, shards, smoke, bloodstains, spent brass, 
 
 The [communion rail](../game/rail.blood) holds the in-play controls in XR: a rack of owned guns, a bowl of charges and four keys. The [lesson](../game/lesson.blood) advances only on the state it asks for, never on a timer. [Dares](../game/dares.blood) are pure checks over the counters a run already keeps.
 
+Veinshot chooses the active gun hand before testing touches on the rail. Losing that hand, changing input source or inserting a charge cancels held fire, buffered shots and lance heat. A returning controller must first report a released trigger. During practice the HUD counts the remaining and total tasks in fields 11 and 12. Loading, carrying and defending each count as one task. Scored rooms still report target counts.
+
 ## Host extensions and storage
 
 The engine's baseline ABI remains intact. Veinshot adds `bxr_action`, `bxr_status`, `bxr_save`, `bxr_load` and `bxr_label`. Commands and status fields are defined in [commands](../game/commands.blood) and [exports](../game/exports.blood). The host reads 72 floats for HUD and presentation. It fetches the 128-word unsigned profile only after the revision changes. The scratch buffer is borrowed between frame operations.

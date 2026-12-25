@@ -386,6 +386,10 @@ test "a dropped charge loads nothing and one tracked hand can still dip the gun 
     assert !g.desk.rail.holding && g.run.rounds == 0
     // The firing hand sits at (0.15,1.31,-0.175). Bring the bowl to it.
     g.desk.rail.bowl = v(0.15,1.29,-0.2)
+    for i in 0..14u64 { vr_frame(mut w,mut g,rest,false) }
+    vr_frame(mut w,mut g,rest,false,false,1.55,1,0.0,0.0,false,away)
+    for i in 0..6u64 { vr_frame(mut w,mut g,rest,false) }
+    assert g.run.rounds == 0 && g.run.loads == 0
     for i in 0..24u64 { vr_frame(mut w,mut g,rest,false) }
     assert g.run.rounds == 6 && g.run.loads == 1
 }
@@ -437,4 +441,135 @@ test "reach and rail height move the shelf, and survive a save beside the lesson
     let old = Profile.decode(data)
     assert old.options[OPT_REACH] == 0 && old.options[OPT_RAIL] == 0 && !old.taught
     assert old.relics[4] == 1 && !old.dares[4]
+}
+
+test "the loading lesson waits for a real reload across a held trigger and a weapon change" {
+    for hand in 0..2u64 {
+        let w = bxr.World.new()
+        let g = setup(mut w)
+        g.profile.options[OPT_HAND] = 1-hand
+        g.profile.levels = [3u64; 36]
+        g.run.command(mut g.profile,PRACTICE,0)
+        let at = g.run.arena.pieces[0].pos
+        for i in 0..16u64 { vr_frame(mut w,mut g,at,false,false,1.2,hand) }
+        for i in 0..120u64 { vr_frame(mut w,mut g,at,true,false,1.2,hand) }
+        assert g.run.lesson == 2 && g.run.attempts == 1 && g.run.loads == 0
+        let rack = g.desk.place.point(v(slot_x(CHOIR),RACK_Y,0.02))
+        for i in 0..6u64 { vr_frame(mut w,mut g,at,false,false,1.2,hand,0.0,0.0,false,rack) }
+        vr_frame(mut w,mut g,at,false,false,1.2,hand,0.0,0.0,false,rack,true)
+        assert g.run.gun == CHOIR && g.run.rounds == 0
+        vr_load(mut w,mut g,1.2,hand)
+        assert g.run.rounds == 2 && g.run.loads == 1
+        for i in 0..100u64 { vr_frame(mut w,mut g,at,false,false,1.2,hand) }
+        assert g.run.lesson == 3 && g.run.attempts == 1
+    }
+}
+
+test "loading a charge finishes one reload and disarms a held trigger or pinch" {
+    for gun in [VESPER,CHOIR,HORNET,PIKE] {
+        let w = bxr.World.new()
+        let g = setup(mut w)
+        g.profile.levels = [3u64; 36]
+        g.profile.gun = gun
+        g.run.begin(g.profile,CAMPAIGN,0)
+        let rest = v(0.0,1.4,-6.0)
+        let bare = gun == CHOIR || gun == PIKE
+        for i in 0..16u64 { vr_frame(mut w,mut g,rest,false,false,1.25,1,0.0,0.0,bare) }
+        for i in 0..5u64 { vr_frame(mut w,mut g,rest,true,false,1.25,1,0.0,0.0,bare) }
+        for i in 0..65u64 { vr_frame(mut w,mut g,rest,false,false,1.25,1,0.0,0.0,bare) }
+        assert g.run.attempts == 1
+        let bowl = g.desk.rail.bowl
+        for i in 0..5u64 { vr_frame(mut w,mut g,rest,false,false,1.25,1,0.0,0.0,bare,bowl) }
+        for i in 0..5u64 { vr_frame(mut w,mut g,rest,false,false,1.25,1,0.0,0.0,bare,bowl,true) }
+        assert g.desk.rail.holding
+        for i in 0..4u64 { vr_frame(mut w,mut g,rest,true,false,1.25,1,0.0,0.0,bare,bowl,true) }
+        let shots = g.run.attempts
+        let to = g.gun.breech
+        for i in 0..70u64 { vr_frame(mut w,mut g,rest,true,false,1.25,1,0.0,0.0,bare,to,true) }
+        for i in 0..6u64 { vr_frame(mut w,mut g,rest,false,false,1.25,1,0.0,0.0,bare) }
+        assert g.run.attempts == shots && g.run.rounds == g.run.mag() && g.run.charge == 0.0
+        for i in 0..5u64 { vr_frame(mut w,mut g,rest,true,false,1.25,1,0.0,0.0,bare) }
+        for i in 0..6u64 { vr_frame(mut w,mut g,rest,false,false,1.25,1,0.0,0.0,bare) }
+        assert g.run.attempts == shots+1
+        g.run.command(mut g.profile,LOAD_GUN,0)
+        assert g.run.reloading > 0.0
+        vr_load(mut w,mut g,1.25,1,bare)
+        assert g.run.reloading == 0.0 && g.run.rounds == g.run.mag() && g.run.loads == 2
+    }
+}
+
+test "tracking loss or changing input cannot pass a held shot to another hand" {
+    for gun in [HORNET,PIKE] {
+        for gap in [0u64,2,40] {
+            let w = bxr.World.new()
+            let g = setup(mut w)
+            g.profile.levels = [3u64; 36]
+            g.profile.gun = gun
+            g.run.begin(g.profile,CAMPAIGN,0)
+            let rest = v(0.0,1.5,-6.0)
+            let other = v(-0.21,1.31,-0.175)
+            for i in 0..18u64 { vr_frame(mut w,mut g,rest,false,false,1.55,1,0.0,0.0,true,other) }
+            for i in 0..15u64 { vr_frame(mut w,mut g,rest,true,false,1.55,1,0.0,0.0,true,other,true) }
+            let before = g.run.attempts
+            // The fallback hand is still pinching for Focus. Zero gap switches
+            // straight from a pinch to an open controller on the same side.
+            for i in 0..gap { vr_frame(mut w,mut g,rest,true,false,1.55,0,0.0,0.0,true) }
+            for i in 0..28u64 { vr_frame(mut w,mut g,rest,gap > 0,false,1.55,1,0.0,0.0,gap > 0) }
+            for i in 0..7u64 { vr_frame(mut w,mut g,rest,false,false,1.55,1,0.0,0.0,gap > 0) }
+            assert g.run.attempts == before && g.run.charge == 0.0
+            for i in 0..4u64 { vr_frame(mut w,mut g,rest,true,false,1.55,1,0.0,0.0,gap > 0) }
+            for i in 0..6u64 { vr_frame(mut w,mut g,rest,false,false,1.55,1,0.0,0.0,gap > 0) }
+            assert g.run.attempts == before+1
+        }
+    }
+}
+
+test "a button reload clears the dry warning and does not queue a shot" {
+    for gun in [VESPER,PIKE,HORNET] {
+        let w = bxr.World.new()
+        let g = setup(mut w)
+        g.profile.levels = [3u64; 36]
+        g.profile.gun = gun
+        g.run.begin(g.profile,CAMPAIGN,0)
+        g.run.rounds = 0
+        let aim = v(0.0,1.5,-6.0)
+        for i in 0..14u64 { vr_frame(mut w,mut g,aim,false) }
+        vr_frame(mut w,mut g,aim,true)
+        vr_frame(mut w,mut g,aim,false)
+        assert g.run.message == 23
+        g.run.command(mut g.profile,LOAD_GUN,0)
+        assert g.run.message_time <= 0.0
+        for i in 0..165u64 { vr_frame(mut w,mut g,aim,true) }
+        vr_frame(mut w,mut g,aim,false)
+        assert g.run.attempts == 0 && g.run.rounds == g.run.mag() && g.run.charge == 0.0
+    }
+}
+
+test "an empty Penance cannot build heat or ask for a release" {
+    let w = bxr.World.new()
+    let g = setup(mut w)
+    g.profile.levels = [3u64; 36]
+    g.profile.gun = PIKE
+    g.run.begin(g.profile,CAMPAIGN,0)
+    let mark = v(0.0,1.5,-6.0)
+    for i in 0..15u64 { vr_frame(mut w,mut g,mark,false) }
+    g.run.rounds = 0
+    for i in 0..95u64 { vr_frame(mut w,mut g,mark,true) }
+    assert g.run.charge == 0.0 && g.desk.ammo == 0
+    vr_frame(mut w,mut g,mark,false)
+    assert g.run.attempts == 0 && g.run.message == 23
+}
+
+test "a continuous burst still carries through an automatic reload" {
+    let w = bxr.World.new()
+    let g = setup(mut w)
+    g.profile.levels = [3u64; 36]
+    g.profile.gun = HORNET
+    g.profile.options[OPT_RELOAD] = 1
+    g.run.begin(g.profile,CAMPAIGN,0)
+    let miss = v(0.0,5.5,-6.0)
+    for i in 0..16u64 { vr_frame(mut w,mut g,miss,false) }
+    g.run.rounds = 1
+    for i in 0..122u64 { vr_frame(mut w,mut g,miss,true) }
+    assert g.run.loads == 1 && g.run.attempts == 2 && g.run.rounds == 15
 }

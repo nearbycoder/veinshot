@@ -65,6 +65,8 @@ fn Lectern.clear(mut l: Lectern, mut w: bxr.World) {
     l.board = ROOT
     l.bowl = ROOT
     l.rail.halo = ROOT
+    l.rail.dip = 0.0
+    l.rail.holding = false
     l.rail.slots = [ROOT; 8]
     l.looked = NONE
     while l.lines.len() > 0 {
@@ -297,7 +299,7 @@ fn Lectern.manual(mut l: Lectern, mut w: bxr.World, a: Art, page: u64) {
     l.pager(mut w,a,page,4)
 }
 
-fn Lectern.refresh(mut l: Lectern, mut w: bxr.World, r: Run, p: Profile) {
+fn Lectern.refresh(mut l: Lectern, mut w: bxr.World, r: Run, p: Profile, single: bool = false) {
     let duration: f32 = if p.cleared() >= 24 && r.mode != DAILY { 5.2 } else { 3.8 }
     let charge = clamp(if r.focus > 0.0 { r.focus/duration } else { r.meter },0.0,1.0)
     w.set_shown(l.meter,charge > 0.01)
@@ -306,7 +308,7 @@ fn Lectern.refresh(mut l: Lectern, mut w: bxr.World, r: Run, p: Profile) {
     l.lines[0].set_int(mut w,"HP ",r.hp)
     l.lines[1].set_int(mut w,"Ammo ",r.rounds.to_i64())
     l.lines[1].set_color(mut w,if r.rounds == 0 { ACTIVE } else { PAPER })
-    l.lines[2].set_int(mut w,"Left ",r.arena.left().to_i64())
+    l.lines[2].set_int(mut w,"Left ",r.left().to_i64())
     l.lines[3].set_color(mut w,if r.arena.limit > 0.0 && r.clock <= 5.0 { ACTIVE } else { MONEY })
     if r.arena.limit > 0.0 { l.lines[3].set_int(mut w,"Sec ",r.clock.ceil().to_i64()) }
     else { l.lines[3].set_int(mut w,"+",r.points.to_i64()) }
@@ -321,11 +323,18 @@ fn Lectern.refresh(mut l: Lectern, mut w: bxr.World, r: Run, p: Profile) {
         l.lines[4].set(mut w,weapon(looked).name)
     }
     let note = if r.lesson > 0 && r.lesson_wait > 0.0 { 99u64 }
+               else if l.rail.holding { if r.rounds < r.mag() { 98u64 } else { 97u64 } }
+               else if r.lesson == 2 && r.reloading > 0.0 { 96u64 }
+               else if single && (r.lesson == 2 || r.message_time > 0.0 && r.message == 23) { 95u64 }
                else if r.message_time > 0.0 { r.message } else if r.badge_time > 0.0 { 100+r.new_badge }
                else if r.lesson > 0 { 200+r.lesson*4+r.way() } else { 0u64 }
     if l.note != note {
         l.note = note
-        if note == 99 { l.lines[5].set(mut w,"Good.") }
+        if note == 99 { l.lines[5].set(mut w,if r.lesson == 2 { "Loaded." } else { "Good." }) }
+        else if note == 98 { l.lines[5].set(mut w,"Touch the charge to the gun.") }
+        else if note == 97 { l.lines[5].set(mut w,"Full. Let go to drop the charge.") }
+        else if note == 96 { l.lines[5].set(mut w,"Loading...") }
+        else if note == 95 { l.lines[5].set(mut w,"Dip the gun in the bowl or press Reload.") }
         else if note >= 100 && note < 200 { l.lines[5].set(mut w,badge_name(r.new_badge)) }
         else if note > 0 && note < 99 { l.lines[5].set(mut w,note_text(note)) }
         else { l.lines[5].set(mut w,r.hint()) }
@@ -432,6 +441,7 @@ fn Game.reach(mut g: Game, mut w: bxr.World, f: bxr.input.Frame, actors: [bxr.in
     let full = g.run.rounds >= g.run.mag()
     let breech = g.gun.breech
     if free.active && !g.loco.busy[off] {
+        g.desk.rail.dip = 0.0
         let palm = free.pinch
         let press = free.grab.down || free.select.down
         if press && !g.desk.rail.holding && palm.distance(g.desk.rail.bowl) < 0.145 {
@@ -446,6 +456,7 @@ fn Game.reach(mut g: Game, mut w: bxr.World, f: bxr.input.Frame, actors: [bxr.in
             if !full && actors[main].active && gap < (if held { 0.155f32 } else { 0.24f32 }) {
                 g.desk.rail.holding = false
                 if g.run.hand_load() {
+                    used = true
                     w.haptic(main.to_u32(),0.72,64.0)
                     w.haptic(off.to_u32(),0.5,40.0)
                     g.gun.slam = 1.0
@@ -456,8 +467,9 @@ fn Game.reach(mut g: Game, mut w: bxr.World, f: bxr.input.Frame, actors: [bxr.in
         g.desk.rail.holding = false
         // One hand is enough: dip the gun itself into the bowl.
         let who = actors[main]
-        if who.active && !full && g.run.rounds < g.run.mag() && who.aim.pos.distance(g.desk.rail.bowl) < 0.17 {
-            g.desk.rail.dip += f.dt
+        if who.active && !free.active && !g.loco.busy[main] && !full && who.aim.pos.distance(g.desk.rail.bowl) < 0.17 {
+            used = true
+            g.desk.rail.dip += clamp(f.dt,0.0,0.075)
             if g.desk.rail.dip > 0.18 {
                 g.desk.rail.dip = 0.0
                 if g.run.hand_load() { w.haptic(main.to_u32(),0.72,64.0); g.gun.slam = 1.0 }
@@ -477,7 +489,6 @@ fn Game.reach(mut g: Game, mut w: bxr.World, f: bxr.input.Frame, actors: [bxr.in
             g.desk.rail.near[i] = k
             if (hand.grab.down || hand.select.down) && g.desk.lock <= 0.0 && g.run.arena.grabbed == NONE {
                 g.press_key(mut w,i,k)
-                g.trigger = false
                 return true
             }
         }
@@ -506,7 +517,7 @@ fn Game.controls(mut g: Game, mut w: bxr.World, f: bxr.input.Frame, actors: [bxr
     }
     g.desk.lock -= f.dt
     if g.run.state == PLAY {
-        g.desk.refresh(mut w,g.run,g.profile)
+        g.desk.refresh(mut w,g.run,g.profile,!actors[1-g.primary].active)
         if g.reach(mut w,f,actors) { return true }
     }
     for i in 0..2u64 {
@@ -519,8 +530,6 @@ fn Game.controls(mut g: Game, mut w: bxr.World, f: bxr.input.Frame, actors: [bxr
             return true
         }
         if hand.select.down && hit.over {
-            g.trigger = false
-            g.run.charge = 0.0
             if hit.key != NONE && g.desk.lock <= 0.0 && g.run.arena.grabbed == NONE {
                 g.press_key(mut w,i,hit.key)
             }

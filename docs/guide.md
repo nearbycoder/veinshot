@@ -9,7 +9,7 @@
 3. Pick a gift. It applies immediately to the next room in the same run. A longer magazine gives more time to line up shots. Quick draw shortens firing and reload delays.
 4. Once the second room is clear, visit the armory to try Choir. Switch back any time with the gun button, E or the rack of guns on the rail.
 
-In VR, a new player starts with a six-scene lesson: shoot, load, ricochet, chain, carry and defend. Each scene waits until you have done the thing it asks for. Skip it from the rail, or replay it from the guide at any time.
+In VR, a new player starts with six short lessons on shooting, loading, ricochets, chains, carrying and defense. Each scene waits for you. In Load, even a gun fresh from the rack needs a charge. In Defend, shoot a bolt after it leaves the practice turret. Skip the lesson from the rail, or replay it from the guide at any time.
 
 ## Reading a room
 
@@ -68,6 +68,8 @@ See [the input table](../README.md#the-game). Default play is seated with no art
 In XR a communion rail sits at your waist. The rack holds a model of every gun you own, a bowl holds fresh charges on the side of your free hand, and a small plaque shows hearts, rounds and Focus. Each gun also shows its own rounds beside the rear sight. If viewer tracking stops during play, wait for the rail to reappear and choose **Resume**. **Settings → Comfort → Reach** brings the rack and the bowl closer or moves them away, and **Rail height** raises or lowers the rail.
 
 **Settings → Combat → Reload style** has four choices. **By hand (XR)** is the default. Dip your free hand in the bowl, grip or pinch to take a charge, then touch it to the gun. It is quicker than the built-in reload and tops up a little Focus. An empty gun clicks until you load it. **Automatic** reloads whenever the gun runs dry. **Manual** waits for the reload button. **Point down (XR)** also lets you release the trigger and hold the muzzle toward the floor for just over a fifth of a second. The reload button and the Reload key on the rail always work. On a flat screen, By hand behaves like Automatic and Point down behaves like Manual.
+
+With one tracked hand, dip the gun itself in the bowl for a moment. If a timed reload is already running, a charge finishes it early. After a hand load or a change of gun hand, release the trigger or pinch and press again to fire. Holding the trigger through an automatic reload still keeps a burst going.
 
 The browser's first interaction enables sound. Adjust ambient motion, flashes, target palette, HUD size, aim assistance, gun hand and audio independently. You can also touch or shoot the keys on the rail for reload, swap, focus and pause. Accessible controls vary by input profile.
 

@@ -779,3 +779,40 @@ test "every dare can be met from the stool with a gun the campaign grants" {
     }
     assert failures == 0
 }
+
+test "practice needs a chain and the defense lesson keeps sending bolts until one is intercepted" {
+    let p = Profile {}
+    let r = Run.new()
+    r.teach(p)
+    aim(mut r,mut p,r.arena.pieces[0].pos)
+    wait_for(mut r,mut p,1.1)
+    r.reload()
+    wait_for(mut r,mut p,2.1)
+    assert r.lesson == 3
+    aim(mut r,mut p,r.arena.pieces[1].pos)
+    wait_for(mut r,mut p,1.1)
+    assert r.lesson == 4
+    for i in [1u64,3,5] {
+        aim(mut r,mut p,r.arena.pieces[i].pos)
+        wait_for(mut r,mut p,0.34)
+    }
+    assert r.arena.left() == 3 && r.lesson_wait == 0.0
+    aim(mut r,mut p,r.arena.pieces[0].pos)
+    wait_for(mut r,mut p,1.6)
+    assert r.lesson == 5
+    let weight = r.arena.pieces[0].pos
+    let ring = r.arena.pieces[1].pos
+    assert r.arena.grab(1,eye(),weight.sub(eye()).normalize_or_zero())
+    r.arena.drag(eye(),ring.sub(eye()).normalize_or_zero(),0.02)
+    r.arena.release(false)
+    wait_for(mut r,mut p,1.1)
+    assert r.lesson == 6
+    let emitter = r.arena.pieces[0]
+    aim(mut r,mut p,emitter.pos)
+    assert r.arena.pieces[0].hp == emitter.hp && r.parried == 0
+    wait_for(mut r,mut p,2.5)
+    assert r.arena.bolts[0].ttl > 0.0
+    aim(mut r,mut p,r.arena.bolts[0].pos)
+    wait_for(mut r,mut p,1.5)
+    assert r.dismissed && p.cleared() == 0 && p.coins == 0
+}

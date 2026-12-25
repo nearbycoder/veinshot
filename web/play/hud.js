@@ -86,7 +86,6 @@ export class Display {
       nodes.district.textContent=s[1] ? originLabel(s) : padded(room+1)+'   /   '+district
       if (s[64]) nodes.district.textContent='Lesson '+Math.min(6,s[64])+' of 6'
       nodes.title.textContent=s[64]?game.label(27,s[64]):game.label(0,room)
-      nodes.hint.textContent=s[64]?game.label(26,s[64]):game.label(1,room)
       nodes.cycle.disabled=s[1]===3 || cleared(p)<2
       display(nodes.focus,s[46]!==3 && (s[1]!==0||cleared(p)>=3))
       display(nodes.boss,s[41]>0)
@@ -94,13 +93,18 @@ export class Display {
       nodes.health.setAttribute('aria-valuemax',s[5])
       this.seen=false
     }
+    if (fresh || s[65]!==b[65] || (s[16]>0)!==(b[16]>0)) {
+      const lesson=s[64]
+      set(nodes.hint,!lesson ? game.label(1,room) : s[65] ? (lesson===2?'Loaded.':'Good.') :
+        lesson===2 && s[16]>0 ? 'Loading…' : game.label(26,lesson))
+    }
     if (fresh || s[8]!==b[8]) set(nodes.gun,game.label(4,s[8]))
     if (fresh || s[6]!==b[6] || s[7]!==b[7] || (s[16]>0)!==(b[16]>0)) {
       set(nodes.rounds,padded(s[6]))
       set(nodes.capacity,'/ '+padded(s[7]))
       nodes.ammo.classList.toggle('empty',s[6]===0)
       nodes.ammo.classList.toggle('loading',s[16]>0)
-      nodes.ammo.setAttribute('aria-label','Reload, '+s[6]+' of '+s[7]+' rounds')
+      nodes.ammo.setAttribute('aria-label',(s[16]>0?'Reloading, ':'Reload, ')+s[6]+' of '+s[7]+' rounds')
     }
     if (fresh || s[60]!==b[60] || s[16]!==b[16] || s[6]!==b[6]) {
       const ready=s[60]===0 && s[16]===0 && s[6]>0

@@ -130,8 +130,8 @@ priv fn report(r: Run, p: Profile, mut fields: [f32]) {
     fields[8] = r.gun.to_f32()
     fields[9] = r.points.to_f32()
     fields[10] = r.clock
-    fields[11] = r.arena.left().to_f32()
-    fields[12] = r.arena.total.to_f32()
+    fields[11] = r.left().to_f32()
+    fields[12] = if r.lesson > 0 && r.arena.total == 0 { 1.0 } else { r.arena.total.to_f32() }
     fields[13] = r.streak.to_f32()
     fields[14] = r.meter
     fields[15] = r.focus

@@ -124,6 +124,7 @@ fn Run.score(mut r: Run, value: u64, at: math.Vec3) {
 
 fn Run.protected(r: Run, p: Piece) -> bool {
     if p.kind == BANK { return true }
+    if r.lesson == 6 && p.kind == TURRET { return true }
     if p.kind == WARD {
         return p.link < 2 && (r.room == 23 || (r.room == 35 && r.arena.phase == 2))
     }
@@ -135,9 +136,15 @@ fn Run.protected(r: Run, p: Piece) -> bool {
 fn Run.damage(mut r: Run, id: u64, amount: i64, bypass: bool) -> bool {
     let p = r.arena.pieces[id]
     if !p.active || !p.goal() { return false }
+    // The player needs a live launcher to finish the defense lesson.
+    if r.lesson == 6 && p.kind == TURRET {
+        r.arena.cue(BLOCK,p.pos)
+        r.note(24)
+        return false
+    }
     if (p.kind == BOSS && r.arena.wards() > 0) || (!bypass && r.protected(p)) {
         r.arena.cue(BLOCK,p.pos)
-        r.note(if p.kind == BOSS { 6 } else if p.kind == GUARD || p.kind == SHADE { 14 } else { 1 })
+        r.note(if r.lesson == 4 { 25 } else if p.kind == BOSS { 6 } else if p.kind == GUARD || p.kind == SHADE { 14 } else { 1 })
         return false
     }
     let hp = p.hp - amount
@@ -469,6 +476,7 @@ fn Run.shoot(mut r: Run, mut profile: Profile, origin: math.Vec3, forward: math.
 
 fn Run.reload(mut r: Run) {
     if r.state != PLAY || r.reloading > 0.0 || r.rounds >= r.mag() { return }
+    if r.message == 13 || r.message == 23 { r.message_time = 0.0 }
     r.charge = 0.0
     r.reloading = r.reload_time()
     r.loads += 1
@@ -479,12 +487,13 @@ fn Run.reload(mut r: Run) {
 /// so doing it yourself is always better than waiting for the mechanism.
 fn Run.hand_load(mut r: Run) -> bool {
     if r.state != PLAY || r.rounds >= r.mag() { return false }
+    // A charge can finish a timed reload early. It is still one magazine.
+    if r.reloading <= 0.0 { r.loads += 1 }
     r.reloading = 0.0
     r.charge = 0.0
     r.rounds = r.mag()
     r.fired_since_load = 0
     r.ready = std.f32.max(r.ready,0.12)
-    r.loads += 1
     r.meter = std.f32.min(1.0,r.meter+0.08)
     if r.message == 13 || r.message == 23 { r.message_time = 0.0 }
     r.arena.cue(SEATED,eye(),r.gun)

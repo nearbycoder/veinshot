@@ -142,6 +142,8 @@ fn note_text(code: u64) -> str {
         21 => "Shoot between the ticks"
         22 => "Saint Vey rises"
         23 => "Empty. Take a charge from the bowl."
+        24 => "Wait for the bolt. Shoot it in flight."
+        25 => "These shields need a blast."
         _ => ""
     }
 }
