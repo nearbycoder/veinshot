@@ -28,6 +28,7 @@ struct Run {
     arena: Arena
     state: u64 = LOBBY
     reveal: f32 = 0.0
+    restore_seat: bool = false
     parent: u64 = LOBBY
     mode: u64 = CAMPAIGN
     page: u64 = 0
@@ -127,11 +128,17 @@ fn Run.fixed_gun(r: Run) -> bool {
 
 fn Run.choose(mut r: Run, mut p: Profile, gun: u64) {
     if gun >= WEAPONS || r.fixed_gun() || !p.available(gun) { return }
+    // Taking a fresh gun after firing also replaces the magazine. Browsing
+    // before the first shot and finishing a timed reload cost nothing extra.
+    if (r.state == PLAY || (r.state == ARMORY && r.parent == PAUSE)) &&
+       r.fired_since_load > 0 && r.reloading <= 0.0 { r.loads += 1 }
     r.gun = gun
     p.gun = gun
     p.revision += 1
     r.rank = p.ranks[gun]
-    r.rounds = r.mag()
+    // Swapping during Load should still leave a gun the player can load.
+    r.rounds = if r.lesson == 2 && r.lesson_wait <= 0.0 { 0 } else { r.mag() }
+    if r.message == 13 || r.message == 23 { r.message_time = 0.0 }
     r.fired_since_load = 0
     r.charge = 0.0
     r.reloading = 0.0
@@ -172,7 +179,7 @@ fn Run.open_room(mut r: Run, p: Profile, id: u64) {
     r.mark = 0.0
     r.aimed = EMPTY
     r.page = 0
-    r.lesson = 0
+    r.clear_lesson()
     let limit = r.arena.limit
     if r.mode == ARCADE { limit = if r.arena.boss != NONE { 52.0 } else { 26.0 } }
     if r.mode == DAILY { limit = if r.arena.boss != NONE { 60.0 } else { 39.0 } }

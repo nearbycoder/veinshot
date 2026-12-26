@@ -20,6 +20,8 @@ struct Checkpoint {
     injuries: u64 = 0
     stars: u64 = 0
     found: bool = false
+    dare_done: bool = false
+    dare_new: bool = false
     prize: u64 = 0
 }
 
@@ -38,7 +40,10 @@ fn Checkpoint.pack(c: Checkpoint, mut out: [u32]) {
     out[122] = c.hits.to_u32()
     out[123] = c.injuries.to_u32()
     out[124] = c.stars.to_u32()
-    out[125] = if c.found { 1 } else { 0 }
+    // The chalice keeps its old bit. This card's dare is independent of a
+    // permanent badge the player might have earned on a different attempt.
+    out[125] = (if c.found { 1u32 } else { 0u32 }) | (if c.dare_done { 2u32 } else { 0u32 }) |
+        (if c.dare_new { 4u32 } else { 0u32 })
     out[126] = c.prize.to_u32()
 }
 
@@ -52,7 +57,8 @@ fn Checkpoint.unpack(data: [u32], cleared: u64) -> Checkpoint {
         next: n, seed: data[36].to_u64(), round: data[37].to_u64(), score: data[38].to_u64(),
         skill: flags%4, oath: (flags/4)%4, max_hp: ((flags/16)%32).to_i64(), pending: flags >= 512,
         base: data[120].to_u64(), attempts: data[121].to_u64(), hits: data[122].to_u64(),
-        injuries: data[123].to_u64(), stars: data[124].to_u64(), found: data[125] == 1, prize: data[126].to_u64()
+        injuries: data[123].to_u64(), stars: data[124].to_u64(), found: data[125] & 1 != 0,
+        dare_done: data[125] & 2 != 0, dare_new: data[125] & 6 == 6, prize: data[126].to_u64()
     }
     if flags >= 1024 || c.skill > 2 || c.seed >= 10000000 || c.round > n ||
        c.max_hp < 1 || c.max_hp > 16 || (c.oath == 1 && c.max_hp != 1) ||
@@ -77,7 +83,8 @@ fn Run.checkpoint(r: Run, mut p: Profile, pending: bool) {
     if !r.continuing { return }
     p.checkpoint = Checkpoint { next: id, pending, seed: r.seed, round: r.round, score: r.points,
         skill: r.skill, oath: r.oath, max_hp: r.max_hp, gifts: r.boon, base: r.base,
-        attempts: r.attempts, hits: r.hits, injuries: r.injuries, stars: r.stars, found: r.found, prize: r.prize }
+        attempts: r.attempts, hits: r.hits, injuries: r.injuries, stars: r.stars, found: r.found,
+        dare_done: r.dare_done, dare_new: r.dare_new, prize: r.prize }
     if !pending { p.revision += 1 }
 }
 
@@ -108,6 +115,8 @@ fn Run.resume(mut r: Run, p: Profile) {
     r.injuries = c.injuries
     r.stars = c.stars
     r.found = c.found
+    r.dare_done = c.dare_done && p.dares[room]
+    r.dare_new = c.dare_new && r.dare_done
     r.prize = c.prize
     r.first_clear = true
     for i in 0..r.arena.pieces.len() { r.arena.pieces[i].active = false }

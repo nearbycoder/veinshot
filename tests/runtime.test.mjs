@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import {GameBridge, Action as A, State as S, flatInput} from '../dist/lib/bridge.js'
 import * as a from '../dist/xr/host/abi.js'
 import {emulatedFrame} from '../scripts/bench.mjs'
+import {controllers} from '../scripts/headset.mjs'
 
 const wasm=readFileSync(new URL('../dist/veinshot.wasm',import.meta.url))
 const full=async ()=>{
@@ -64,6 +65,46 @@ test('two tours through the level and XR menu renderers keep draws bounded and W
       frame(g,21,true)
       g.action(A.back)
       frame(g,22,true)
+    }
+    if (pass) assert.equal(x.buffer.byteLength,memory)
+    memory=x.buffer.byteLength
+  }
+  x.e.bxr_free(x.h)
+})
+
+test('two tracked hands, reflected routes and Keeper volleys stay in budget across uneven frames',async ()=>{
+  const g=await full()
+  const {x}=g
+  let memory=0, time=0
+  for (let pass=0;pass<2;pass++) {
+    for (const [room,target] of [[18,[-2.7,1.68,6.5]],[23,[-2.9,1.32,6.37]],[26,[0,2.5,8]],
+      [32,[0,1.46,6.6]],[34,[-2.72,2.08,6.42]],[35,[2.9,1.32,6.37]]]) {
+      g.action(A.home)
+      g.action(A.open,S.armory)
+      g.action(A.equip,5)
+      g.action(A.back)
+      g.action(A.begin,room)
+      const gun=[.13,1.32,-.19]
+      const wake=room===34?[2.62,1.06,6.3]:[0,2.59,9.21]
+      const scene={free:[[0,-.27,1.29,-.33,0,1.2,6]],grab:[1000,1001],shots:[16,161],
+        gunhand:[[0,...gun,...target],[12,...gun,...target],[13,...gun,...wake],
+          [23,...gun,...wake],[24,...gun,...target]]}
+      let bank=false
+      for (let k=0;k<185;k++) {
+        const dt=pass?[1/90,1/45,.069,.039,.021][k%5]:1/30
+        emulatedFrame(x.input,k,true)
+        x.input[a.IN_TIME]=time+=dt
+        x.input[a.IN_DT]=dt
+        controllers(x.input,scene,k)
+        g.frame()
+        bank ||= g.status[61]===3
+        assert.ok(x.out[a.OUT_DRAWS]>0 && x.out[a.OUT_DRAWS]<100)
+        assert.ok(x.out[a.OUT_INSTANCES]>0 && x.out[a.OUT_INSTANCES]<1700)
+        assert.ok(x.out[a.OUT_TRIANGLES]<135000)
+      }
+      assert.equal(g.status[8],5)
+      assert.ok(g.status[22]>0)
+      if (room===18 || room===35) assert.ok(bank)
     }
     if (pass) assert.equal(x.buffer.byteLength,memory)
     memory=x.buffer.byteLength

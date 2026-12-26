@@ -24,6 +24,9 @@ export function headset(input,scene,k,now,dt) {
   input.set([0,-1.55*c,1.55*s],eye+12)
   input[eye+16]=1.52*9/16
   input[eye+21]=1.52
+  controllers(input,scene,k)
+}
+export function controllers(input,scene,k) {
   const hold=(id,pose,trigger,squeeze)=>{
     const h=abi.IN_HANDS+id*abi.HAND_STRIDE, [x,y,z,tx,ty,depth]=pose
     input[h]=abi.HAND_CONTROLLER

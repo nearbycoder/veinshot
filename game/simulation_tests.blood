@@ -436,6 +436,37 @@ test "keeper timing with delayed aim samples and a slower trigger" {
     assert clears[0] > clears[2] && clears[1] >= 48
 }
 
+test "a full Arcade run and its gifts leave a pending campaign reward intact" {
+    let keepers = [false; 6]
+    for day in 20800..20836u64 {
+        let p = Profile { taught: true }
+        let r = Run.new()
+        r.command(mut p,TODAY,day)
+        r.command(mut p,BEGIN,0)
+        play_room(mut r,mut p,true)
+        assert r.state == WON && p.checkpoint.pending
+        let score = r.points
+        let draft = r.offers
+        r.command(mut p,HOME,0)
+        r.command(mut p,SERIES,ARCADE)
+        for step in 0..6u64 {
+            assert r.mode == ARCADE && r.state == PLAY && r.round == step
+            if step == 5 { keepers[r.room/6] = true }
+            play_room(mut r,mut p,false)
+            if step < 5 {
+                assert r.state == WON
+                r.command(mut p,DRAFT,step%3)
+            }
+        }
+        assert r.state == FINISHED && p.records[ARCADE] == r.points
+        r.command(mut p,BACK,0)
+        r.command(mut p,RESUME,0)
+        assert r.state == WON && r.mode == CAMPAIGN && r.room == 0
+        assert r.points == score && r.offers == draft && r.boon == [0u64; 8]
+    }
+    for reached in keepers { assert reached }
+}
+
 test "a year of daily runs carries health and gifts through each five-room course" {
     for date in 20800..21165u64 {
         let p = Profile {}
@@ -778,4 +809,41 @@ test "every dare can be met from the stool with a gun the campaign grants" {
         if !done { dbg("Dare ${n+1} looks impossible: ${dare_text(n)}"); failures += 1 }
     }
     assert failures == 0
+}
+
+test "practice needs a chain and the defense lesson keeps sending bolts until one is intercepted" {
+    let p = Profile {}
+    let r = Run.new()
+    r.teach(p)
+    aim(mut r,mut p,r.arena.pieces[0].pos)
+    wait_for(mut r,mut p,1.1)
+    r.reload()
+    wait_for(mut r,mut p,2.1)
+    assert r.lesson == 3
+    aim(mut r,mut p,r.arena.pieces[1].pos)
+    wait_for(mut r,mut p,1.1)
+    assert r.lesson == 4
+    for i in [1u64,3,5] {
+        aim(mut r,mut p,r.arena.pieces[i].pos)
+        wait_for(mut r,mut p,0.34)
+    }
+    assert r.arena.left() == 3 && r.lesson_wait == 0.0
+    aim(mut r,mut p,r.arena.pieces[0].pos)
+    wait_for(mut r,mut p,1.6)
+    assert r.lesson == 5
+    let weight = r.arena.pieces[0].pos
+    let ring = r.arena.pieces[1].pos
+    assert r.arena.grab(1,eye(),weight.sub(eye()).normalize_or_zero())
+    r.arena.drag(eye(),ring.sub(eye()).normalize_or_zero(),0.02)
+    r.arena.release(false)
+    wait_for(mut r,mut p,1.1)
+    assert r.lesson == 6
+    let emitter = r.arena.pieces[0]
+    aim(mut r,mut p,emitter.pos)
+    assert r.arena.pieces[0].hp == emitter.hp && r.parried == 0
+    wait_for(mut r,mut p,2.5)
+    assert r.arena.bolts[0].ttl > 0.0
+    aim(mut r,mut p,r.arena.bolts[0].pos)
+    wait_for(mut r,mut p,1.5)
+    assert r.dismissed && p.cleared() == 0 && p.coins == 0
 }

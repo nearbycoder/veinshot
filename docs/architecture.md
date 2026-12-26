@@ -17,6 +17,8 @@ Distances are metres. Positive Y is up. The seated eye is at `(0,1.55,0)`, looki
 
 The native and web adapters feed the same hand representation. Flat input builds a symmetric projection with a minimum horizontal field of view. A mouse or touch ray is constructed from the same tangents and pitch. Stereo projection uses the headset's off-axis matrices. Steering the gun never steers the player's camera. The [mirror dial](../game/ballistics.blood) reflects the centre of a stationary shield across its mirror plane and intersects the resulting virtual sight line with the glass. The visual aid follows the firing hand. The original ray always determines the outcome.
 
+The game saves the calibrated rig separately from walking and snap turns. Pause preserves both. Leaving for the lobby schedules a return to the calibrated rig before the first input frame of the next run. Physical head and hand poses still come from the current frame.
+
 ## Framework work included here
 
 This distribution pins [Blood XR revision 5dfcc10](https://github.com/nearbycoder/blood-xr/tree/5dfcc100f41668ed5d7a519832dc43625283fdbc). Only the engine packages and host modules needed here are vendored. These are project-local extensions. No upstream merge is implied.
@@ -37,6 +39,8 @@ The game keeps pools for beams, bolts, shards, smoke, bloodstains, spent brass, 
 
 The [communion rail](../game/rail.blood) holds the in-play controls in XR: a rack of owned guns, a bowl of charges and four keys. The [lesson](../game/lesson.blood) advances only on the state it asks for, never on a timer. [Dares](../game/dares.blood) are pure checks over the counters a run already keeps.
 
+Veinshot chooses the active gun hand before testing touches on the rail. Losing that hand, changing input source or inserting a charge cancels held fire, buffered shots and lance heat. A returning controller must first report a released trigger. During practice the HUD counts the remaining and total tasks in fields 11 and 12. Loading, carrying and defending each count as one task. Scored rooms still report target counts.
+
 ## Host extensions and storage
 
 The engine's baseline ABI remains intact. Veinshot adds `bxr_action`, `bxr_status`, `bxr_save`, `bxr_load` and `bxr_label`. Commands and status fields are defined in [commands](../game/commands.blood) and [exports](../game/exports.blood). The host reads 72 floats for HUD and presentation. It fetches the 128-word unsigned profile only after the revision changes. The scratch buffer is borrowed between frame operations.
@@ -52,7 +56,7 @@ The engine's baseline ABI remains intact. Veinshot adds `bxr_action`, `bxr_statu
 | 40–75 | Best stars by room, 0–3 |
 | 76–111 | Bit 0 chalice, bit 1 dare met |
 | 112–119 | Carried campaign gift counts |
-| 120–126 | Pending result card with previous score, shots, hits, injuries, stars, chalice and ichor |
+| 120–126 | Pending result card with previous score, shots, hits, injuries, stars, result flags and ichor. Word 125 keeps the chalice in bit 0, dare met in bit 1 and newly awarded in bit 2. |
 | 127 | Reach (bits 0–1), rail height (bits 2–3) and lesson finished (bit 4) |
 
 [Campaign checkpoints](../game/checkpoint.blood) use the slots older builds left at zero. The saved frontier must match the first uncleared chamber. A malformed checkpoint is discarded separately from the profile. When a choice is pending the draft is derived again from the same seed and round. Restoring it skips all award and purchase logic. Once a gift is selected the saved checkpoint advances to the next room with that gift. The room map opens an independent run. Only clearing a new chamber can replace an unrelated campaign checkpoint.

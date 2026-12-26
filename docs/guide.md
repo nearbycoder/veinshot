@@ -9,7 +9,7 @@
 3. Pick a gift. It applies immediately to the next room in the same run. A longer magazine gives more time to line up shots. Quick draw shortens firing and reload delays.
 4. Once the second room is clear, visit the armory to try Choir. Switch back any time with the gun button, E or the rack of guns on the rail.
 
-In VR, a new player starts with a six-scene lesson: shoot, load, ricochet, chain, carry and defend. Each scene waits until you have done the thing it asks for. Skip it from the rail, or replay it from the guide at any time.
+In VR, a new player starts with six short lessons on shooting, loading, ricochets, chains, carrying and defense. Each scene waits for you. In Load, even a gun fresh from the rack needs a charge. In Defend, shoot a bolt after it leaves the practice turret. Skip the lesson from the rail, or replay it from the guide at any time.
 
 ## Reading a room
 
@@ -22,7 +22,7 @@ In VR, a new player starts with a six-scene lesson: shoot, load, ricochet, chain
 | Red casks, hanging blocks and glass | Pop a cask to chain explosions, hit a block to drop it or break a pane to expose a target. Spiked mines cost health. |
 | Amber diamond or numbered bell | Shoot all linked diamonds. Ring bells from 1 upward. A wrong number resets the sequence. |
 | Weight and empty socket | Aim, hold and slide the weight to the matching number. Release to drop it. A missed weight returns so you can try again. |
-| Incoming orange bolt | Shoot it before it hits. The attacker's light changes just before the shot. Moving your head is optional. |
+| Orange bolt with three gold points | Shoot the bright center before it hits. With reduced motion on, the points stay still while the bolt travels toward you. Moving your head is optional. |
 | Keeper armor | Three groups of crimson lights track the three layers of the heart. Gold circles with three points warn where bolts will form. Shoot the bolts once they leave the circles. |
 
 ## Four ways to play
@@ -49,9 +49,9 @@ Every weapon has two permanent upgrades costing five and nine ichor. Your equipm
 
 ## Plan the shot, then break the room
 
-Aim at a mirror or prism and the guide traces the whole route, bounce by bounce, and rings the target it will reach. Aim at a cask and lines show what the blast will set off next. Explosions, falling blocks and arcs now run one after another, so you can watch a chain travel through the room.
+Aim at a mirror or prism and the guide traces the route, bounce by bounce. A white arrow shows the direction of travel along a cyan line. Rings mark the live targets on each branch. With Stitch, the guide also follows the needle through glass. The mirror dial disappears when its target falls or the bank is out of reach from your hand. Aim at a cask and lines show what the blast will set off next. Explosions, falling blocks and arcs run one after another, so you can watch a chain travel through the room.
 
-Every chamber also has a **dare**, such as a shot limit, a time, a full bank or one chain that clears the room. It is shown on the pause and room screens. Meeting it once pays two ichor and marks the room on the map. Dares are separate from stars, so you can chase them on different visits.
+Every chamber also has a **dare**, shown on the pause and room screens. It might ask you to beat a clock, land banked hits or clear the room in one chain. For a one-magazine dare, choose a gun before firing and finish without reloading or switching. Each target hit by a split shot counts toward a banking dare. Meeting a dare once pays two ichor and marks the room on the map. Dares are separate from stars, so you can chase them on different visits.
 
 ## Blood arts and scoring
 
@@ -68,6 +68,8 @@ See [the input table](../README.md#the-game). Default play is seated with no art
 In XR a communion rail sits at your waist. The rack holds a model of every gun you own, a bowl holds fresh charges on the side of your free hand, and a small plaque shows hearts, rounds and Focus. Each gun also shows its own rounds beside the rear sight. If viewer tracking stops during play, wait for the rail to reappear and choose **Resume**. **Settings → Comfort → Reach** brings the rack and the bowl closer or moves them away, and **Rail height** raises or lowers the rail.
 
 **Settings → Combat → Reload style** has four choices. **By hand (XR)** is the default. Dip your free hand in the bowl, grip or pinch to take a charge, then touch it to the gun. It is quicker than the built-in reload and tops up a little Focus. An empty gun clicks until you load it. **Automatic** reloads whenever the gun runs dry. **Manual** waits for the reload button. **Point down (XR)** also lets you release the trigger and hold the muzzle toward the floor for just over a fifth of a second. The reload button and the Reload key on the rail always work. On a flat screen, By hand behaves like Automatic and Point down behaves like Manual.
+
+With one tracked hand, dip the gun itself in the bowl for a moment. If a timed reload is already running, a charge finishes it early. After a hand load or a change of gun hand, release the trigger or pinch and press again to fire. Holding the trigger through an automatic reload still keeps a burst going.
 
 The browser's first interaction enables sound. Adjust ambient motion, flashes, target palette, HUD size, aim assistance, gun hand and audio independently. You can also touch or shoot the keys on the rail for reload, swap, focus and pause. Accessible controls vary by input profile.
 

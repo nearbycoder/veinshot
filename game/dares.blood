@@ -65,8 +65,8 @@ fn dare_text(room: u64) -> str {
         1 => "Clear it in ${d.value} seconds"
         2 => "Clear it without missing"
         3 => "Break ${d.value} with one shot"
-        4 => "Land ${d.value} bank shots and clear it"
-        5 => "Clear it on one magazine"
+        4 => "Land ${d.value} banked hits and clear it"
+        5 => "One magazine. No swaps after firing."
         _ => "Clear it without a scratch"
     }
 }

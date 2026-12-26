@@ -53,11 +53,11 @@ struct Effects {
     bolts: Vec<bxr.Entity> = []
     traces: Vec<bxr.Entity> = []
     ray: [bxr.Entity; 2] = [ROOT; 2]
-    /// The predicted route of a banked shot, its last target, and the fuse a
+    /// The predicted route of a banked shot, its targets, and the fuse a
     /// barrel in the sights would light.
-    path: Vec<bxr.Entity> = []
+    path: Vec<GuideLine> = []
     fuse: Vec<bxr.Entity> = []
-    goal: bxr.Entity = ROOT
+    goals: [bxr.Entity; 4] = [ROOT; 4]
     later: [Cue; 48] = [Cue { code: NONE,pos: ORIGIN }; 48]
     cross: [bxr.Entity; 2] = [ROOT; 2]
     at: u64 = 0
@@ -90,9 +90,17 @@ fn Effects.new(mut w: bxr.World,a: Art) -> Effects {
         fx.waves.push(Ripple { entity: e })
     }
     for i in 0..MAX_BOLTS {
-        let e = a.put(mut w,ROOT,SHARD,LIGHT,0xff4002,ORIGIN,size(0.32))
-        a.part(mut w,e,ORB,MIST,EMBER,ORIGIN,size(2.8))
-        a.part(mut w,e,HALO,LIGHT,AMBER,ORIGIN,size(1.34),face())
+        // Carry the three points of a launch warning into flight. The dark
+        // rim keeps the hot core separate from firelight and gilded targets.
+        let e = a.put(mut w,ROOT,SHARD,CRYSTAL,0xff1301,ORIGIN,size(0.32))
+        a.part(mut w,e,SHARD,LIGHT,0xff4206,v(0.0,0.0,0.34),size(0.59))
+        a.part(mut w,e,ORB,MIST,EMBER,ORIGIN,size(2.5))
+        a.part(mut w,e,DISK,VOID,WINE,v(0.0,0.0,-0.075),size(1.46),face())
+        a.part(mut w,e,BAND,LIGHT,AMBER,ORIGIN,size(1.29),face())
+        for k in 0..3u64 {
+            let rot = rz(k.to_f32()*2.094395)
+            a.part(mut w,e,BLADE,BRIGHT,GOLD,rot.mul_vec3(v(0.0,-0.66,0.055)),v(0.27,0.39,0.065),rot)
+        }
         w.set_shown(e,false)
         fx.bolts.push(e)
     }
@@ -107,18 +115,18 @@ fn Effects.new(mut w: bxr.World,a: Art) -> Effects {
         w.set_shown(fx.ray[i],false)
         w.set_shown(fx.cross[i],false)
     }
-    for i in 0..6u64 {
-        let e = a.put(mut w,ROOT,BEAM,VAPOR,BLUE,ORIGIN)
-        w.set_shown(e,false)
-        fx.path.push(e)
+    for i in 0..SHOT_STEPS {
+        fx.path.push(GuideLine.new(mut w,a))
     }
     for i in 0..14u64 {
         let e = a.put(mut w,ROOT,BEAM,VAPOR,EMBER,ORIGIN)
         w.set_shown(e,false)
         fx.fuse.push(e)
     }
-    fx.goal = a.put(mut w,ROOT,HALO,LIGHT,AQUA,ORIGIN,UNIT,face())
-    w.set_shown(fx.goal,false)
+    for i in 0..fx.goals.len() {
+        fx.goals[i] = a.put(mut w,ROOT,HALO,LIGHT,AQUA,ORIGIN,UNIT,face())
+        w.set_shown(fx.goals[i],false)
+    }
     fx
 }
 
@@ -315,7 +323,8 @@ fn Effects.step(mut fx: Effects, mut w: bxr.World, a: Art, r: Run, profile: Prof
         if b.ttl > 0.0 {
             w.set_pos(e,b.pos)
             w.set_scale(e,size(b.radius*1.82))
-            w.set_rot(e,rz(b.ttl*3.4))
+            let face = math.Quat.from_rotation_arc(math.Vec3.Z,b.velocity.normalize_or_zero())
+            w.set_rot(e,if reduced { face } else { face.mul(rz(b.ttl*1.75)) })
         }
     }
     for i in 0..40u64 {

@@ -2,75 +2,147 @@
 /// same casts as the bullet, so a line that ends on an eye is a promise.
 namespace veinshot
 
+@derive(Copy)
+struct GuideLine {
+    core: bxr.Entity
+    edge: bxr.Entity
+    arrow: bxr.Entity
+}
+
+fn GuideLine.new(mut w: bxr.World, art: Art) -> GuideLine {
+    let core = art.put(mut w,ROOT,BOX,BRIGHT,AQUA,ORIGIN)
+    let edge = art.put(mut w,ROOT,BOX,VOID,BLACK,ORIGIN)
+    let arrow = art.put(mut w,ROOT,BLADE,BRIGHT,WHITE,ORIGIN)
+    art.part(mut w,arrow,BLADE,VOID,BLACK,v(0.0,0.0,-1.05),v(1.42,1.35,0.72))
+    let sight = GuideLine { core,edge,arrow }
+    sight.hide(mut w)
+    sight
+}
+
+priv fn GuideLine.hide(sight: GuideLine, mut w: bxr.World) {
+    w.set_shown(sight.core,false)
+    w.set_shown(sight.edge,false)
+    w.set_shown(sight.arrow,false)
+}
+
 fn Effects.unplan(mut fx: Effects, mut w: bxr.World) {
-    for e in fx.path { w.set_shown(e,false) }
+    for sight in fx.path { sight.hide(mut w) }
     for e in fx.fuse { w.set_shown(e,false) }
-    w.set_shown(fx.goal,false)
+    for e in fx.goals { w.set_shown(e,false) }
 }
 
-priv fn Effects.segment(fx: Effects, mut w: bxr.World, i: u64, from: math.Vec3, to: math.Vec3, good: bool) {
-    if i >= fx.path.len() { return }
-    line(mut w,fx.path[i],from,to,if good { 0.021 } else { 0.014 })
-    w.set_color(fx.path[i],ink(if good { AQUA } else { BLUE },if good { 235 } else { 140 }))
+// Scale by viewing distance for a steady angular width in either eye. Project
+// a dark edge just behind the core so it stays readable over bright windows.
+priv fn GuideLine.draw(sight: GuideLine, mut w: bxr.World, head: math.Vec3, from: math.Vec3, to: math.Vec3, good: bool) {
+    let mid = from.lerp(to,0.5)
+    let distance = clamp(mid.sub(head).length(),3.6,12.0)
+    let width = distance * (if good { 0.0048f32 } else { 0.0029f32 })
+    line(mut w,sight.edge,head.lerp(from,1.012),head.lerp(to,1.012),width*1.76)
+    line(mut w,sight.core,from,to,width)
+    w.set_color(sight.core,ink(if good { AQUA } else { BLUE }))
+    if !good { return }
+    let facing = math.Quat.from_rotation_arc(math.Vec3.Z,head.sub(mid).normalize_or_zero())
+    let axis = facing.conjugate().mul_vec3(to.sub(from))
+    if axis.x*axis.x + axis.y*axis.y < 144.0*width*width { return }
+    w.set_shown(sight.arrow,true)
+    w.set_pos(sight.arrow,mid.lerp(head,0.011))
+    w.set_rot(sight.arrow,facing.mul(rz(-std.f32.atan2(axis.x,axis.y))))
+    w.set_scale(sight.arrow,v(width*4.7,width*5.4,width*0.78))
 }
 
-/// A bank breaks any shield, so every live goal except a sealed Keeper counts.
-priv fn Run.payoff(r: Run, hit: Hit) -> bool {
-    if !hit.any() || hit.bolt { return false }
+// All branches share the same fixed pool. No allocation or mutation of the
+// live arena is needed while the player holds a sightline.
+struct Guide {
+    head: math.Vec3
+    paths: u64 = 0
+    goals: u64 = 0
+    fuses: u64 = 0
+}
+
+priv fn Run.payoff(r: Run, hit: Hit, bank: bool) -> bool {
+    if !hit.any() { return false }
+    if hit.bolt { return true }
     let p = r.arena.pieces[hit.id]
     if p.kind == BOSS { return r.arena.wards() == 0 }
-    p.goal() || p.kind == KEG || p.kind == KEY || (p.kind == BELL && p.link == r.arena.next_bell)
+    if p.goal() { return (bank || !r.protected(p)) && !(r.lesson == 6 && p.kind == TURRET) }
+    p.kind == KEG || p.kind == KEY || p.kind == CRANK || p.kind == RELIC ||
+        (p.kind == ANVIL && !p.lit) || (p.kind == BELL && p.link == r.arena.next_bell)
 }
 
-fn Effects.plan(mut fx: Effects, mut w: bxr.World, r: Run, first: Hit, forward: math.Vec3, margin: f32) {
+priv fn Effects.link(fx: Effects, mut w: bxr.World, r: Run, mut guide: Guide, start: math.Vec3,
+                     dir: math.Vec3, next: Hit, bank: bool) {
+    if guide.paths >= fx.path.len() { return }
+    let more = false
+    if next.any() && !next.bolt {
+        let p = r.arena.pieces[next.id]
+        more = p.kind == MIRROR || (p.kind == PRISM && r.arena.prism_live(p))
+    }
+    let good = r.payoff(next,bank)
+    fx.path[guide.paths].draw(mut w,guide.head,start,if next.any() { next.pos } else { start.add(dir.scale(8.0)) },more || good)
+    guide.paths += 1
+    if guide.goals >= fx.goals.len() || !good { return }
+    let pos = if next.bolt { r.arena.bolts[next.id].pos } else { r.arena.pieces[next.id].pos }
+    let radius = if next.bolt { r.arena.bolts[next.id].radius } else { r.arena.pieces[next.id].radius }
+    let ring = fx.goals[guide.goals]
+    guide.goals += 1
+    w.set_shown(ring,true)
+    w.set_pos(ring,pos.add(v(0.0,0.0,radius*0.9)))
+    w.set_scale(ring,size(radius*2.5))
+}
+
+fn Effects.plan(mut fx: Effects, mut w: bxr.World, r: Run, first: Hit, forward: math.Vec3, margin: f32, head: math.Vec3 = ORIGIN) {
+    let guide = Guide { head: if head == ORIGIN { eye() } else { head } }
+    fx.route(mut w,r,mut guide,first,forward,margin,0)
+}
+
+priv fn Effects.route(mut fx: Effects, mut w: bxr.World, r: Run, mut guide: Guide, first: Hit,
+                      forward: math.Vec3, margin: f32, split: u64) {
     let hit = first
     let dir = forward
-    let used = 0u64
-    for step in 0..4u64 {
+    let bank = split > 0
+    let pierce = penetrations(r.gun,r.rank)
+    for step in 0..SHOT_STEPS {
+        if !hit.any() || hit.bolt { return }
         let p = r.arena.pieces[hit.id]
-        if p.kind == MIRROR {
-            dir = reflect(dir,hit.normal)
-            let next = r.arena.cast(hit.pos.add(dir.scale(0.01)),dir,margin,hit.id)
-            let more = next.any() && !next.bolt && (r.arena.pieces[next.id].kind == MIRROR || r.arena.pieces[next.id].kind == PRISM)
-            fx.segment(mut w,used,hit.pos,if next.any() { next.pos } else { hit.pos.add(dir.scale(8.0)) },more || r.payoff(next))
-            used += 1
-            if !next.any() || next.bolt { return }
-            hit = next
-            continue
-        }
         if p.kind == PRISM {
+            if split >= SPLITS { return }
             for j in 0..2u64 {
                 let out = r.arena.facet(p,j)
                 let next = r.arena.cast(p.pos,out,margin,hit.id)
-                fx.segment(mut w,used,p.pos,if next.any() { next.pos } else { p.pos.add(out.scale(8.0)) },r.payoff(next))
-                used += 1
+                if !next.any() && !r.arena.pieces[if j == 0 { p.mirror_target } else { p.twin }].solid() { continue }
+                fx.link(mut w,r,mut guide,p.pos,out,next,true)
+                fx.route(mut w,r,mut guide,next,out,margin,split+1)
             }
             return
         }
-        break
-    }
-    let p = r.arena.pieces[hit.id]
-    if used > 0 && r.payoff(hit) {
-        w.set_shown(fx.goal,true)
-        w.set_pos(fx.goal,p.pos.add(v(0.0,0.0,p.radius*0.9)))
-        w.set_scale(fx.goal,size(p.radius*2.5))
-    }
-    if p.kind == KEG { fx.forecast(mut w,r,p.pos,hit.id,2.34) }
-    else if r.gun == MORTAR && p.kind != MINE && p.kind != BOSS && p.kind != WARD {
-        fx.forecast(mut w,r,if p.flat() { hit.pos } else { p.pos },hit.id,if r.rank > 0 { 2.44 } else { 1.77 })
+        if p.kind == MIRROR {
+            dir = reflect(dir,hit.normal)
+            bank = true
+        } else {
+            if p.kind == KEG { fx.forecast(mut w,r,mut guide,p.pos,hit.id,2.34) }
+            else if r.gun == MORTAR && p.kind != MINE && p.kind != BOSS && p.kind != WARD {
+                fx.forecast(mut w,r,mut guide,if p.flat() { hit.pos } else { p.pos },hit.id,if r.rank > 0 { 2.44 } else { 1.77 })
+            }
+            if pierce == 0 || (!p.goal() && p.kind != GLASS) { return }
+            pierce -= 1
+        }
+        if step+1 == SHOT_STEPS { return }
+        let next = r.arena.cast(hit.beyond(dir),dir,margin,hit.id)
+        if !next.any() && p.kind != MIRROR { return }
+        fx.link(mut w,r,mut guide,hit.pos,dir,next,bank)
+        hit = next
     }
 }
 
 /// The fuse a blast would run along: barrel to barrel, then to every body in
 /// reach. On a moving rail the links come and go with the rhythm of the room.
-priv fn Effects.forecast(mut fx: Effects, mut w: bxr.World, r: Run, start: math.Vec3, origin: u64, radius: f32) {
+priv fn Effects.forecast(mut fx: Effects, mut w: bxr.World, r: Run, mut guide: Guide, start: math.Vec3, origin: u64, radius: f32) {
     let seen = [false; 32]
     let queue = [ORIGIN; 33]
     queue[0] = start
     seen[origin] = true
     let head = 0u64
     let count = 1u64
-    let used = 0u64
     while head < count {
         let at = queue[head]
         let range = if head == 0 { radius } else { 2.34f32 }
@@ -79,10 +151,10 @@ priv fn Effects.forecast(mut fx: Effects, mut w: bxr.World, r: Run, start: math.
             if seen[i] || !p.active || !(p.kind == KEG || p.goal()) || p.pos.sub(at).length_sq() > range*range { continue }
             if p.kind == BOSS && r.arena.wards() > 0 { continue }
             seen[i] = true
-            if used < fx.fuse.len() {
-                line(mut w,fx.fuse[used],at,p.pos,if p.kind == KEG { 0.042 } else { 0.026 })
-                w.set_color(fx.fuse[used],ink(if p.kind == KEG { AMBER } else { EMBER },215))
-                used += 1
+            if guide.fuses < fx.fuse.len() {
+                line(mut w,fx.fuse[guide.fuses],at,p.pos,if p.kind == KEG { 0.042 } else { 0.026 })
+                w.set_color(fx.fuse[guide.fuses],ink(if p.kind == KEG { AMBER } else { EMBER },215))
+                guide.fuses += 1
             }
             if p.kind == KEG { queue[count] = p.pos; count += 1 }
         }

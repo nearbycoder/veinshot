@@ -127,3 +127,47 @@ test('losing the viewer pose suspends play, then the headset desk resumes withou
   await page.getByRole('heading',{name:'Paused'}).waitFor()
   clean()
 })
+
+test('a left-handed Choir reload uses the right-hand pinch without firing or using Focus',async t=>{
+  const {page,loaded,progress,clean}=await fixture(t,{headset:true,viewport:{width:640,height:420}})
+  // Unlock Choir. Select the gun hand through the same setting as a player.
+  await page.evaluate(()=>{
+    const p=observed.profile.slice()
+    p.fill(1,40,43)
+    p[1]=1
+    localStorage.setItem('veinshot.profile.v1',JSON.stringify([...p]))
+  })
+  await page.reload()
+  await loaded()
+  await page.getByRole('button',{name:'Settings'}).click()
+  await page.getByLabel('Gun hand').selectOption('1')
+  await page.getByRole('button',{name:'Back'}).click()
+  await page.getByRole('button',{name:/Rooms/}).click()
+  await page.locator('.room[data-id="0"]').click()
+  await page.getByRole('heading',{name:'The offering'}).waitFor()
+  await page.getByRole('button',{name:/Enter VR/}).click()
+  await page.waitForFunction(()=>observed.x.input[3]===1)
+  await page.evaluate(()=>{
+    device.primaryInputMode='hand'
+    const {left,right}=device.hands
+    for(const hand of [left,right]) hand.quaternion.set(0,0,0,1)
+    left.position.set(-.15,1.01,-.175)
+    right.position.set(.62,.72,-.49)
+  })
+  await page.waitForFunction(()=>observed.x.input[80]===2 && observed.x.input[312]===2)
+  await progress(5)
+  await page.evaluate(()=>device.hands.left.setPinchValueImmediate(1))
+  await page.waitForFunction(()=>observed.status[8]===1 && observed.status[6]===1)
+  await page.evaluate(()=>device.hands.left.setPinchValueImmediate(0))
+  await progress(4)
+  await page.evaluate(()=>device.hands.right.setPinchValueImmediate(1))
+  await progress(5)
+  await page.evaluate(()=>device.hands.right.position.set(-.15,1.01,-.23))
+  await page.waitForFunction(()=>observed.status[68]===1 && observed.status[6]===2)
+  await page.evaluate(()=>device.hands.right.setPinchValueImmediate(0))
+  await progress(5)
+  assert.deepEqual(await page.evaluate(()=>[observed.status[22],observed.status[14],observed.status[15]]),[1,1,0])
+  await page.evaluate(()=>testSession.end())
+  await page.getByRole('heading',{name:'Paused'}).waitFor()
+  clean()
+})

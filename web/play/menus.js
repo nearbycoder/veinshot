@@ -240,7 +240,7 @@ function result(g) {
       <div class="${accuracy>=85 && !s[44]?'good':''}"><b>${accuracy}%</b>Accuracy</div>
       <div><b>${number(s[9])}</b>Run score</div>
     </div>
-    ${win && s[1]===0?`<p class="dare ${s[66]?'met':''}">${icon(s[66]?'check':'target')} ${s[67]?'Dare met  +2 ichor':s[66]?'Dare met':'Next time'} &nbsp;/&nbsp; ${g.label(25,s[2])}</p>`:''}
+    ${win && s[1]===0?`<p class="dare ${s[66]?'met':''}">${icon(s[66]?'check':'target')} ${s[67]?'Dare met  +2 ichor':s[66]?'Dare met':dared(g.profile,s[2])?'Dare already met':'Next time'} &nbsp;/&nbsp; ${g.label(25,s[2])}</p>`:''}
     ${bonus.length?`<div class="bonus">${bonus.map(t=>'<span>'+t+'</span>').join('')}</div>`:''}
     ${cleared ? `<h2>Choose a gift to continue</h2>
       <div class="gifts">${[0,1,2].map(i=>{
@@ -248,7 +248,7 @@ function result(g) {
         const glyph=giftIcons[id]
         return `<button ${key('next',i)}>${icon(glyph)}<span><b>${g.label(10,id)}</b><small>${g.label(11,id)}</small></span>${icon('next')}</button>`
       }).join('')}</div>` :
-      `<p class="ending">${win?(s[1]===0?'Saint Vey is silent. No refunds.':'The city owes you a drink.') : g.label(1,s[2])}</p>`
+      `<p class="ending">${win?(s[1]===0?'Saint Vey is silent. No refunds.':'The city owes you a drink.') : g.label(14,s[35])}</p>`
     }
     <div class="row-buttons">
       ${button('retry',s[1]===0?'Retry room':win&&!cleared?'Play again':'Restart run','reload',0,cleared?'link':'btn')}
