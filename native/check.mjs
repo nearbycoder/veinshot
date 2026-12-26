@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import assert from 'node:assert/strict'
 import { blood, root } from '../scripts/build.mjs'
 import { generate, pcm } from './generate.mjs'
-import { GameBridge, Action as A, flatInput } from '../dist/lib/bridge.js'
+import { GameBridge, Action as A, flatInput, STATUS } from '../dist/lib/bridge.js'
 import { emulatedFrame } from '../scripts/bench.mjs'
 
 export const out=join(root,'.work/native')
@@ -73,9 +73,9 @@ export class Trace {
       input:Buffer.concat(this.steps),stdio:['pipe','inherit','inherit']})
     const bytes=readFileSync(work('status.bin'))
     const rows=new Float32Array(bytes.buffer,bytes.byteOffset,bytes.byteLength/4)
-    assert.equal(rows.length,this.records.length*72)
-    for (let k=0;k<this.records.length;k++) for (let j=0;j<72;j++) {
-      const value=rows[k*72+j], want=this.records[k][j]
+    assert.equal(rows.length,this.records.length*STATUS)
+    for (let k=0;k<this.records.length;k++) for (let j=0;j<STATUS;j++) {
+      const value=rows[k*STATUS+j], want=this.records[k][j]
       if (Math.abs(value-want)<0.0002) continue
       assert.fail('Frame '+k+' field '+j+' expected '+want+' got '+value)
     }

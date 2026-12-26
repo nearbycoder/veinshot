@@ -181,6 +181,10 @@ fn note_text(code: u64) -> str {
         34 => "One seal left. Watch for a clear shot at it."
         35 => "Seals guard the heart. Find a clear shot at a seal."
         36 => "Both crystal targets are gone."
+        37 => "Bank it off the mirror."
+        38 => "Clean bank."
+        39 => "Chamber clear."
+        40 => "Keeper down."
         _ => ""
     }
 }
@@ -205,6 +209,8 @@ fn option_name(i: u64) -> str {
         15 => "Graphics"
         17 => "Reach"
         18 => "Rail height"
+        19 => "Effects"
+        20 => "Spotter"
         _ => "Comfort vignette"
     }
 }
@@ -221,7 +227,7 @@ fn option_value(key: u64, i: u64) -> str {
         7 => if i == 0 { "Crimson" } else { "Amber" }
         8 => if i == 0 { "Button" } else if i == 1 { "Automatic" } else if i == 2 { "Point down (XR)" } else { "By hand (XR)" }
         9 => if i == 0 { "Full" } else { "Reduced" }
-        10 | 11 => "${i*10}%"
+        10 | 11 | 19 | 20 => "${i*10}%"
         12 => if i == 0 { "Standard" } else { "Large" }
         14 => if i == 0 { "None" } else if i == 1 { "One heart" } else if i == 2 { "Haste" } else { "No focus" }
         15 => if i == 0 { "Adaptive" } else if i == 1 { "Performance" } else { "Crisp" }

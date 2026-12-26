@@ -35,11 +35,39 @@ export async function fixture(t,{path='play/', mobile=false, viewport, scale=0.4
   if (listen) {
     await page.addInitScript(()=>{
       window.soundTrace=[]
+      const connect=AudioNode.prototype.connect
+      AudioNode.prototype.connect=function(to,...args){
+        if (to===this.context.destination) {
+          const meter=this.context.createAnalyser()
+          meter.fftSize=8192
+          const samples=new Float32Array(meter.fftSize)
+          connect.call(this,meter)
+          window.outputPeak=()=>{
+            meter.getFloatTimeDomainData(samples)
+            return samples.reduce((peak,sample)=>Math.max(peak,Math.abs(sample)),0)
+          }
+        }
+        return connect.call(this,to,...args)
+      }
       const play=AudioBufferSourceNode.prototype.start
       AudioBufferSourceNode.prototype.start=function(...args){
-        soundTrace.push({loop:this.loop,duration:this.buffer.duration,channels:this.buffer.numberOfChannels})
+        const clip=window.audioClips?.[window.rack.buffers.indexOf(this.buffer)]
+        const event={clip,loop:this.loop,duration:this.buffer.duration,channels:this.buffer.numberOfChannels}
+        soundTrace.push(event)
+        this.addEventListener('ended',()=>event.ended=true,{once:true})
         return play.call(this,...args)
       }
+    })
+    if (instrument) await page.route('**/lib/audio.js',async route=>{
+      const response=await route.fetch()
+      const body=await response.text()+`
+        const warm=AudioRack.prototype.warm
+        AudioRack.prototype.warm=function(){
+          window.rack=this
+          window.audioClips=clips
+          return warm.call(this)
+        }`
+      await route.fulfill({response,body})
     })
   }
   if (headset) {

@@ -137,6 +137,8 @@ const PRAISE: u64 = 22
 
 struct Arena {
     pieces: Vec<Piece> = []
+    /// The score follows the actual layout, including lessons and shuffled rooms.
+    reflector: u64 = EMPTY
     bolts: [Bolt; 24] = [Bolt {}; 24]
     beams: [Beam; 40] = [Beam {}; 40]
     beam_at: u64 = 0
@@ -165,6 +167,7 @@ fn Arena.add(mut a: Arena, kind: u64, x: f32, y: f32, depth: f32 = 7.5, link: u6
     let i = a.pieces.len()
     assert i < MAX_PIECES
     let pos = v(x, y, -depth)
+    if kind == MIRROR || (kind == PRISM && a.reflector == EMPTY) { a.reflector = kind }
     let p = Piece { kind, pos, home: pos, link, delay: 2.2 + (i % 4).to_f32() * 0.66 }
     if kind == BANK { p.radius = 0.57 }
     if kind == KEY || kind == CRANK { p.radius = 0.44 }

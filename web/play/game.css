@@ -44,6 +44,7 @@ body.slowed[data-mode=play] #shade{box-shadow:inset 0 0 100px #42cde474}
 #clock.urgent{color:#ff8793}
 #floating{position:absolute;bottom:calc(var(--bottom) + 4.5rem);left:50%;translate:-50% 0;text-align:center;display:grid;justify-items:center;gap:.45rem;width:min(34rem,62vw)}
 #floating span{background:#0a080bd1;border:1px solid var(--rule);padding:.32em 1em .43em;font-weight:600}
+#floating #spotter{color:var(--cyan);border-color:#78dbd574}
 #floating #badge{color:var(--gold);font:700 1.12em var(--narrow);text-transform:uppercase;letter-spacing:.065em}
 #badge .ic{margin-right:.55em}
 .cockpit{position:absolute;bottom:var(--bottom);left:var(--x);display:grid;justify-items:start;min-width:10.4em}

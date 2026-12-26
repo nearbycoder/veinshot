@@ -137,10 +137,29 @@ The OpenAI Sound plugin made the original effects, ambience and instrumental rec
 
 > Original instrumental boss fight soundtrack for an arcade action game set in a towering clockwork gothic cathedral. Urgent tense industrial percussion with massive low drum hits and crunchy metallic clanking, a pounding distorted gritty synth bass, rhythmic bowed cellos and an ominous pipe organ refrain. Evoke rising danger and grandeur, intense, fast and catchy. Lush, wide, polished soundtrack production. Continuous steady pulse from the very start to the end for gameplay looping, no long intro or fade, no voices.
 
+## Reflection score, spotter and impacts
+
+Three original OpenAI Sound takes supplied 11 MP3s in [assets/audio](../assets/audio). The game uses the compressed masters directly. The source WAVs and signed continuation files stay outside the distribution.
+
+* **Parallax** is a 40-second stereo loop. A clipped pulse in groups of three leaves room for the mirror whistle. Low detuned pads change under it, with a rest every four bars. The 42.5-second take repeats the opening bar. The cut wraps at a quiet point 80 ms before the pulse, with a 130 ms crossfade into the opening. The stereo master is 44.1 kHz at 128 kbps. Mirror and prism layouts use this cue, including the Ricochet lesson. Keeper fights keep **Lament**. Other rooms and the menu keep **Dusk**.
+* The spotter uses one adult VoiceCaster catalog performance. Four lines came from one 17.5-second dry take with a close mic. The cuts start at 0.932, 4.837, 9.035 and 13.393 seconds. The last three keep a short beat of quiet for the impact. A 75 Hz high-pass filter and light compression even out the four levels. The recording stays centered and dry.
+* A 17-second dry effects take supplied three glass-and-steel zips, a brass clink and two focused taps. Their cuts start at 0.637, 3.337, 6.007, 8.818, 11.488 and 14.359 seconds. Playback speeds of 92%, 106% and 121% give the ricochets their rising pitches. The heavier hit uses 84% speed. The effects and voice masters are mono, 32 kHz at 96 kbps.
+
+| Files | When they play |
+| --- | --- |
+| `mirror` | “Bank it off the mirror.” introduces the first mirror in a lesson or regular chamber. |
+| `clean` | “Clean bank.” rewards a bank that damages a goal, at most once per chamber. |
+| `clear`, `keeper` | “Chamber clear.” or “Keeper down.” follows a fresh win. The spotter waits for surviving sentries. A restored gift screen stays quiet. |
+| `ricochetlow`, `ricochetmid`, `ricochethigh` | A mirror or prism contact steps up the pitch. A 3.2-second gap resets it. Pellets hitting together share one sound. |
+| `rail` | Picking up a charge, dropping it, or dipping a single tracked gun into the bowl. The separate seating click still confirms a full cylinder. |
+| `hit`, `crush` | Centered feedback distinguishes a wounded target from a break. Breaking a pane or hitting a shield gives no false damage cue. |
+
+Calls are spaced apart. A clear takes priority over a bank on the same shot. The HUD and rail carry the instructions and praise, and the results board reports the win.
+
 ## Synthesized clips
 
 Nine later clips are original synthesis with no recordings or models involved: `dart`, `thump`, `lance`, `revenant`, `seat`, `dry`, `draw`, `dread` and `chime`. [synthesize-audio.mjs](../scripts/synthesize-audio.mjs) contains the full recipe for each one, from seeded noise and oscillators to envelopes and reverb. Run it to rebuild the same clips.
 
 ## The mix
 
-Sounds with a place in the room feed a shared hall reverb of about 1.4 seconds. Interface sounds stay dry. The Choir, the Censer, the lance and any large blast push music and ambience down for a fifth of a second and let them rise again. While Focus is active, music and ambience close to a muffled low band. Shots, telegraphs and impacts stay clear. The browser does this with Web Audio nodes and the native host with a small feedback network on the audio thread. The native check verifies the tail and the Focus filter.
+Sounds with a place in the room feed a shared hall reverb of about 1.4 seconds. Interface sounds stay dry. The Choir, the Censer, the lance, ricochets and large blasts push music and ambience down for a fifth of a second and let them rise again. The spotter holds that space for the length of a line. While Focus is active, music and ambience close to a muffled low band. Shots, telegraphs and impacts stay clear. The browser does this with Web Audio nodes and the native host with a small feedback network on the audio thread. The native check verifies the tail and the Focus filter.

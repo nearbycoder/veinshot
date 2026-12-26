@@ -4,7 +4,7 @@
 
 Copyright © 2026 Veinshot contributors. The [MIT license](LICENSE) covers the original game, web and host code and the rights that the contributors can grant in the original assets. Third-party components retain their own terms.
 
-The environments, guns, projectiles, mechanisms, enemies and effects are built by the game. The release includes the source SVG marks and game-ready WebP and MP3 files. OpenAI's built-in image generation tool produced the launch paintings, surface art, panoramas and Keeper mask sheet. The OpenAI Sound plugin generated the original sound recordings, including the two instrumental tracks. [Asset notes](docs/art-direction.md) document inputs, edits and capture. No third-party game footage or commercial soundtrack is used.
+The environments, guns, projectiles, mechanisms, enemies and effects are built by the game. The release includes the source SVG marks and game-ready WebP and MP3 files. OpenAI's built-in image generation tool produced the launch paintings, surface art, panoramas and Keeper mask sheet. The OpenAI Sound plugin generated the original recordings, including three instrumental tracks and four original spotter lines performed with a VoiceCaster catalog voice. [Asset notes](docs/art-direction.md) document inputs, edits and capture. No third-party game footage or commercial soundtrack is used.
 
 ## Engine and toolchain
 

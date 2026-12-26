@@ -16,7 +16,7 @@
 #define WARN(...) LOG(__VA_ARGS__)
 #endif
 
-enum { SAVE_SIZE=128, STATUS_SIZE=72, PAUSE_GAME=3, AGAIN=6, UPDATE_DAY=15, RECENTER=20 };
+enum { SAVE_SIZE=128, STATUS_SIZE=74, PAUSE_GAME=3, AGAIN=6, UPDATE_DAY=15, RECENTER=20 };
 typedef struct {
     uint64_t handle;
     uint32_t cfg[BXR_CFG_WORDS], out[BXR_OUT_WORDS], *draws, *events, save[SAVE_SIZE];

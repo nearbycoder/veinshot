@@ -19,7 +19,8 @@ async function button(page,name,value) {
 }
 
 test('WebXR enters stereo, aims, shoots, changes to tracked hands, and returns paused',async t=>{
-  const {page,clean,progress,errors}=await fixture(t,{viewport:{width:700,height:500},headset:true,path:'play/?go=campaign&stats'})
+  const {page,clean,progress,errors}=await fixture(t,{viewport:{width:700,height:500},headset:true,listen:true,path:'play/?go=campaign&stats'})
+  assert.equal(await page.evaluate(()=>rack.context),null)
   await page.getByRole('button',{name:/Enter VR/}).click()
   try {
     await page.waitForFunction(()=>observed.x.input[3]===1)
@@ -60,6 +61,10 @@ test('WebXR enters stereo, aims, shoots, changes to tracked hands, and returns p
     await page.waitForFunction(()=>observed.status[68]===1 && observed.status[6]===6)
     await left(-.25,.9,-.2,0)
     await page.waitForFunction(()=>observed.status[64]===3)
+    await page.waitForFunction(()=>rack.targets[3]>0 && outputPeak()>.001)
+    const calls=await page.evaluate(()=>soundTrace.map(v=>v.clip))
+    for (const clip of ['rail','seat','mirror']) assert.equal(calls.filter(c=>c===clip).length,1,clip)
+    assert.equal(await page.evaluate(()=>observed.status[73]),37)
     // Skipping hands over to the first chamber and is remembered.
     await page.evaluate(()=>observed.action(6,0))
     await page.waitForFunction(()=>observed.status[64]===0 && observed.status[2]===0 && observed.status[22]===0 && (observed.profile[127]&16)!==0)
@@ -86,6 +91,7 @@ test('WebXR enters stereo, aims, shoots, changes to tracked hands, and returns p
     await page.getByRole('heading',{name:'Paused'}).waitFor()
     await page.getByRole('button',{name:'Resume'}).click()
     await page.waitForFunction(()=>observed.x.input[3]===0&&observed.x.input[2]===1&&observed.status[0]===1)
+    assert.ok(await page.evaluate(()=>!rack.speaker && !rack.xr && soundTrace.filter(v=>v.loop).length===4))
     clean()
   } catch (e) {
     const debug=await page.evaluate(()=>[document.body.className,document.querySelector('#toast').textContent,
@@ -96,7 +102,7 @@ test('WebXR enters stereo, aims, shoots, changes to tracked hands, and returns p
 })
 
 test('losing the viewer pose suspends play, then the headset desk resumes without firing', async t=>{
-  const {page,progress,clean}=await fixture(t,{viewport:{width:700,height:500},headset:true,path:'play/?go=campaign'})
+  const {page,progress,clean}=await fixture(t,{viewport:{width:700,height:500},headset:true,listen:true,path:'play/?go=campaign'})
   await page.getByRole('button',{name:/Enter VR/}).click()
   await page.waitForFunction(()=>observed.x.input[3]===1)
   await progress(4)
@@ -112,6 +118,7 @@ test('losing the viewer pose suspends play, then the headset desk resumes withou
     }
   })
   await page.waitForFunction(()=>observed.status[0]===2)
+  await page.waitForFunction(()=>rack.context.state==='suspended' && !rack.voices.size)
   await page.evaluate(()=>{window.trackingLost=false})
   await progress(6)
   // Pause lectern is 1.785 metres forward, with a slight inward slope.
@@ -120,6 +127,7 @@ test('losing the viewer pose suspends play, then the headset desk resumes withou
   await page.waitForTimeout(150)
   await button(page,'trigger',1)
   await page.waitForFunction(()=>observed.status[0]===1)
+  await page.waitForFunction(()=>rack.context.state==='running' && outputPeak()>.001)
   await progress(3)
   await button(page,'trigger',0)
   assert.equal(await page.evaluate(()=>observed.status[22]),1)

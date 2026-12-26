@@ -145,7 +145,7 @@ test('mobile navigation, touch input guide and Play now reach a playable game',a
 })
 
 test('a cold install caches the full game, handles audio byte ranges and survives an offline reload',async t=>{
-  const {page,loaded,url,errors}=await fixture(t,{path:'play/?offline&go=campaign',instrument:false})
+  const {page,loaded,url,errors}=await fixture(t,{path:'play/?offline&go=campaign',instrument:false,listen:true})
   await page.waitForFunction(()=>!!navigator.serviceWorker.controller)
   const cacheKeys=await page.evaluate(async()=>await caches.keys())
   assert.ok(cacheKeys.some(key=>key.startsWith('veinshot-'+new URL('../',page.url()).href)))
@@ -159,9 +159,23 @@ test('a cold install caches the full game, handles audio byte ranges and survive
     return [req.status,(await req.arrayBuffer()).byteLength,bad.status]
   })
   assert.deepEqual(check,[206,19,416])
+  const offline=await page.evaluate(async()=>{
+    const {clips,clipURL}=await import('../lib/audio.js')
+    const decoder=new OfflineAudioContext(2,1,24000)
+    const lengths=[]
+    for (let id=24;id<clips.length;id++) {
+      const res=await fetch(clipURL(id))
+      lengths.push((await decoder.decodeAudioData(await res.arrayBuffer())).duration)
+    }
+    return lengths
+  })
+  assert.equal(offline.length,11)
+  assert.ok(offline.every(seconds=>seconds>.2))
+  assert.ok(Math.abs(offline[0]-40)<.05)
   // The invalid byte range is the only expected HTTP error.
   assert.ok(errors.some(line=>line==='416 '+url+'assets/audio/dusk.mp3'))
   await page.locator('#pause').click()
+  await page.waitForFunction(()=>soundTrace.filter(v=>v.loop).length===4 && outputPeak()>.001)
   await page.getByRole('button',{name:'Main menu'}).click()
   await page.getByRole('button',{name:/Start campaign/}).waitFor()
   assert.deepEqual(errors.filter(line=>line!=='416 '+url+'assets/audio/dusk.mp3' && !line.includes('status of 416')),[])

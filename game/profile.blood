@@ -27,7 +27,9 @@ const OPT_PERF: u64 = 15
 const OPT_VIGNETTE: u64 = 16
 const OPT_REACH: u64 = 17
 const OPT_RAIL: u64 = 18
-const OPTIONS: u64 = 19
+const OPT_EFFECTS: u64 = 19
+const OPT_VOICE: u64 = 20
+const OPTIONS: u64 = 21
 /// Options up to here own one save word each. Later ones share the last word.
 const OPTION_WORDS: u64 = 17
 const EXTRAS: u64 = 127
@@ -35,7 +37,7 @@ const EXTRAS: u64 = 127
 fn choices(i: u64) -> u64 {
     match i {
         0 | 2 | 3 | 5 | 15 | 17 | 18 => 3
-        10 | 11 => 11
+        10 | 11 | 19 | 20 => 11
         8 | 14 => 4
         _ => 2
     }
@@ -46,7 +48,7 @@ struct Profile {
     levels: [u64; 36] = [0u64; 36]
     relics: [u64; 36] = [0u64; 36]
     ranks: [u64; 8] = [0u64; 8]
-    options: [u64; 19] = [1u64,0,0,0,0,1,0,0,3,0,8,4,0,1,0,0,1,0,0]
+    options: [u64; 21] = [1u64,0,0,0,0,1,0,0,3,0,8,4,0,1,0,0,1,0,0,10,10]
     dares: [bool; 36] = [false; 36]
     taught: bool = false
     records: [u64; 4] = [0u64; 4]
@@ -121,9 +123,10 @@ fn Profile.encode(p: Profile, mut out: [u32]) {
         out[40+i] = p.levels[i].to_u32()
         out[76+i] = p.relics[i].to_u32() | (if p.dares[i] { 2u32 } else { 0u32 })
     }
-    // Zero in a save from version 1.0 means the defaults and no lesson yet.
+    // Store attenuation so zero in an older save leaves both buses at full level.
     out[EXTRAS] = p.options[OPT_REACH].to_u32() | (p.options[OPT_RAIL].to_u32() << 2) |
-        (if p.taught { 16u32 } else { 0u32 })
+        (if p.taught { 16u32 } else { 0u32 }) |
+        ((10-p.options[OPT_EFFECTS]).to_u32() << 5) | ((10-p.options[OPT_VOICE]).to_u32() << 9)
 }
 
 fn Profile.decode(data: [u32]) -> Profile {
@@ -137,9 +140,13 @@ fn Profile.decode(data: [u32]) -> Profile {
     for i in 0..WEAPONS { p.ranks[i] = std.num.min(data[10+i].to_u64(),2u64) }
     let extra = data[EXTRAS].to_u64()
     p.taught = extra & 16 != 0
-    for i in 0..OPTIONS {
+    for i in 0..OPT_EFFECTS {
         let val = if i < OPTION_WORDS { data[18+i].to_u64() } else { (extra >> ((i-OPTION_WORDS)*2)) & 3 }
         if val < choices(i) { p.options[i] = val }
+    }
+    for i in OPT_EFFECTS..OPTIONS {
+        let cut = (extra >> (5+(i-OPT_EFFECTS)*4)) & 15
+        if cut <= 10 { p.options[i] = 10-cut }
     }
     for i in 0..ROOMS {
         p.levels[i] = std.num.min(3u64,data[40+i].to_u64())

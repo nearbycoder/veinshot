@@ -471,13 +471,13 @@ fn Run.shoot(mut r: Run, mut profile: Profile, origin: math.Vec3, forward: math.
         }
         let p = r.arena.pieces[hit.id]
         if p.kind == MIRROR {
-            r.arena.cue(BOUNCE,hit.pos)
+            r.arena.cue(BOUNCE,hit.pos,MIRROR)
             dir = reflect(dir,hit.normal)
             bank = true
         } else if p.kind == PRISM {
             // Two hops are enough for a pair of prisms and rule out a loop.
             if split >= SPLITS { break }
-            r.arena.cue(BOUNCE,p.pos)
+            r.arena.cue(BOUNCE,p.pos,PRISM)
             r.arena.pieces[hit.id].flash = 0.3
             for j in 0..2u64 {
                 if r.shoot(mut profile,p.pos,r.arena.facet(p,j),power,gun,rank,margin,split+1,hit.id) { good = true }
@@ -490,7 +490,7 @@ fn Run.shoot(mut r: Run, mut profile: Profile, origin: math.Vec3, forward: math.
                 good = true
                 if bank {
                     r.rebounds += 1
-                    r.arena.cue(BANKED,hit.pos)
+                    r.arena.cue(BANKED,hit.pos,if p.goal() { 1 } else { 0 })
                     r.award(mut profile,2)
                     if gun == VESPER && rank == 2 { r.rounds = std.num.min(r.mag(),r.rounds+1) }
                 }

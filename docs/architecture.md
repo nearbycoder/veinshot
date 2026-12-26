@@ -34,7 +34,7 @@ This distribution pins [Blood XR revision 5dfcc10](https://github.com/nearbycode
 
 ### Sound and rendering
 
-Web Audio places effects at Blood's world-space impact positions, with HRTF for the first voices and lower-cost equal-power panning when busy. The browser unlocks audio after a gesture. Native audio mixes the same source recordings with listener-relative stereo panning and attenuation. The callback consumes queued events and predecoded PCM. Both hosts add a hall reverb to placed sounds, duck music under the loudest clips and filter it during Focus. Volume, music, background focus and hand haptics are handled by the hosts.
+Web Audio places effects at Blood's world-space impact positions, with HRTF for the first voices and lower-cost equal-power panning when busy. The browser unlocks audio after a gesture. Native audio mixes the same source recordings with listener-relative stereo panning and attenuation. The callback consumes queued events and predecoded PCM. Both hosts add hall reverb to placed sounds, duck the score under heavy impacts, ricochets and speech, and filter it during Focus. They share a soft peak limit and cap simultaneous one-shots at 18. The [spotter](../game/spotter.blood) chooses a single call from the current simulation events. A pause, new chamber or loss of focus clears unfinished sounds. Volume controls leave haptics and written feedback active.
 
 The game keeps pools for beams, bolts, shards, smoke, bloodstains, spent brass, impact waves and [floating hit scores](../game/feedback.blood). The flat host preserves two ordered pointer presses between paints. Blood buffers one early shot at its original aim and drops it on weapon changes, reload or pause. Shader and mesh preparation happens at boot. Adaptive resolution is separate from simulation timing. The campaign has no forced camera motion. The marketing weapon viewer loads lazily and draws on demand. Preview stills provide a fallback if WebGL is unavailable.
 
@@ -44,7 +44,7 @@ Veinshot chooses the active gun hand before testing touches on the rail. Losing 
 
 ## Host extensions and storage
 
-The engine's baseline ABI remains intact. Veinshot adds `bxr_action`, `bxr_status`, `bxr_save`, `bxr_load` and `bxr_label`. Commands and status fields are defined in [commands](../game/commands.blood) and [exports](../game/exports.blood). The host reads 72 floats for HUD and presentation. It fetches the 128-word unsigned profile only after the revision changes. The scratch buffer is borrowed between frame operations.
+The engine's baseline ABI remains intact. Veinshot adds `bxr_action`, `bxr_status`, `bxr_save`, `bxr_load` and `bxr_label`. Commands and status fields are defined in [commands](../game/commands.blood) and [exports](../game/exports.blood). Both hosts read 74 floats for HUD and presentation. Field 72 marks a mirror or prism layout and 73 holds the current spotter caption ID. Older 72-float callers keep their original fields. The host fetches the 128-word unsigned profile only after the revision changes. The scratch buffer is borrowed between frame operations.
 
 | Word indices | Version 1 |
 | --- | --- |
@@ -58,7 +58,7 @@ The engine's baseline ABI remains intact. Veinshot adds `bxr_action`, `bxr_statu
 | 76–111 | Bit 0 chalice, bit 1 dare met |
 | 112–119 | Carried campaign gift counts |
 | 120–126 | Pending result card with previous score, shots, hits, injuries, stars, result flags and ichor. Word 125 keeps the chalice in bit 0, dare met in bit 1 and newly awarded in bit 2. |
-| 127 | Reach (bits 0–1), rail height (bits 2–3) and lesson finished (bit 4) |
+| 127 | Reach (bits 0–1), rail height (bits 2–3), lesson finished (bit 4), effects attenuation (bits 5–8) and spotter attenuation (bits 9–12). Each step cuts ten percentage points. Old saves leave both at full level. |
 
 [Campaign checkpoints](../game/checkpoint.blood) use the slots older builds left at zero. The saved frontier must match the first uncleared chamber. A malformed checkpoint is discarded separately from the profile. When a choice is pending the draft is derived again from the same seed and round. Restoring it skips all award and purchase logic. Once a gift is selected the saved checkpoint advances to the next room with that gift. The room map opens an independent run. Only clearing a new chamber can replace an unrelated campaign checkpoint.
 

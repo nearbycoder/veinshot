@@ -71,7 +71,9 @@ In XR a communion rail sits at your waist. The rack holds a model of every gun y
 
 With one tracked hand, dip the gun itself in the bowl for a moment. If a timed reload is already running, a charge finishes it early. After a hand load or a change of gun hand, release the trigger or pinch and press again to fire. Holding the trigger through an automatic reload still keeps a burst going.
 
-The browser's first interaction enables sound. Adjust ambient motion, flashes, target palette, HUD size, aim assistance, gun hand and audio independently. You can also touch or shoot the keys on the rail for reload, swap, focus and pause. Accessible controls vary by input profile.
+The browser's first interaction enables sound. Under **Settings → Sound & save** (or **Sound** at the lectern), **Sound** sets the overall volume. **Music**, **Effects** and **Spotter** have separate controls. The spotter introduces the first mirror and occasionally calls a successful bank or a clear. Read the same cues on screen or on the plaque and results board. A rising glass sound marks successive reflections. A centered tap confirms damage. The brass clink at the bowl is distinct from the charge locking into your gun.
+
+You can also adjust ambient motion, flashes, target palette, HUD size, aim assistance and gun hand. Touch or shoot the keys on the rail for reload, swap, focus and pause. Accessible controls vary by input profile.
 
 The local profile stores unlocks, room stars, chalices, records, equipment and settings. **Continue campaign** starts at the beginning of your next uncleared chamber with your gifts, max hearts, difficulty, oath and score. Closing after a clear but before picking a gift preserves the three offers. Choose **Claim gift** to pick up there. Retries reset the current chamber. Starting from **Rooms** gives you a fresh run and applies any new difficulty or oath. A side trip to an earlier room leaves your campaign checkpoint alone until you clear a new room. Finishing the campaign retires the checkpoint. Arcade, Survival and Daily are single-session runs.
 

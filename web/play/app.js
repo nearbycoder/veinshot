@@ -146,6 +146,7 @@ async function launch() {
     quality=null
     xr=null
     last=0
+    audio.reset()
     audio.setSilent(document.hidden)
     document.body.classList.remove('immersive')
     enterButton.disabled=false
@@ -169,6 +170,7 @@ async function launch() {
           last=0
         },
       })
+      audio.reset()
       audio.unlock()
       const session=await opening
       if (session.ended) return leave()
@@ -187,7 +189,12 @@ async function launch() {
       notify(e.message)
     }
   }
-  window.addEventListener('blur',()=>{if (controls.mode==='flat') controls.suspend()})
+  window.addEventListener('blur',()=>{
+    if (controls.mode==='flat') { controls.suspend(); audio.setSilent(true) }
+  })
+  window.addEventListener('focus',()=>{
+    if (controls.mode==='flat' && !document.hidden) audio.setSilent(false)
+  })
   document.addEventListener('visibilitychange',()=>{
     if (controls.mode!=='flat') return
     if (document.hidden) controls.suspend()

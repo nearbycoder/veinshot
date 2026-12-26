@@ -1,0 +1,64 @@
+/// A call is a single frame event. Its caption outlives the recording and is
+/// independent of speaker availability and volume. Never queue old advice.
+namespace veinshot
+
+struct Spotter {
+    serial: u64 = 0
+    guided: bool = false
+    praised: bool = false
+    previous_clear: u64 = NONE
+    line: u64 = 0
+    quiet: f32 = 0.0
+    praise_wait: f32 = 0.0
+    clear_wait: f32 = 0.0
+}
+
+priv fn Spotter.say(mut s: Spotter, line: u64) -> u32 {
+    s.line = line
+    s.quiet = 2.2
+    // Caption labels 37..40 correspond to recordings 31..34.
+    (line-6).to_u32()
+}
+
+fn Run.spot(mut r: Run, dt: f32) -> u32 {
+    if r.spotter.serial != r.serial {
+        r.spotter.serial = r.serial
+        r.spotter.line = 0
+        r.spotter.praised = false
+    }
+    r.spotter.quiet = std.f32.max(0.0,r.spotter.quiet-dt)
+    r.spotter.praise_wait = std.f32.max(0.0,r.spotter.praise_wait-dt)
+    r.spotter.clear_wait = std.f32.max(0.0,r.spotter.clear_wait-dt)
+    if r.spotter.quiet < 0.38 { r.spotter.line = 0 }
+    if r.state != PLAY && r.state != WON && r.state != FINISHED {
+        r.spotter.line = 0
+        return 0
+    }
+    let bank = false
+    let clear = false
+    for c in r.arena.cues {
+        if c.code == BANKED && c.value == 1 { bank = true }
+        if c.code == SUCCESS { clear = true }
+    }
+    // A Keeper may fall while sentries are still alive. Only the actual
+    // victory gets a call, never a phase change or a restored gift screen.
+    if clear && r.spotter.quiet == 0.0 && r.spotter.previous_clear != r.room &&
+       (r.arena.boss != NONE || r.spotter.clear_wait == 0.0) {
+        r.spotter.previous_clear = r.room
+        r.spotter.clear_wait = 9.0
+        return r.spotter.say(if r.arena.boss == NONE { 39 } else { 40 })
+    }
+    if r.state != PLAY { return 0 }
+    if bank { r.spotter.guided = true }
+    if r.spotter.quiet > 0.0 { return 0 }
+    if !r.spotter.guided && r.arena.reflector == MIRROR && r.arena.boss == NONE {
+        r.spotter.guided = true
+        return r.spotter.say(37)
+    }
+    if bank && r.lesson == 0 && !r.spotter.praised && r.spotter.praise_wait == 0.0 {
+        r.spotter.praised = true
+        r.spotter.praise_wait = 12.0
+        return r.spotter.say(38)
+    }
+    0
+}
