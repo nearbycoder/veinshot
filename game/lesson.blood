@@ -67,7 +67,11 @@ fn lesson_text(step: u64, way: u64) -> str {
 
 fn Run.way(r: Run) -> u64 { if !r.hands { 0 } else if r.bare { 2 } else { 1 } }
 
-fn Run.hint(r: Run) -> str { if r.lesson > 0 { lesson_text(r.lesson,r.way()) } else { chapter(r.room).hint } }
+fn Run.hint(r: Run) -> str {
+    if r.lesson > 0 { return lesson_text(r.lesson,r.way()) }
+    if r.arena.boss != NONE && !r.arena.pieces[r.arena.boss].active && r.left() > 0 { return note_text(31) }
+    chapter(r.room).hint
+}
 
 /// Load, Carry and Defend have one task each, regardless of the target count.
 fn Run.left(r: Run) -> u64 {
@@ -138,11 +142,19 @@ fn Run.lesson_tick(mut r: Run, dt: f32) {
     }
 }
 
+// Leaving while praise is showing must release the trigger lock. Only a
+// finished or explicitly skipped lesson is marked as taught in the profile.
+fn Run.clear_lesson(mut r: Run) {
+    r.dismissed = false
+    r.lesson = 0
+    r.lesson_wait = 0.0
+    r.parried = 0
+}
+
 /// Finished or skipped. A new player walks into chamber one, everyone else
 /// returns to the menu they came from.
 fn Run.dismiss(mut r: Run, mut p: Profile) {
-    r.dismissed = false
-    r.lesson = 0
+    r.clear_lesson()
     if !p.taught { p.taught = true; p.revision += 1 }
     if p.cleared() == 0 { r.begin(p,CAMPAIGN,0) }
     else { r.command(mut p,HOME,0) }

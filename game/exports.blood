@@ -45,7 +45,7 @@ pub fn bxr_frame(
     let (lease, s) = open(h)
     let f = bxr.input.Frame.decode(input)
     // The host draws and listens from the poses this puts back.
-    s.world.rig.apply(mut f)
+    s.game.apply_rig(mut s.world,mut f)
     bxr.input.write_views(f, mut input)
     s.world.begin()
     update(mut s.game, mut s.world, f)

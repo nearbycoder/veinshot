@@ -56,7 +56,7 @@ test "the mirror preview agrees with the fired ray at both edges and an oblique 
             if hit.any() { g.effects.plan(mut w,g.run,hit,dir,0.065) }
             let _ = g.run.shoot(mut g.profile,from,dir,1,VESPER,0,0.065)
             let inside = fraction.abs() < 1.0
-            let path = g.effects.path[0]
+            let path = g.effects.path[0].core
             assert w.shown(path) == inside
             if !inside { assert g.run.arena.beam_at == 1; continue }
             let actual = g.run.arena.beams[1]
@@ -75,11 +75,12 @@ test "the split preview marks a live destination for each bank after the wheel t
     let dir = g.run.arena.pieces[3].pos.sub(eye()).normalize_or_zero()
     let hit = g.run.arena.cast(eye(),dir,0.065)
     g.effects.plan(mut w,g.run,hit,dir,0.065)
+    assert w.shown(g.effects.path[0].arrow)
     assert g.run.shoot(mut g.profile,eye(),dir,1,VESPER,0,0.065)
     assert g.run.rebounds == 2
     for i in 0..3u64 {
-        assert w.shown(g.effects.path[i])
-        assert endpoint(w,g.effects.path[i]).sub(g.run.arena.beams[i+1].end).length() < 0.002
+        assert w.shown(g.effects.path[i].core)
+        assert endpoint(w,g.effects.path[i].core).sub(g.run.arena.beams[i+1].end).length() < 0.002
     }
     for i in 0..2u64 {
         let ring = g.effects.goals[i]
@@ -91,7 +92,8 @@ test "the split preview marks a live destination for each bank after the wheel t
     g.effects.unplan(mut w)
     g.effects.plan(mut w,g.run,hit,dir,0.065)
     for ring in g.effects.goals { assert !w.shown(ring) }
-    assert !w.shown(g.effects.path[1]) && !w.shown(g.effects.path[2])
+    assert !w.shown(g.effects.path[0].arrow)
+    assert !w.shown(g.effects.path[1].core) && !w.shown(g.effects.path[2].core)
 }
 
 test "the needle shows the ricochet through the pane in Transfusion" {
@@ -110,8 +112,8 @@ test "the needle shows the ricochet through the pane in Transfusion" {
     assert g.run.shoot(mut g.profile,eye(),dir,2,STITCH,0,0.065)
     assert g.run.rebounds == 1
     for i in 0..2u64 {
-        assert w.shown(g.effects.path[i])
-        assert endpoint(w,g.effects.path[i]).sub(g.run.arena.beams[i+1].end).length() < 0.002
+        assert w.shown(g.effects.path[i].core)
+        assert endpoint(w,g.effects.path[i].core).sub(g.run.arena.beams[i+1].end).length() < 0.002
     }
     assert w.shown(g.effects.goals[0])
 }
@@ -207,7 +209,7 @@ test "a moving eye can enter and leave a bank and a crossing bolt intercepts it"
         let hit = g.run.shoot(mut g.profile,eye(),dir,1,VESPER,0,0.065)
         assert hit == (step != 1) && w.shown(g.effects.goals[0]) == hit
         if hit {
-            assert endpoint(w,g.effects.path[0]).sub(g.run.arena.beams[1].end).length() < 0.002
+            assert endpoint(w,g.effects.path[0].core).sub(g.run.arena.beams[1].end).length() < 0.002
             assert g.run.arena.pieces[0].active == (step == 2)
         }
     }
@@ -235,4 +237,40 @@ test "Keeper retries describe the surviving seals, exposed heart or remaining at
     r.clock = 0.01
     r.tick(mut p,0.05,eye())
     assert r.state == LOST && r.expired && r.loss_hint() == 33
+}
+
+test "the stereo bank keeps a visible width in performance mode and clears on pause" {
+    let w = bxr.World.new()
+    let g = setup(mut w)
+    g.profile.options[OPT_PERF] = 1
+    g.run.open_room(g.profile,18)
+    let mirror = g.run.arena.pieces[1]
+    let mark = g.run.arena.bank_mark(mirror,v(0.15,1.31,-0.175))
+    for i in 0..18u64 { vr_frame(mut w,mut g,mark.pos,false) }
+    let beam = g.effects.path[0].core
+    assert w.shown(beam)
+    // At a wide headset FOV and 1,024 pixels per eye, leave at least two
+    // pixels in the bright core at the middle of a valid crossing.
+    assert w.scale(beam).x >= 0.004*w.pos(beam).sub(eye()).length()
+    g.run.command(mut g.profile,HALT,0)
+    vr_frame(mut w,mut g,mark.pos,false)
+    assert !w.shown(beam) && !w.shown(g.effects.path[0].edge) && !w.shown(g.effects.path[0].arrow)
+}
+
+test "reduced motion keeps a bolt on its collision course without spinning its markers" {
+    let w = bxr.World.new()
+    let g = setup(mut w)
+    g.profile.options[OPT_MOTION] = 1
+    g.run.open_room(g.profile,23)
+    let from = v(0.0,1.55,-5.6)
+    g.run.arena.bolt(0,from,eye(),3.0,0.22)
+    let e = g.effects.bolts[0]
+    vr_frame(mut w,mut g,from,false)
+    let rot = w.rot(e)
+    for i in 0..8u64 { vr_frame(mut w,mut g,from,false) }
+    assert w.pos(e).z > from.z && w.pos(e) == g.run.arena.bolts[0].pos
+    assert w.rot(e) == rot
+    g.run.command(mut g.profile,HALT,0)
+    vr_frame(mut w,mut g,from,false)
+    assert !w.shown(e)
 }

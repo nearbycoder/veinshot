@@ -26,6 +26,25 @@ const SOUND: u64 = 21
 const RESUME: u64 = 22
 const PRACTICE: u64 = 23
 
+fn Run.home(mut r: Run, p: Profile) {
+    r.clear_lesson()
+    r.state = LOBBY
+    r.parent = LOBBY
+    r.page = 0
+    r.arena.release(true)
+    r.restore_seat = true
+    r.reveal = 0.0
+    r.focus = 0.0
+    r.message_time = 0.0
+    r.mode = CAMPAIGN
+    r.boon = [0u64; 8]
+    r.gun = p.gun
+    r.rank = p.ranks[r.gun]
+    r.rounds = r.mag()
+    r.reloading = 0.0
+    r.charge = 0.0
+}
+
 fn Run.command(mut r: Run, mut p: Profile, code: u64, arg: u64) {
     if code == TODAY { r.day = arg; return }
     if code == SOUND && arg <= 10 { p.options[OPT_AUDIO] = arg; p.revision += 1; return }
@@ -39,16 +58,7 @@ fn Run.command(mut r: Run, mut p: Profile, code: u64, arg: u64) {
         if code == TILT { r.viewer_tilt = clamp(arg.to_f32()*0.0001-10.0,-1.0,1.0) }
         return
     }
-    if code == HOME {
-        r.lesson = 0
-        r.dismissed = false
-        r.state = LOBBY
-        r.parent = LOBBY
-        r.page = 0
-        r.arena.release(true)
-        r.gun = p.gun
-        return
-    }
+    if code == HOME { r.home(p); return }
     if code == HALT && r.state == PLAY {
         r.state = PAUSE
         r.arena.release(true)
@@ -60,7 +70,7 @@ fn Run.command(mut r: Run, mut p: Profile, code: u64, arg: u64) {
         if r.state == PAUSE && r.page != 0 { r.page = 0; return }
         if r.state == PAUSE { r.state = PLAY }
         else if r.state >= ARMORY { r.state = r.parent }
-        else if r.state == WON || r.state == FINISHED || r.state == LOST { r.state = LOBBY; r.parent = LOBBY; r.gun = p.gun }
+        else if r.state == WON || r.state == FINISHED || r.state == LOST { r.home(p) }
         r.page = 0
         return
     }

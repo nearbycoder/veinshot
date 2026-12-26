@@ -28,6 +28,7 @@ struct Run {
     arena: Arena
     state: u64 = LOBBY
     reveal: f32 = 0.0
+    restore_seat: bool = false
     parent: u64 = LOBBY
     mode: u64 = CAMPAIGN
     page: u64 = 0
@@ -178,7 +179,7 @@ fn Run.open_room(mut r: Run, p: Profile, id: u64) {
     r.mark = 0.0
     r.aimed = EMPTY
     r.page = 0
-    r.lesson = 0
+    r.clear_lesson()
     let limit = r.arena.limit
     if r.mode == ARCADE { limit = if r.arena.boss != NONE { 52.0 } else { 26.0 } }
     if r.mode == DAILY { limit = if r.arena.boss != NONE { 60.0 } else { 39.0 } }

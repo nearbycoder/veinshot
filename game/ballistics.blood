@@ -48,11 +48,15 @@ fn Piece.intersection(p: Piece, origin: math.Vec3, dir: math.Vec3, assist: f32) 
     t
 }
 
+fn Arena.prism_live(a: Arena, prism: Piece) -> bool {
+    a.pieces[prism.mirror_target].solid() || a.pieces[prism.twin].solid()
+}
+
 fn Arena.bank_live(a: Arena, mirror: Piece) -> bool {
     if mirror.mirror_target == NONE { return false }
     let target = a.pieces[mirror.mirror_target]
     if !target.solid() { return false }
-    target.kind != PRISM || a.pieces[target.mirror_target].solid() || a.pieces[target.twin].solid()
+    target.kind != PRISM || a.prism_live(target)
 }
 
 /// Unfold a fixed shield across its mirror plane. The visual guide follows
@@ -478,7 +482,7 @@ fn Run.shoot(mut r: Run, mut profile: Profile, origin: math.Vec3, forward: math.
             for j in 0..2u64 {
                 if r.shoot(mut profile,p.pos,r.arena.facet(p,j),power,gun,rank,margin,split+1,hit.id) { good = true }
             }
-            if !good && !r.arena.pieces[p.mirror_target].solid() && !r.arena.pieces[p.twin].solid() { r.note(36) }
+            if !good && !r.arena.prism_live(p) { r.note(36) }
             break
         } else {
             let did = r.impact(hit.id,power,bank,gun,rank)

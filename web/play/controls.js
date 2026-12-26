@@ -228,7 +228,7 @@ export class Controls {
       if (!e.repeat && e.code==='KeyM') return this.mute()
       if (!e.repeat && e.code==='KeyF') return this.screen()
       if (s[0]!==S.play) {
-        const counts={[S.map]:6,[S.armory]:8,[S.trophies]:4,[S.settings]:3,[S.help]:4}
+        const counts={[S.map]:6,[S.armory]:8,[S.trophies]:4,[S.settings]:4,[S.help]:4}
         const count=counts[s[0]]
         if (count && (e.code==='ArrowLeft'||e.code==='ArrowRight')) {
           e.preventDefault()

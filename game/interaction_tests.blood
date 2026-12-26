@@ -42,7 +42,7 @@ fn vr_frame(mut w: bxr.World, mut g: Game, target: math.Vec3, trigger: bool, sec
         }
     }
     let f = bxr.input.Frame.decode(input)
-    w.rig.apply(mut f)
+    g.apply_rig(mut w,mut f)
     w.begin()
     update(mut g,mut w,f)
 
@@ -572,4 +572,67 @@ test "a continuous burst still carries through an automatic reload" {
     g.run.rounds = 1
     for i in 0..122u64 { vr_frame(mut w,mut g,miss,true) }
     assert g.run.loads == 1 && g.run.attempts == 2 && g.run.rounds == 15
+}
+
+test "leaving a completed lesson scene cannot lock the trigger in another mode" {
+    let w = bxr.World.new()
+    let g = setup(mut w)
+    g.profile.levels = [3u64; 36]
+    let rest = v(0.0,4.5,-5.0)
+    for mode in [CAMPAIGN,ARCADE,ENDLESS,DAILY] {
+        g.run.command(mut g.profile,PRACTICE,0)
+        for i in 0..15u64 { vr_frame(mut w,mut g,rest,false) }
+        vr_frame(mut w,mut g,v(0.0,1.92,-5.9),true)
+        for i in 0..3u64 { vr_frame(mut w,mut g,rest,false) }
+        assert g.run.lesson == 1 && g.run.lesson_wait > 0.0
+        g.run.command(mut g.profile,HALT,0)
+        g.run.command(mut g.profile,HOME,0)
+        vr_frame(mut w,mut g,rest,false)
+        if mode == CAMPAIGN { g.run.command(mut g.profile,BEGIN,0) }
+        else { g.run.command(mut g.profile,SERIES,mode) }
+        for i in 0..18u64 { vr_frame(mut w,mut g,rest,false) }
+        assert g.run.mode == mode && g.run.attempts == 0
+        for i in 0..3u64 { vr_frame(mut w,mut g,rest,true) }
+        for i in 0..3u64 { vr_frame(mut w,mut g,rest,false) }
+        assert g.run.attempts == 1 && g.run.lesson_wait == 0.0
+        g.run.command(mut g.profile,HOME,0)
+    }
+}
+
+test "pause keeps the player's place but leaving for a new run restores the calibrated seat" {
+    let w = bxr.World.new()
+    let g = setup(mut w)
+    g.profile = Profile { levels: [3u64; 36], ranks: [2u64; 8], gun: HORNET }
+    g.profile.options[OPT_TRAVEL] = 2
+    let rest = v(0.0,4.5,-5.0)
+    g.run.begin(g.profile,DAILY,0)
+    for i in 0..18u64 { vr_frame(mut w,mut g,rest,false,false,1.12) }
+    let seat = w.rig
+    assert (seat.pos.y-0.43).abs() < 0.001
+    for dead in [false,true] {
+        for i in 0..70u64 { vr_frame(mut w,mut g,rest,false,false,1.12,0,1.0) }
+        for i in 0..12u64 { vr_frame(mut w,mut g,rest,false,false,1.12,1,1.0) }
+        let moved = w.rig
+        assert moved.pos.x > 0.58 && moved.yaw.abs() > 0.5
+        g.run.command(mut g.profile,HALT,0)
+        vr_frame(mut w,mut g,rest,false,false,1.12)
+        g.run.command(mut g.profile,BACK,0)
+        vr_frame(mut w,mut g,rest,false,false,1.12)
+        assert w.rig == moved
+        if dead {
+            g.run.hp = 1
+            g.run.arena.bolt(0,w.rig.point_to_world(v(0.0,1.12,-0.1)),eye(),1.0,0.25)
+            vr_frame(mut w,mut g,rest,false,false,1.12)
+            assert g.run.state == LOST
+            g.run.command(mut g.profile,BACK,0)
+        } else {
+            g.run.command(mut g.profile,SLOW,0)
+            g.run.command(mut g.profile,HALT,0)
+            g.run.command(mut g.profile,HOME,0)
+        }
+        assert g.run.state == LOBBY && g.run.gun == HORNET && g.run.rank == 2 && g.run.focus == 0.0
+        g.run.command(mut g.profile,SERIES,if dead { ENDLESS } else { ARCADE })
+        for i in 0..6u64 { vr_frame(mut w,mut g,rest,false,false,1.12) }
+        assert w.rig == seat && g.run.attempts == 0 && g.run.hp == g.run.max_hp
+    }
 }

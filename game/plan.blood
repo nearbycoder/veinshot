@@ -2,21 +2,58 @@
 /// same casts as the bullet, so a line that ends on an eye is a promise.
 namespace veinshot
 
+@derive(Copy)
+struct GuideLine {
+    core: bxr.Entity
+    edge: bxr.Entity
+    arrow: bxr.Entity
+}
+
+fn GuideLine.new(mut w: bxr.World, art: Art) -> GuideLine {
+    let core = art.put(mut w,ROOT,BOX,BRIGHT,AQUA,ORIGIN)
+    let edge = art.put(mut w,ROOT,BOX,VOID,BLACK,ORIGIN)
+    let arrow = art.put(mut w,ROOT,BLADE,BRIGHT,WHITE,ORIGIN)
+    art.part(mut w,arrow,BLADE,VOID,BLACK,v(0.0,0.0,-1.05),v(1.42,1.35,0.72))
+    let sight = GuideLine { core,edge,arrow }
+    sight.hide(mut w)
+    sight
+}
+
+priv fn GuideLine.hide(sight: GuideLine, mut w: bxr.World) {
+    w.set_shown(sight.core,false)
+    w.set_shown(sight.edge,false)
+    w.set_shown(sight.arrow,false)
+}
+
 fn Effects.unplan(mut fx: Effects, mut w: bxr.World) {
-    for e in fx.path { w.set_shown(e,false) }
+    for sight in fx.path { sight.hide(mut w) }
     for e in fx.fuse { w.set_shown(e,false) }
     for e in fx.goals { w.set_shown(e,false) }
 }
 
-priv fn Effects.segment(fx: Effects, mut w: bxr.World, i: u64, from: math.Vec3, to: math.Vec3, good: bool) {
-    if i >= fx.path.len() { return }
-    line(mut w,fx.path[i],from,to,if good { 0.021 } else { 0.014 })
-    w.set_color(fx.path[i],ink(if good { AQUA } else { BLUE },if good { 235 } else { 140 }))
+// Scale by viewing distance for a steady angular width in either eye. Project
+// a dark edge just behind the core so it stays readable over bright windows.
+priv fn GuideLine.draw(sight: GuideLine, mut w: bxr.World, head: math.Vec3, from: math.Vec3, to: math.Vec3, good: bool) {
+    let mid = from.lerp(to,0.5)
+    let distance = clamp(mid.sub(head).length(),3.6,12.0)
+    let width = distance * (if good { 0.0048f32 } else { 0.0029f32 })
+    line(mut w,sight.edge,head.lerp(from,1.012),head.lerp(to,1.012),width*1.76)
+    line(mut w,sight.core,from,to,width)
+    w.set_color(sight.core,ink(if good { AQUA } else { BLUE }))
+    if !good { return }
+    let facing = math.Quat.from_rotation_arc(math.Vec3.Z,head.sub(mid).normalize_or_zero())
+    let axis = facing.conjugate().mul_vec3(to.sub(from))
+    if axis.x*axis.x + axis.y*axis.y < 144.0*width*width { return }
+    w.set_shown(sight.arrow,true)
+    w.set_pos(sight.arrow,mid.lerp(head,0.011))
+    w.set_rot(sight.arrow,facing.mul(rz(-std.f32.atan2(axis.x,axis.y))))
+    w.set_scale(sight.arrow,v(width*4.7,width*5.4,width*0.78))
 }
 
 // All branches share the same fixed pool. No allocation or mutation of the
 // live arena is needed while the player holds a sightline.
 struct Guide {
+    head: math.Vec3
     paths: u64 = 0
     goals: u64 = 0
     fuses: u64 = 0
@@ -35,9 +72,13 @@ priv fn Run.payoff(r: Run, hit: Hit, bank: bool) -> bool {
 priv fn Effects.link(fx: Effects, mut w: bxr.World, r: Run, mut guide: Guide, start: math.Vec3,
                      dir: math.Vec3, next: Hit, bank: bool) {
     if guide.paths >= fx.path.len() { return }
-    let more = next.any() && !next.bolt && (r.arena.pieces[next.id].kind == MIRROR || r.arena.pieces[next.id].kind == PRISM)
+    let more = false
+    if next.any() && !next.bolt {
+        let p = r.arena.pieces[next.id]
+        more = p.kind == MIRROR || (p.kind == PRISM && r.arena.prism_live(p))
+    }
     let good = r.payoff(next,bank)
-    fx.segment(mut w,guide.paths,start,if next.any() { next.pos } else { start.add(dir.scale(8.0)) },more || good)
+    fx.path[guide.paths].draw(mut w,guide.head,start,if next.any() { next.pos } else { start.add(dir.scale(8.0)) },more || good)
     guide.paths += 1
     if guide.goals >= fx.goals.len() || !good { return }
     let pos = if next.bolt { r.arena.bolts[next.id].pos } else { r.arena.pieces[next.id].pos }
@@ -49,8 +90,8 @@ priv fn Effects.link(fx: Effects, mut w: bxr.World, r: Run, mut guide: Guide, st
     w.set_scale(ring,size(radius*2.5))
 }
 
-fn Effects.plan(mut fx: Effects, mut w: bxr.World, r: Run, first: Hit, forward: math.Vec3, margin: f32) {
-    let guide = Guide {}
+fn Effects.plan(mut fx: Effects, mut w: bxr.World, r: Run, first: Hit, forward: math.Vec3, margin: f32, head: math.Vec3 = ORIGIN) {
+    let guide = Guide { head: if head == ORIGIN { eye() } else { head } }
     fx.route(mut w,r,mut guide,first,forward,margin,0)
 }
 

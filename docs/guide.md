@@ -22,7 +22,7 @@ In VR, a new player starts with six short lessons on shooting, loading, ricochet
 | Red casks, hanging blocks and glass | Pop a cask to chain explosions, hit a block to drop it or break a pane to expose a target. Spiked mines cost health. |
 | Amber diamond or numbered bell | Shoot all linked diamonds. Ring bells from 1 upward. A wrong number resets the sequence. |
 | Weight and empty socket | Aim, hold and slide the weight to the matching number. Release to drop it. A missed weight returns so you can try again. |
-| Incoming orange bolt | Shoot it before it hits. The attacker's light changes just before the shot. Moving your head is optional. |
+| Orange bolt with three gold points | Shoot the bright center before it hits. With reduced motion on, the points stay still while the bolt travels toward you. Moving your head is optional. |
 | Keeper armor | Three groups of crimson lights track the three layers of the heart. Gold circles with three points warn where bolts will form. Shoot the bolts once they leave the circles. |
 
 ## Four ways to play
@@ -49,7 +49,7 @@ Every weapon has two permanent upgrades costing five and nine ichor. Your equipm
 
 ## Plan the shot, then break the room
 
-Aim at a mirror or prism and the guide traces the route, bounce by bounce. Rings mark the live targets on each branch. With Stitch, the guide also follows the needle through glass. The mirror dial disappears when its target falls or the bank is out of reach from your hand. Aim at a cask and lines show what the blast will set off next. Explosions, falling blocks and arcs run one after another, so you can watch a chain travel through the room.
+Aim at a mirror or prism and the guide traces the route, bounce by bounce. A white arrow shows the direction of travel along a cyan line. Rings mark the live targets on each branch. With Stitch, the guide also follows the needle through glass. The mirror dial disappears when its target falls or the bank is out of reach from your hand. Aim at a cask and lines show what the blast will set off next. Explosions, falling blocks and arcs run one after another, so you can watch a chain travel through the room.
 
 Every chamber also has a **dare**, shown on the pause and room screens. It might ask you to beat a clock, land banked hits or clear the room in one chain. For a one-magazine dare, choose a gun before firing and finish without reloading or switching. Each target hit by a split shot counts toward a banking dare. Meeting a dare once pays two ichor and marks the room on the map. Dares are separate from stars, so you can chase them on different visits.
 

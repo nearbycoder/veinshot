@@ -88,14 +88,14 @@ export class Display {
       nodes.title.textContent=s[64]?game.label(27,s[64]):game.label(0,room)
       nodes.cycle.disabled=s[1]===3 || cleared(p)<2
       display(nodes.focus,s[46]!==3 && (s[1]!==0||cleared(p)>=3))
-      display(nodes.boss,s[41]>0)
       display(nodes.clock,s[51]>0)
       nodes.health.setAttribute('aria-valuemax',s[5])
       this.seen=false
     }
-    if (fresh || s[65]!==b[65] || (s[16]>0)!==(b[16]>0)) {
+    const sentries=s[41]>0 && s[40]===0 && s[11]>0
+    if (fresh || s[65]!==b[65] || (s[16]>0)!==(b[16]>0) || (s[40]>0)!==(b[40]>0)) {
       const lesson=s[64]
-      set(nodes.hint,!lesson ? game.label(1,room) : s[65] ? (lesson===2?'Loaded.':'Good.') :
+      set(nodes.hint,sentries ? game.label(14,31) : !lesson ? game.label(1,room) : s[65] ? (lesson===2?'Loaded.':'Good.') :
         lesson===2 && s[16]>0 ? 'Loading…' : game.label(26,lesson))
     }
     if (fresh || s[8]!==b[8]) set(nodes.gun,game.label(4,s[8]))
@@ -130,13 +130,16 @@ export class Display {
       nodes.clock.innerHTML=icon('clock')+Math.floor(n/60)+':'+padded(n%60)
       nodes.clock.classList.toggle('urgent',n<=8)
     }
-    if (s[41] && (fresh || s[40]!==b[40])) bossFill.style.transform='scaleX('+s[40]/s[41]+')'
+    if (fresh || s[40]!==b[40]) {
+      display(nodes.boss,s[40]>0)
+      if (s[41]) bossFill.style.transform='scaleX('+s[40]/s[41]+')'
+    }
     if (fresh || s[42]!==b[42]) {
       display(nodes.wards,s[42]>0)
       set(nodes.wards,s[42]+(s[42]===1?' seal':' seals'))
     }
     if (fresh || s[35]!==b[35]) {
-      display(nodes.note,s[35]!==0)
+      display(nodes.note,s[35]!==0 && !(sentries && s[35]===31))
       set(nodes.note,s[35]?game.label(14,s[35]):'')
     }
     if (fresh || s[36]!==b[36]) {

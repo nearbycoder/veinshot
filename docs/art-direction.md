@@ -27,6 +27,8 @@ Weapon metal reflects the hall: open sky past the altar, a fire at either side a
 
 On a machine set up for the [Linux native check](native.md#linux-replay), run `npm run build` first. `npm run capture` takes 36 room stills, eight weapon stills and one headset view through the native renderer and encodes them with FFmpeg. `npm run trailer -- --check` rehearses the camera and input trace. `npm run trailer` writes the two films, using about 13 GiB of temporary raw frames under `.work/native`. Keep at least 16 GiB free. The encode needs FFmpeg with librsvg, FreeType, drawtext, libx264, libvpx, libopus, AAC and WebP support. These optional tools share scratch files. Run one capture job at a time.
 
+Run `npm run capture -- --featured` to refresh just the four 1920 × 1080 gallery highlights in [assets/previews](../assets/previews). The cover (`room-18.webp`) follows a shot off the left mirror. The Keeper views show Mother Static mid-volley (`room-17.webp`) and Saint Vey behind three seals (`room-35.webp`). The rail view (`headset.webp`) uses two emulated controllers and a single wide eye to show a charge beside the empty Vesper.
+
 The trailer is an edited gameplay replay. Its camera moves deliberately, the flat HUD is hidden and an unlocked profile gives the recording access to every room. One scene uses headset input and a single wide eye to show a charge being loaded by hand. It is emulated input, not a capture from a physical headset. The edit uses titles, a vignette, the host's sound mix and the recorded boss track. Check the English captions in [trailer.en.vtt](../assets/trailer.en.vtt) whenever the edit changes. The film and gallery stills are committed, so ordinary builds never need to record a new trailer.
 
 ## Image generation record

@@ -19,6 +19,10 @@ The seated simulation test fires the starting revolver, drags weights, intercept
 
 Two more campaign tours feed poses and trigger presses through the actual Blood XR input path, once seated with a right controller and once standing with a left controller. The seated tour plays the whole lesson and loads its guns by hand from the bowl. The standing tour skips the lesson and uses automatic reload. Both start at the lobby, collect the chalices, drag weights, take gifts at the lectern and finish the game. Movement tests check snap turns, cancelling teleport during pause, platform edges and the calibrated eye height after walking and landing. A survival sweep tests each layout with five extra opponents and maximum wave speed. A second run plays 76 consecutive waves to check health, gifts, district order, Keepers and reward options when upgrades reach the cap. The projectile checks compare the actual volley with the gold warnings before launch, including the moving origins and all three Keeper phases.
 
+The [interaction tests](../game/interaction_tests.blood) switch hands, lose and regain tracking, reload with a held trigger and leave a lesson while its success message is on screen. Pause keeps the current position. A separate run after returning to the menu starts at the last calibration. Another test plays 36 six-room Arcade courses, reaching all six Keepers while a Campaign reward is pending, then checks that the original choices and score survive.
+
+The [route tests](../game/route_tests.blood) reconstruct the visible endpoints from the beam transforms and compare them with fired shots at mirror edges, through glass and across split paths. They also check moving targets, spent prisms, bolt interception, reduced motion and the angular width of a crossing in performance mode.
+
 The [weapon tests](../game/weapon_tests.blood) verify base and upgraded piercing, pellet counts, splash radius, dart timing after a magazine extension or a refund, arc damage and charged shots. Afterlife must preserve overlapping delayed shots at maximum fire rate and grant at most one accuracy credit per trigger pull.
 
 The dare test searches weapons, timing and routes until it meets each of the 36 dares. The star test checks that every chamber can earn three stars without drafted gifts. The reference run used Vesper, with its two permanent upgrades after five rooms. A separate sweep plays 365 complete UTC daily courses from 13 December 2026 through 12 December 2027, carrying health, gifts and locked equipment between rooms. A checkpoint test reloads before and after each campaign choice through the finale and checks that banked rewards stay unchanged.
@@ -43,6 +47,8 @@ A Linux development run on an AMD Ryzen 9 8945HS, Node 26.10.0, Blood 0.0.19, re
 | v1.0.0, stereo | 0.046 ms | 0.054 ms | 0.066 ms | 70 | 96,556 | 3.625 MiB |
 
 These are the middle of three runs, alternating the two builds. The unit tests fail above 99 draw groups, 1,699 instances or 134,999 triangles.
+
+The [runtime tests](../tests/runtime.test.mjs) also check those budgets with both controllers visible, a Volta aimed at mirrors and Keepers, and frame intervals varying from 11 to 69 ms. They repeat the route and check for WASM memory growth after warm-up.
 
 Use `/play/?go=campaign&stats` for the browser's diagnostic overlay. It shows the observed animation callback rate, draw groups, triangles and module memory on the page. The headset compositor may report different rates. Use runtime profiling tools for device measurements.
 

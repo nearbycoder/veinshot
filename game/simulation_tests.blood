@@ -436,6 +436,37 @@ test "keeper timing with delayed aim samples and a slower trigger" {
     assert clears[0] > clears[2] && clears[1] >= 48
 }
 
+test "a full Arcade run and its gifts leave a pending campaign reward intact" {
+    let keepers = [false; 6]
+    for day in 20800..20836u64 {
+        let p = Profile { taught: true }
+        let r = Run.new()
+        r.command(mut p,TODAY,day)
+        r.command(mut p,BEGIN,0)
+        play_room(mut r,mut p,true)
+        assert r.state == WON && p.checkpoint.pending
+        let score = r.points
+        let draft = r.offers
+        r.command(mut p,HOME,0)
+        r.command(mut p,SERIES,ARCADE)
+        for step in 0..6u64 {
+            assert r.mode == ARCADE && r.state == PLAY && r.round == step
+            if step == 5 { keepers[r.room/6] = true }
+            play_room(mut r,mut p,false)
+            if step < 5 {
+                assert r.state == WON
+                r.command(mut p,DRAFT,step%3)
+            }
+        }
+        assert r.state == FINISHED && p.records[ARCADE] == r.points
+        r.command(mut p,BACK,0)
+        r.command(mut p,RESUME,0)
+        assert r.state == WON && r.mode == CAMPAIGN && r.room == 0
+        assert r.points == score && r.offers == draft && r.boon == [0u64; 8]
+    }
+    for reached in keepers { assert reached }
+}
+
 test "a year of daily runs carries health and gifts through each five-room course" {
     for date in 20800..21165u64 {
         let p = Profile {}

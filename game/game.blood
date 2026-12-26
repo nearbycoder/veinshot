@@ -17,6 +17,7 @@ pub struct Game {
     desk: Lectern = Lectern {}
     tracker: bxr.input.Tracker
     loco: bxr.interact.Locomotion
+    seat: bxr.input.Rig = bxr.input.Rig {}
     last_room: u64 = 0
     last_gun: u64 = NONE
     last_contrast: u64 = NONE
@@ -80,6 +81,18 @@ fn Game.build(mut g: Game, mut w: bxr.World) {
     g.tallies.clear(mut w)
 }
 
+// A separate run starts at the last calibration, without any artificial
+// walking or snap turns from the previous run. Apply it before sampling aim.
+fn Game.apply_rig(mut g: Game, mut w: bxr.World, mut f: bxr.input.Frame) {
+    if g.run.restore_seat && g.run.state == PLAY {
+        g.run.restore_seat = false
+        g.loco.suspend(mut w)
+        w.rig = g.seat
+        g.desk.state = NONE
+    }
+    w.rig.apply(mut f)
+}
+
 fn Game.locate(mut g: Game, mut w: bxr.World, f: bxr.input.Frame) {
     let seat = g.profile.options[OPT_HEIGHT]
     if g.last_mode != f.mode || g.last_height != seat || g.recenter {
@@ -95,6 +108,7 @@ fn Game.locate(mut g: Game, mut w: bxr.World, f: bxr.input.Frame) {
             g.loco.floor_offset = clamp(dy,-0.58,0.95)
             w.rig.stand(f.head,v(0.0,g.loco.floor_offset,0.0),0.0)
         }
+        g.seat = w.rig
     }
     let motion = g.profile.options[OPT_TRAVEL]
     let way: f32 = if motion == 0 { 3.0 } else if motion == 1 { 2.0 } else { 0.0 }
@@ -223,7 +237,7 @@ fn Game.intent(mut g: Game, mut w: bxr.World, f: bxr.input.Frame, acts: [bxr.int
     if !who.select.held { g.trigger = false }
 }
 
-fn Game.pointer(mut g: Game, mut w: bxr.World, acts: [bxr.interact.Actor; 2], flat: bool) {
+fn Game.pointer(mut g: Game, mut w: bxr.World, acts: [bxr.interact.Actor; 2], flat: bool, head: math.Vec3) {
     g.run.aimed = EMPTY
     g.effects.unplan(mut w)
     for i in 0..2u64 {
@@ -264,7 +278,7 @@ fn Game.pointer(mut g: Game, mut w: bxr.World, acts: [bxr.interact.Actor; 2], fl
             line(mut w,ray,start,at,if holding { 0.019 } else { 0.005 })
             w.set_color(ray,ink(color,163))
         }
-        if !holding && i == g.primary && hit.any() && !hit.bolt { g.effects.plan(mut w,g.run,hit,dir,g.run.aim_margin(g.profile)) }
+        if !holding && i == g.primary && hit.any() && !hit.bolt { g.effects.plan(mut w,g.run,hit,dir,g.run.aim_margin(g.profile),head) }
     }
 }
 
@@ -326,7 +340,7 @@ pub fn update(mut g: Game, mut w: bxr.World, f: bxr.input.Frame) {
     g.desk.rail.hand(mut w,g.art,g.run,other,g.primary == 1,serving,g.time,still)
     g.effects.step(mut w,g.art,g.run,g.profile,mut g.gun,g.primary,dt,f.head.pos)
     g.tallies.show(mut w,g.run,g.profile,f)
-    g.pointer(mut w,actors,flat)
+    g.pointer(mut w,actors,flat,f.head.pos)
     g.run.arena.cues.clear()
     g.last_state = g.run.state
 }

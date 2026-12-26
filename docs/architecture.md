@@ -17,6 +17,8 @@ Distances are metres. Positive Y is up. The seated eye is at `(0,1.55,0)`, looki
 
 The native and web adapters feed the same hand representation. Flat input builds a symmetric projection with a minimum horizontal field of view. A mouse or touch ray is constructed from the same tangents and pitch. Stereo projection uses the headset's off-axis matrices. Steering the gun never steers the player's camera. The [mirror dial](../game/ballistics.blood) reflects the centre of a stationary shield across its mirror plane and intersects the resulting virtual sight line with the glass. The visual aid follows the firing hand. The original ray always determines the outcome.
 
+The game saves the calibrated rig separately from walking and snap turns. Pause preserves both. Leaving for the lobby schedules a return to the calibrated rig before the first input frame of the next run. Physical head and hand poses still come from the current frame.
+
 ## Framework work included here
 
 This distribution pins [Blood XR revision 5dfcc10](https://github.com/nearbycoder/blood-xr/tree/5dfcc100f41668ed5d7a519832dc43625283fdbc). Only the engine packages and host modules needed here are vendored. These are project-local extensions. No upstream merge is implied.
