@@ -1,0 +1,238 @@
+namespace veinshot
+
+test "the visible dial points along the firing hand's bank even at oblique angles" {
+    let w = bxr.World.new()
+    let g = setup(mut w)
+    let samples = 0u64
+    let bad = 0u64
+    let off_panel = 0u64
+    for room in [4u64,18,21,23,30,35] {
+        g.run.open_room(g.profile,room)
+        g.build(mut w)
+        for i in 0..g.run.arena.pieces.len() {
+            let p = g.run.arena.pieces[i]
+            if p.kind != MIRROR { continue }
+            for x in [-2.0f32,-0.55,0.15,0.55,2.0] {
+                for y in [0.98f32,1.31,1.66] {
+                    let from = v(x,y,-0.175)
+                    let mark = g.run.arena.bank_mark(p,from)
+                    g.puppets[i].step(mut w,p,g.run,0.0,false,false,from,eye())
+                    let shine = g.puppets[i].shine
+                    if !mark.any() {
+                        if w.shown(shine) { off_panel += 1 }
+                        continue
+                    }
+                    let dial = w.world_pos(g.puppets[i].dial)
+                    let dir = dial.sub(from).normalize_or_zero()
+                    let t = p.intersection(from,dir,0.0)
+                    samples += 1
+                    if from.add(dir.scale(t)).sub(mark.pos).length() > 0.003 { bad += 1 }
+                }
+            }
+        }
+    }
+    dbg("Visible dial offsets: $bad of $samples. False centers: $off_panel")
+    assert samples >= 96 && bad == 0 && off_panel == 0
+}
+
+// Reconstruct the visible endpoint from the actual beam's transform.
+priv fn endpoint(w: bxr.World, e: bxr.Entity) -> math.Vec3 {
+    w.pos(e).add(w.rot(e).mul_vec3(v(0.0,w.scale(e).y*0.5,0.0)))
+}
+
+test "the mirror preview agrees with the fired ray at both edges and an oblique offset" {
+    let w = bxr.World.new()
+    let g = setup(mut w)
+    for from in [eye(),v(-0.55,0.98,-0.175),v(0.55,1.66,-0.175)] {
+        for fraction in [-1.01f32,-0.995,-0.15,0.0,0.15,0.995,1.01] {
+            g.run.open_room(g.profile,4)
+            let mirror = g.run.arena.pieces[1]
+            assert mirror.kind == MIRROR
+            let across = math.Vec3.Y.cross(mirror.normal).normalize_or_zero()
+            let at = mirror.pos.add(across.scale(mirror.width*fraction))
+            let dir = at.sub(from).normalize_or_zero()
+            let hit = g.run.arena.cast(from,dir,0.065)
+            g.effects.unplan(mut w)
+            if hit.any() { g.effects.plan(mut w,g.run,hit,dir,0.065) }
+            let _ = g.run.shoot(mut g.profile,from,dir,1,VESPER,0,0.065)
+            let inside = fraction.abs() < 1.0
+            let path = g.effects.path[0]
+            assert w.shown(path) == inside
+            if !inside { assert g.run.arena.beam_at == 1; continue }
+            let actual = g.run.arena.beams[1]
+            let out = actual.end.sub(actual.start)
+            assert out.normalize_or_zero().dot(endpoint(w,path).sub(hit.pos).normalize_or_zero()) > 0.9999
+            if out.length() < 54.0 { assert endpoint(w,path).sub(actual.end).length() < 0.002 }
+        }
+    }
+}
+
+test "the split preview marks a live destination for each bank after the wheel turns" {
+    let w = bxr.World.new()
+    let g = setup(mut w)
+    g.run.open_room(g.profile,34)
+    assert g.run.switch_on(5)
+    let dir = g.run.arena.pieces[3].pos.sub(eye()).normalize_or_zero()
+    let hit = g.run.arena.cast(eye(),dir,0.065)
+    g.effects.plan(mut w,g.run,hit,dir,0.065)
+    assert g.run.shoot(mut g.profile,eye(),dir,1,VESPER,0,0.065)
+    assert g.run.rebounds == 2
+    for i in 0..3u64 {
+        assert w.shown(g.effects.path[i])
+        assert endpoint(w,g.effects.path[i]).sub(g.run.arena.beams[i+1].end).length() < 0.002
+    }
+    for i in 0..2u64 {
+        let ring = g.effects.goals[i]
+        assert w.shown(ring)
+        let at = w.pos(ring)
+        assert (at.x-g.run.arena.pieces[i].pos.x).abs() < 0.001
+        assert (at.y-g.run.arena.pieces[i].pos.y).abs() < 0.001
+    }
+    g.effects.unplan(mut w)
+    g.effects.plan(mut w,g.run,hit,dir,0.065)
+    for ring in g.effects.goals { assert !w.shown(ring) }
+    assert !w.shown(g.effects.path[1]) && !w.shown(g.effects.path[2])
+}
+
+test "the needle shows the ricochet through the pane in Transfusion" {
+    let w = bxr.World.new()
+    let g = setup(mut w)
+    g.run.open_room(g.profile,30)
+    g.run.gun = STITCH
+    for i in 0..g.run.arena.pieces.len() {
+        if g.run.arena.pieces[i].kind == KEY { assert g.run.switch_on(i) }
+    }
+    g.run.animate(0.5,eye())
+    let dir = g.run.arena.pieces[1].pos.sub(eye()).normalize_or_zero()
+    let hit = g.run.arena.cast(eye(),dir,0.065)
+    assert g.run.arena.pieces[hit.id].kind == GLASS
+    g.effects.plan(mut w,g.run,hit,dir,0.065)
+    assert g.run.shoot(mut g.profile,eye(),dir,2,STITCH,0,0.065)
+    assert g.run.rebounds == 1
+    for i in 0..2u64 {
+        assert w.shown(g.effects.path[i])
+        assert endpoint(w,g.effects.path[i]).sub(g.run.arena.beams[i+1].end).length() < 0.002
+    }
+    assert w.shown(g.effects.goals[0])
+}
+
+test "a Keeper's last heart clears only its own volley and leaves sentries fighting" {
+    let p = Profile {}
+    let r = Run.new()
+    r.open_room(p,35)
+    let id = r.arena.boss
+    for phase in 0..3u64 {
+        assert !r.damage(id,50,true)
+        for i in 0..r.arena.pieces.len() {
+            if r.arena.pieces[i].kind == WARD { assert r.damage(i,2,true) }
+        }
+        r.volley(id,eye())
+        if phase == 2 { r.volley(8,eye()) }
+        assert r.damage(id,50,true)
+        let live = 0u64
+        for b in r.arena.bolts {
+            if b.ttl <= 0.0 { continue }
+            assert b.source != id
+            live += 1
+        }
+        assert live == (if phase == 2 { 1u64 } else { 0u64 })
+        assert r.arena.pieces[id].hp == 16 - phase.to_i64()*8
+    }
+    r.tick(mut p,0.02,eye())
+    assert r.state == PLAY && r.arena.left() == 2
+    for i in 0..r.arena.pieces.len() {
+        if r.arena.pieces[i].kind == TURRET { assert r.damage(i,2,false) }
+    }
+    r.tick(mut p,0.02,eye())
+    assert r.state == FINISHED
+}
+
+test "a single magazine allows a pre-shot swap but never a refill from the rack" {
+    let p = Profile {}
+    for i in 0..3u64 { p.levels[i] = 3 }
+    let r = Run.new()
+    for pause in [false,true] {
+        r.begin(p,CAMPAIGN,2)
+        r.command(mut p,EQUIP,CHOIR)
+        r.command(mut p,EQUIP,VESPER)
+        assert r.dared()
+        r.tick(mut p,0.075,eye())
+        r.tick(mut p,0.075,eye())
+        r.tick(mut p,0.075,eye())
+        r.fire(mut p,eye(),r.arena.pieces[0].pos.sub(eye()).normalize_or_zero())
+        assert r.hits == 1 && r.dared()
+        if pause { r.command(mut p,HALT,0); r.command(mut p,OPEN,ARMORY) }
+        r.command(mut p,EQUIP,CHOIR)
+        r.command(mut p,EQUIP,VESPER)
+        assert !r.dared() && r.loads == 1
+    }
+}
+
+test "a shot explains the actual obstruction and retires the hint on a successful bank" {
+    let p = Profile {}
+    let r = Run.new()
+    r.open_room(p,34)
+    assert !r.impact(4,1,false,VESPER,0)
+    assert r.message == 26
+    let dir = r.arena.pieces[3].pos.sub(eye()).normalize_or_zero()
+    r.fire(mut p,eye(),dir)
+    assert r.message == 27
+    assert r.switch_on(5)
+    r.ready = 0.0
+    r.fire(mut p,eye(),dir)
+    assert r.hits == 1 && r.rebounds == 2 && r.message_time <= 0.0
+    r.open_room(p,20)
+    assert !r.impact(3,1,false,VESPER,0) && r.message == 9
+    r.open_room(p,2)
+    assert !r.impact(5,1,false,VESPER,0) && r.message == 7
+    assert r.switch_on(0) && r.switch_on(1)
+    assert !r.impact(5,1,false,VESPER,0) && r.message == 29
+}
+
+test "a moving eye can enter and leave a bank and a crossing bolt intercepts it" {
+    let w = bxr.World.new()
+    let g = setup(mut w)
+    for step in 0..4u64 {
+        g.run.arena = Arena {}
+        g.run.arena.moving(HEART,2.12,2.12,8.8,0.0,1.5,1.0)
+        let i = g.run.arena.mirror(-2.74,2.28,6.5,0)
+        g.run.animate(if step == 1 { 1.57 } else { 3.14 },eye())
+        let panel = g.run.arena.pieces[i].pos
+        let target = g.run.arena.pieces[0].pos
+        if step == 2 { g.run.arena.bolt(0,panel.lerp(target,0.5),eye(),3.0,0.22) }
+        let dir = panel.sub(eye()).normalize_or_zero()
+        let first = g.run.arena.cast(eye(),dir,0.065)
+        g.effects.unplan(mut w)
+        g.effects.plan(mut w,g.run,first,dir,0.065)
+        let hit = g.run.shoot(mut g.profile,eye(),dir,1,VESPER,0,0.065)
+        assert hit == (step != 1) && w.shown(g.effects.goals[0]) == hit
+        if hit {
+            assert endpoint(w,g.effects.path[0]).sub(g.run.arena.beams[1].end).length() < 0.002
+            assert g.run.arena.pieces[0].active == (step == 2)
+        }
+    }
+}
+
+test "Keeper retries describe the surviving seals, exposed heart or remaining attackers" {
+    let p = Profile {}
+    let r = Run.new()
+    for remaining in 0..3u64 {
+        r.open_room(p,23)
+        r.hp = 1
+        for i in 0..r.arena.pieces.len() {
+            let q = r.arena.pieces[i]
+            if q.kind == WARD && q.link >= remaining { assert r.damage(i,2,true) }
+        }
+        r.arena.bolt(0,eye().add(v(0.0,0.0,-0.37)),eye(),3.0,0.22)
+        r.tick(mut p,0.05,eye())
+        assert r.state == LOST && r.hp == 0 && r.arena.wards() == remaining
+        assert r.loss_hint() == (if remaining == 0 { 30u64 } else if remaining == 1 { 34u64 } else { 35u64 })
+        assert p.cleared() == 0
+    }
+    r.open_room(p,29)
+    r.hp = 1
+    r.began = true
+    r.clock = 0.01
+    r.tick(mut p,0.05,eye())
+    assert r.state == LOST && r.expired && r.loss_hint() == 33
+}

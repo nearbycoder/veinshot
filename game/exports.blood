@@ -152,7 +152,8 @@ priv fn report(r: Run, p: Profile, mut fields: [f32]) {
     fields[30] = r.page.to_f32()
     fields[31] = r.parent.to_f32()
     for i in 0..3u64 { fields[32+i] = r.offers[i].to_f32() }
-    fields[35] = if r.message_time > 0.0 { r.message.to_f32() } else { 0.0 }
+    fields[35] = if r.state == LOST { r.loss_hint().to_f32() }
+                 else if r.message_time > 0.0 { r.message.to_f32() } else { 0.0 }
     fields[36] = if r.badge_time > 0.0 { r.new_badge.to_f32()+1.0 } else { 0.0 }
     fields[37] = r.peak.to_f32()
     fields[38] = if r.began { 1.0 } else { 0.0 }

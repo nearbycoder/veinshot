@@ -193,7 +193,7 @@ fn Lectern.results(mut l: Lectern, mut w: bxr.World, a: Art, r: Run, p: Profile)
         if r.mode != DAILY { l.button(mut w,a,"Armory",OPEN,ARMORY,0.61,-0.489,0.576) }
     } else {
         let final = if r.mode == CAMPAIGN { "Saint Vey is silent. No refunds." } else { "The city owes you a drink." }
-        l.print(mut w,a,if won { final } else { chapter(r.room).hint },0.0,0.13,0.041,PAPER,1.69,true)
+        l.print(mut w,a,if won { final } else { note_text(r.loss_hint()) },0.0,0.13,0.041,PAPER,1.69,true)
         l.print(mut w,a,"Best    /    ${p.records[r.mode]} points",0.0,-0.119,0.039,MONEY)
         l.button(mut w,a,if r.mode == CAMPAIGN { "Retry room" } else { "Play again" },AGAIN,0,-0.455,-0.342,0.871,0.156,true)
         l.button(mut w,a,"Main menu",HOME,0,0.455,-0.342,0.871,0.156)

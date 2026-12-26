@@ -49,9 +49,9 @@ Every weapon has two permanent upgrades costing five and nine ichor. Your equipm
 
 ## Plan the shot, then break the room
 
-Aim at a mirror or prism and the guide traces the whole route, bounce by bounce, and rings the target it will reach. Aim at a cask and lines show what the blast will set off next. Explosions, falling blocks and arcs now run one after another, so you can watch a chain travel through the room.
+Aim at a mirror or prism and the guide traces the route, bounce by bounce. Rings mark the live targets on each branch. With Stitch, the guide also follows the needle through glass. The mirror dial disappears when its target falls or the bank is out of reach from your hand. Aim at a cask and lines show what the blast will set off next. Explosions, falling blocks and arcs run one after another, so you can watch a chain travel through the room.
 
-Every chamber also has a **dare**, such as a shot limit, a time, a full bank or one chain that clears the room. It is shown on the pause and room screens. Meeting it once pays two ichor and marks the room on the map. Dares are separate from stars, so you can chase them on different visits.
+Every chamber also has a **dare**, shown on the pause and room screens. It might ask you to beat a clock, land banked hits or clear the room in one chain. For a one-magazine dare, choose a gun before firing and finish without reloading or switching. Each target hit by a split shot counts toward a banking dare. Meeting a dare once pays two ichor and marks the room on the map. Dares are separate from stars, so you can chase them on different visits.
 
 ## Blood arts and scoring
 

@@ -79,6 +79,11 @@ fn Puppet.new(mut w: bxr.World, a: Art, p: Piece, room: u64, contrast: bool) -> 
         m.core = a.put(mut w,e,ORB,LIGHT,0x9fdcff,ORIGIN,size(0.24))
         m.shine = a.put(mut w,e,ORB,MIST,BLUE,ORIGIN,size(1.8))
         m.dial = a.put(mut w,e,RIM,METAL,GOLD,ORIGIN,size(1.36),face())
+        for j in 0..2u64 {
+            let link = a.put(mut w,e,BEAM,VAPOR,BLUE,ORIGIN)
+            w.set_color(link,ink(BLUE,96))
+            m.lights.push(link)
+        }
         for side in [-1.0f32,1.0] {
             a.part(mut w,e,HORN,METAL,GOLD,v(0.36*side,-0.66,0.0),v(0.4,0.62,0.2),ry(if side < 0.0 { 3.14159 } else { 0.0 }))
             a.part(mut w,e,BLADE,BRIGHT,AQUA,v(0.62*side,0.16,0.18),v(0.12,0.3,0.04),rz(-1.05*side))
@@ -453,13 +458,33 @@ fn Puppet.step(mut m: Puppet, mut w: bxr.World, p: Piece, r: Run, time: f32, con
         let pitch = -std.f32.asin(clamp(n.y,-1.0,1.0))
         let spin = ry(yaw).mul(rx(pitch))
         w.set_rot(e,spin)
-        let mark = if guide == ORIGIN { Hit {} } else { r.arena.bank_mark(p,guide) }
+        let assisted = guide != ORIGIN && p.phase <= 0.0
+        let mark = if assisted { r.arena.bank_mark(p,guide) } else { Hit {} }
+        w.set_shown(m.shine,if assisted { mark.any() } else { r.arena.bank_live(p) })
         let at = if mark.any() { spin.conjugate().mul_vec3(mark.pos.sub(p.pos)) } else { ORIGIN }
         let edge = std.f32.min(p.width-at.x.abs(),p.height-at.y.abs())
+        let scale = clamp(edge*2.0,0.19,1.0)
+        // The ring floats just above the pane. Bring it forward along the
+        // firing ray so aiming through its center still strikes the mark.
+        if mark.any() {
+            let to_hand = spin.conjugate().mul_vec3(guide.sub(mark.pos))
+            if to_hand.z > 0.001 {
+                at = at.add(to_hand.scale(0.076*scale/to_hand.z))
+                at.z = 0.0
+            }
+        }
         w.set_pos(m.shine,at)
-        w.set_scale(m.shine,size(clamp(edge*2.0,0.19,1.0)))
+        w.set_scale(m.shine,size(scale))
         w.set_color(m.dial,ink(if p.phase > 0.0 { AMBER } else { AQUA }))
         return
+    }
+    if k == PRISM {
+        // Quiet links remain visible before aiming. Each retires with its eye.
+        for j in 0..2u64 {
+            let q = r.arena.pieces[if j == 0 { p.mirror_target } else { p.twin }]
+            if q.solid() { line(mut w,m.lights[j],ORIGIN,q.pos.sub(p.pos).scale(0.86/(2.0*p.radius)),0.013) }
+            else { w.set_shown(m.lights[j],false) }
+        }
     }
     if k == ANVIL { w.set_shown(m.dial,!p.lit) }
     if k == RELIC && !still { w.set_rot(e,ry(0.67*(time*1.78).sin())) }

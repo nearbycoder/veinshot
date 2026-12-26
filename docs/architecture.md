@@ -54,7 +54,7 @@ The engine's baseline ABI remains intact. Veinshot adds `bxr_action`, `bxr_statu
 | 40–75 | Best stars by room, 0–3 |
 | 76–111 | Bit 0 chalice, bit 1 dare met |
 | 112–119 | Carried campaign gift counts |
-| 120–126 | Pending result card with previous score, shots, hits, injuries, stars, chalice and ichor |
+| 120–126 | Pending result card with previous score, shots, hits, injuries, stars, result flags and ichor. Word 125 keeps the chalice in bit 0, dare met in bit 1 and newly awarded in bit 2. |
 | 127 | Reach (bits 0–1), rail height (bits 2–3) and lesson finished (bit 4) |
 
 [Campaign checkpoints](../game/checkpoint.blood) use the slots older builds left at zero. The saved frontier must match the first uncleared chamber. A malformed checkpoint is discarded separately from the profile. When a choice is pending the draft is derived again from the same seed and round. Restoring it skips all award and purchase logic. Once a gift is selected the saved checkpoint advances to the next room with that gift. The room map opens an independent run. Only clearing a new chamber can replace an unrelated campaign checkpoint.

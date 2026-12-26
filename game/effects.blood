@@ -53,11 +53,11 @@ struct Effects {
     bolts: Vec<bxr.Entity> = []
     traces: Vec<bxr.Entity> = []
     ray: [bxr.Entity; 2] = [ROOT; 2]
-    /// The predicted route of a banked shot, its last target, and the fuse a
+    /// The predicted route of a banked shot, its targets, and the fuse a
     /// barrel in the sights would light.
     path: Vec<bxr.Entity> = []
     fuse: Vec<bxr.Entity> = []
-    goal: bxr.Entity = ROOT
+    goals: [bxr.Entity; 4] = [ROOT; 4]
     later: [Cue; 48] = [Cue { code: NONE,pos: ORIGIN }; 48]
     cross: [bxr.Entity; 2] = [ROOT; 2]
     at: u64 = 0
@@ -107,7 +107,7 @@ fn Effects.new(mut w: bxr.World,a: Art) -> Effects {
         w.set_shown(fx.ray[i],false)
         w.set_shown(fx.cross[i],false)
     }
-    for i in 0..6u64 {
+    for i in 0..SHOT_STEPS {
         let e = a.put(mut w,ROOT,BEAM,VAPOR,BLUE,ORIGIN)
         w.set_shown(e,false)
         fx.path.push(e)
@@ -117,8 +117,10 @@ fn Effects.new(mut w: bxr.World,a: Art) -> Effects {
         w.set_shown(e,false)
         fx.fuse.push(e)
     }
-    fx.goal = a.put(mut w,ROOT,HALO,LIGHT,AQUA,ORIGIN,UNIT,face())
-    w.set_shown(fx.goal,false)
+    for i in 0..fx.goals.len() {
+        fx.goals[i] = a.put(mut w,ROOT,HALO,LIGHT,AQUA,ORIGIN,UNIT,face())
+        w.set_shown(fx.goals[i],false)
+    }
     fx
 }
 

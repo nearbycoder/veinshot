@@ -117,6 +117,22 @@ fn Run.command(mut r: Run, mut p: Profile, code: u64, arg: u64) {
     }
 }
 
+// Transient obstruction hints belong only to the shot that produced them.
+fn shot_hint(code: u64) -> bool {
+    code == 1 || code == 5 || code == 6 || code == 7 || code == 9 || code == 14 ||
+        (code >= 26 && code <= 29) || code == 36
+}
+
+fn Run.loss_hint(r: Run) -> u64 {
+    if r.expired { return 33 }
+    if r.message == 32 { return 32 }
+    if r.arena.boss == NONE { return 8 }
+    if !r.arena.pieces[r.arena.boss].active { return 31 }
+    let seals = r.arena.wards()
+    if seals == 0 { return 30 }
+    if seals == 1 { 34 } else { 35 }
+}
+
 fn note_text(code: u64) -> str {
     match code {
         1 => "Shielded. Bank a shot or use a blast."
@@ -144,6 +160,17 @@ fn note_text(code: u64) -> str {
         23 => "Empty. Take a charge from the bowl."
         24 => "Wait for the bolt. Shoot it in flight."
         25 => "These shields need a blast."
+        26 => "Solid wall. Try another angle."
+        27 => "Mirror skewed. Align it first."
+        28 => "Bank missed. Follow the reflected line."
+        29 => "Gate rising. Let it clear."
+        30 => "Heart exposed. Fire between volleys."
+        31 => "Keeper down. Clear the sentries."
+        32 => "Spiked mines hurt. Aim clear of them."
+        33 => "Plan your first move. The clock waits for a shot or a grab."
+        34 => "One seal left. Watch for a clear shot at it."
+        35 => "Seals guard the heart. Find a clear shot at a seal."
+        36 => "Both crystal targets are gone."
         _ => ""
     }
 }

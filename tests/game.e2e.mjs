@@ -82,6 +82,36 @@ test('portrait touch, landscape control sizes and a deliberate tap between paint
   clean()
 })
 
+test('a one-magazine clear keeps the dare and its single payment after reloading the reward screen',async t=>{
+  const {page,loaded,clean}=await fixture(t)
+  await page.evaluate(()=>{
+    const p=observed.profile.slice()
+    p.fill(3,40,42)
+    localStorage.setItem('veinshot.profile.v1',JSON.stringify([...p]))
+  })
+  await page.reload()
+  await loaded()
+  await page.getByRole('button',{name:/Continue campaign/}).click()
+  await page.getByRole('heading',{name:'Lock and vein'}).waitFor()
+  await shoot(page,[-3.05,1.31,6.8])
+  await shoot(page,[3.05,1.31,6.8])
+  const left=[-1.35,2.31,8.9]
+  await page.mouse.move(...project(...left,page.viewportSize()))
+  await page.waitForFunction(()=>observed.status[61]===1)
+  for (const target of [left,[0,3.4,8.9],[1.35,2.31,8.9]]) await shoot(page,target)
+  const card=page.locator('.result-panel .dare.met')
+  await card.waitFor()
+  const summary=await card.textContent()
+  assert.match(summary,/Dare met\s+\+2 ichor/)
+  const coins=await page.evaluate(()=>observed.profile[2])
+  await page.reload()
+  await loaded()
+  await page.getByRole('button',{name:/Claim gift/}).click()
+  assert.equal(await card.textContent(),summary)
+  assert.equal(await page.evaluate(()=>observed.profile[2]),coins)
+  clean()
+})
+
 test('two touch taps before the next paint preserve both trigger edges and both rays',async t=>{
   const {page,clean}=await fixture(t,{mobile:true,path:'play/?go=campaign'})
   // Stall the next scheduled paint, keeping the browser's real touch events.

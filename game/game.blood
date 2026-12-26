@@ -74,16 +74,6 @@ fn Game.build(mut g: Game, mut w: bxr.World) {
             line(mut w,e,center.sub(half),center.add(half),0.078)
             g.rails.push(e)
         }
-        if p.kind == PRISM {
-            // Etched light shows both routes before the first shot.
-            for j in 0..2u64 {
-                let goal = g.run.arena.pieces[if j == 0 { p.mirror_target } else { p.twin }].pos
-                let e = g.art.put(mut w,ROOT,BEAM,VAPOR,BLUE,ORIGIN)
-                line(mut w,e,p.pos,p.pos.lerp(goal,0.86),0.012)
-                w.set_color(e,ink(BLUE,96))
-                g.rails.push(e)
-            }
-        }
     }
     g.hall.fresh = 0.0
     g.effects.reset(mut w)
