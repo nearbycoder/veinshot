@@ -13,7 +13,7 @@ Android compiler wrapper are adapted from the same revision.
 * [host/gl/shaders.js](host/gl/shaders.js) adds the surface treatments, panorama, water and lighting used by Veinshot.
 * [engine/input/tracker.blood](engine/input/tracker.blood) requires an aim or grip pose for headset controllers. Buttons held across a tracking gap resume without a new press.
 * [engine/interact/locomotion.blood](engine/interact/locomotion.blood) keeps seated height calibration separate from the floor used for walking and teleporting. Its suspension API clears arcs and movement when opening menus. Losing the stick's controller stops walking or turning without rearming a snap.
-* [Hand signs](engine/interact/signs.blood) distinguish fresh joint poses from poses retained during tracking loss. [Teleport](engine/interact/teleport.blood) measures the time between consecutive closed poses. A thumb that lost tracking must return upright before it can steer, even if the other hand was turning.
+* [Hand signs](engine/interact/signs.blood) distinguish fresh joint poses from poses retained during tracking loss. [Teleport](engine/interact/teleport.blood) measures the time between consecutive closed poses. A thumb that lost tracking must return upright before it can steer, even if the other hand was turning or aiming a teleport.
 * The font license uses LF line endings.
 
 The [native host](../../native) and [replay tests](../../docs/native.md) live alongside the engine. The Khronos and OS adapters use the frame contract already defined in Blood XR.

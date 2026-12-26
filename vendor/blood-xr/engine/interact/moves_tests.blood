@@ -474,6 +474,34 @@ test "a continuously tracked thumb can take over when the steering hand opens" {
     }
 }
 
+test "a teleport arc cannot hide a tracking gap on the other thumb" {
+    for hz in RATES {
+        for h in 0..2u64 {
+            let m = mover(hz)
+            let other = 1 - h
+            m.hands[other] = thumb_up(other, 0.0)
+            m.wait(0.4)
+            m.hands[h] = ell(h, 0.1, 0.0)
+            m.wait(0.5)
+            assert m.l.teleport.aiming().is_some()
+            m.hands[other].seen = false
+            m.wait(0.14)
+            m.hands[other] = thumb_up(other, 1.0)
+            m.wait(0.14)
+            assert m.l.teleport.aiming().is_some() && m.turned == 0.0
+            m.hands[h].rest = 0.0
+            m.wait(0.5)
+            assert m.l.teleport.aiming() is .None && m.jumps == 0
+            assert m.turned == 0.0
+            m.hands[other] = thumb_up(other, 0.0)
+            m.wait(0.3)
+            m.hands[other] = thumb_up(other, 1.0)
+            m.wait(0.4)
+            assert m.turned < -0.2
+        }
+    }
+}
+
 test "a thumb that was never upright turns nobody" {
     let m = mover()
     m.ease(1, thumb_up(1, 1.2), 0.3)
