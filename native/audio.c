@@ -48,6 +48,25 @@ static void push(Audio *a,Cue cue) {
     atomic_store_explicit(&a->write,next,memory_order_release);
 }
 
+static void quiet(Audio *a) {
+    for (int j=LOOPS;j<VOICES;j++) a->voice[j].active=false;
+    memset(a->echo,0,sizeof a->echo);
+    memset(a->damp,0,sizeof a->damp);
+    a->hold=0;
+}
+
+void audio_reset_stream(Audio *a) {
+    // A new output can request samples immediately, before the next game
+    // frame. Keep the decoded tracks and their positions, drop the old mix.
+    atomic_store(&a->read,atomic_load(&a->write));
+    quiet(a);
+    a->listener=(Cue){0};
+    a->master=a->veil=0;
+    a->bed=1;
+    memset(a->low,0,sizeof a->low);
+    for (int j=0;j<LOOPS;j++) a->voice[j].l=a->voice[j].r=0;
+}
+
 static void consume(Audio *a) {
     unsigned last=atomic_load_explicit(&a->write,memory_order_acquire);
     unsigned i=atomic_load_explicit(&a->read,memory_order_relaxed);
@@ -60,10 +79,7 @@ static void consume(Audio *a) {
                 (prev->levels[MASTER]>0 && !c->levels[MASTER]) ||
                 (prev->levels[EFFECTS]>0 && !c->levels[EFFECTS]) ||
                 (prev->levels[SPEECH]>0 && !c->levels[SPEECH])) {
-                for (int j=LOOPS;j<VOICES;j++) a->voice[j].active=false;
-                memset(a->echo,0,sizeof a->echo);
-                memset(a->damp,0,sizeof a->damp);
-                a->hold=0;
+                quiet(a);
             }
             a->listener=*c;
             continue;
@@ -258,6 +274,7 @@ void audio_update(Audio *a,const Engine *g,bool focused) {
     if (atomic_exchange(&a->disconnected,false) && a->stream) {
         AAudioStream_close(a->stream);
         a->stream=NULL;
+        audio_reset_stream(a);
     }
     if (!a->stream && focused && --a->retry<=0) {
         a->retry=120;

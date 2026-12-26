@@ -240,8 +240,22 @@ static bool test_channels(Engine *g) {
     g->out[BXR_OUT_EVENTS]=0;
     mix_peak(a,g,false);
     if (mix_peak(a,g,true)>.00001f) return false;
+    // Disconnect partway through a word, with another one in the queue.
+    // The new stream must stay silent even before its first game frame.
+    g->out[BXR_OUT_EVENTS]=1;
+    if (mix_peak(a,g,true)<.04f) return false;
+    e[1]=34;
+    audio_update(a,g,true);
+    audio_reset_stream(a);
+    float start[512];
+    audio_mix(a,start,256);
+    for (int i=0;i<512;i++) if (fabsf(start[i])>.00001f) return false;
+    g->out[BXR_OUT_EVENTS]=0;
+    if (mix_peak(a,g,true)>.00001f) return false;
+    g->out[BXR_OUT_EVENTS]=1;
+    if (mix_peak(a,g,true)<.04f) return false;
     audio_close(a);
-    LOG("All 11 reflection recordings, independent levels and interruption passed");
+    LOG("All 11 reflection recordings, independent levels, interruption and stream reset passed");
     return true;
 }
 
