@@ -620,6 +620,21 @@ test "a gap in a snap turn is not a return to centre" {
     }
 }
 
+test "one left controller can snap on the first push after a teleport" {
+    let w = bxr.World.new()
+    let g = setup(mut w)
+    g.profile.levels = [3u64; 36]
+    g.profile.options[OPT_TRAVEL] = 1
+    g.profile.options[OPT_TURN] = 0
+    g.run.begin(g.profile,CAMPAIGN,0)
+    let floor = v(0.71,0.0,-1.24)
+    for i in 0..20u64 { vr_frame(mut w,mut g,floor,false,false,1.55,0,0.0,-1.0) }
+    for i in 0..6u64 { vr_frame(mut w,mut g,floor,false,false,1.55,0) }
+    assert w.rig.pos.z < -0.5 && w.rig.yaw == 0.0
+    vr_frame(mut w,mut g,floor,false,false,1.55,0,1.0)
+    assert (w.rig.yaw + bxr.interact.TURN_30).abs() < 0.001
+}
+
 test "a button reload clears the dry warning and does not queue a shot" {
     for gun in [VESPER,PIKE,HORNET] {
         let w = bxr.World.new()
