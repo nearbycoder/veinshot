@@ -454,6 +454,26 @@ test "the right stick turns smoothly the same at any frame rate, without darkeni
     assert slow > 0.3 && slow < 0.7
 }
 
+test "a continuously tracked thumb can take over when the steering hand opens" {
+    for hz in RATES {
+        let m = mover(hz)
+        m.hands[0] = thumb_up(0, 0.0)
+        m.hands[1] = thumb_up(1, 0.0)
+        m.wait(0.4)
+        m.hands[0] = thumb_up(0, -1.0)
+        m.wait(0.35)
+        assert m.turned > 0.2
+        m.clear()
+        m.hands[1] = thumb_up(1, 1.0)
+        m.wait(0.25)
+        assert m.turned > 0.2
+        m.clear()
+        m.hands[0].rest = 0.0
+        m.wait(0.4)
+        assert m.turned < -0.2
+    }
+}
+
 test "a thumb that was never upright turns nobody" {
     let m = mover()
     m.ease(1, thumb_up(1, 1.2), 0.3)
@@ -945,4 +965,30 @@ test "tally of signs" {
     dbg("everyday hands, ${seconds} s: ${arcs} arcs, ${jumps} leaps")
     assert shown * 20 >= made * 19 && landed * 20 >= made * 19 && turned * 20 >= made * 19
     assert arcs * 20 <= PEOPLE && jumps == 0
+}
+
+test "the other thumb must rearm after losing tracking during a turn" {
+    for hz in RATES {
+        let m = mover(hz)
+        m.ease(1, thumb_up(1, 0.0), 0.25)
+        m.ease(0, thumb_up(0, 0.0), 0.25)
+        m.wait(0.3)
+        m.ease(0, thumb_up(0, -1.0), 0.25)
+        m.wait(0.35)
+        assert m.turned > 0.2
+        m.hands[1].seen = false
+        m.wait(0.14)
+        m.hands[1] = thumb_up(1, 1.0)
+        m.wait(0.14)
+        m.hands[0].rest = 0.0
+        m.wait(0.25)
+        m.clear()
+        m.wait(0.4)
+        assert m.turned == 0.0
+        m.ease(1, thumb_up(1, 0.0), 0.24)
+        m.wait(0.28)
+        m.ease(1, thumb_up(1, 1.0), 0.24)
+        m.wait(0.35)
+        assert m.turned < -0.2
+    }
 }
