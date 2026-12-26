@@ -10,16 +10,18 @@
 #include <android/asset_manager.h>
 #endif
 
-enum { CLIPS=24, FIRST_LOOP=12, LOOPS=3, VOICES=21, QUEUE=128, PCM_RATE=24000,
+enum { CLIPS=35, SPOTTER=31, LOOPS=4, VOICES=LOOPS+18, QUEUE=128, PCM_RATE=24000,
        BLOCK=256, LINES=4, ECHO=4096 };
+enum { MASTER, AIR, DUSK, LAMENT, PARALLAX, EFFECTS, SPEECH, LEVELS };
+static const int loops[LOOPS]={12,13,14,24};
 static const float trims[CLIPS]={1,1,1,.55f,1,1.42f,1,.88f,1.34f,1,.73f,1,1,1,1,
-    .62f,.9f,.72f,.8f,.86f,.6f,.7f,.62f,.4f};
+    .62f,.9f,.72f,.8f,.86f,.6f,.7f,.62f,.4f,1,1,1,1,1,1,1,1,1,1,1};
 typedef struct { const int16_t *data; int samples; void *source; } Clip;
 // Four feedback lines stand for the hall. Their lengths share no factor, so
 // the answer to a shot thickens instead of ringing. Seconds: 30 to 58 ms.
 static const int spans[LINES]={1447,1867,2293,2777};
 static const float HALL_SEND=.166f,HALL_SECONDS=1.4f;
-typedef struct { int id; float pos[3],gain,speed,levels[4],right[3]; bool focus; } Cue;
+typedef struct { int id,state,serial; float pos[3],gain,speed,levels[LEVELS],right[3]; bool focus; } Cue;
 typedef struct { int id; double at; float gain,pitch,pos[3],l,r; bool active; } Voice;
 struct Audio {
     Clip clips[CLIPS];
@@ -46,25 +48,61 @@ static void push(Audio *a,Cue cue) {
     atomic_store_explicit(&a->write,next,memory_order_release);
 }
 
+static void quiet(Audio *a) {
+    for (int j=LOOPS;j<VOICES;j++) a->voice[j].active=false;
+    memset(a->echo,0,sizeof a->echo);
+    memset(a->damp,0,sizeof a->damp);
+    a->hold=0;
+}
+
+void audio_reset_stream(Audio *a) {
+    // A new output can request samples immediately, before the next game
+    // frame. Keep the decoded tracks and their positions, drop the old mix.
+    atomic_store(&a->read,atomic_load(&a->write));
+    quiet(a);
+    a->listener=(Cue){0};
+    a->master=a->veil=0;
+    a->bed=1;
+    memset(a->low,0,sizeof a->low);
+    for (int j=0;j<LOOPS;j++) a->voice[j].l=a->voice[j].r=0;
+}
+
 static void consume(Audio *a) {
     unsigned last=atomic_load_explicit(&a->write,memory_order_acquire);
     unsigned i=atomic_load_explicit(&a->read,memory_order_relaxed);
     for (;i!=last;i=(i+1)%QUEUE) {
         const Cue *c=a->pending+i;
         if (c->id<0) {
+            const Cue *prev=&a->listener;
+            if (c->serial!=prev->serial || (c->state!=prev->state &&
+                c->state!=1 && (c->state<3 || c->state>5)) ||
+                (prev->levels[MASTER]>0 && !c->levels[MASTER]) ||
+                (prev->levels[EFFECTS]>0 && !c->levels[EFFECTS]) ||
+                (prev->levels[SPEECH]>0 && !c->levels[SPEECH])) {
+                quiet(a);
+            }
             a->listener=*c;
             continue;
         }
-        if (!a->clips[c->id].samples || a->listener.levels[0]<=0) continue;
-        Voice *v=a->voice+3;
-        for (int j=3;j<VOICES;j++) {
+        bool speech=c->id>=SPOTTER;
+        if (!a->clips[c->id].samples || a->listener.levels[MASTER]<=0 ||
+            a->listener.levels[speech?SPEECH:EFFECTS]<=0) continue;
+        Voice *v=NULL;
+        for (int j=LOOPS;j<VOICES;j++) {
             Voice *test=a->voice+j;
-            if (!test->active) { v=test; break; }
-            if (test->gain<v->gain) v=test;
+            if (test->active && test->id>=SPOTTER) {
+                if (speech) { v=NULL; break; }
+                continue;
+            }
+            if (!v || !test->active || (v->active && test->gain<v->gain)) v=test;
+            if (!speech && !v->active) break;
         }
+        if (!v) continue;
         *v=(Voice){.id=c->id,.active=true,.pitch=c->speed,.gain=c->gain};
         memcpy(v->pos,c->pos,sizeof c->pos);
-        if (c->id==1 || c->id==7 || c->id==16 || c->id==17) a->hold=.2f;
+        if (speech) a->hold=(float)a->clips[c->id].samples/PCM_RATE;
+        else if (c->id==1 || c->id==7 || c->id==16 || c->id==17 || (c->id>=25 && c->id<=27))
+            a->hold=fmaxf(a->hold,.2f);
     }
     atomic_store_explicit(&a->read,last,memory_order_release);
 }
@@ -94,10 +132,22 @@ static void voice_mix(Audio *a,Voice *v,bool loop,float *out,float *send,int fra
     Clip clip=a->clips[v->id];
     float l,r;
     if (loop) l=r=a->listener.levels[v-a->voice+1];
-    else stereo(v,&a->listener,&l,&r);
+    else {
+        stereo(v,&a->listener,&l,&r);
+        float level=a->listener.levels[v->id>=SPOTTER?SPEECH:EFFECTS];
+        l*=level;
+        r*=level;
+    }
     float smooth=1/(a->rate*(loop?.26f:.007f));
     if (!loop && v->at==0) { v->l=l; v->r=r; }
     double step=(double)v->pitch*PCM_RATE/a->rate;
+    // Advance inaudible tracks without reading pages or interpolating PCM.
+    if (loop && l==0 && v->l<1e-6f) {
+        v->l=v->r=0;
+        v->at+=step*frames;
+        if (v->at>=clip.samples) v->at=fmod(v->at,clip.samples);
+        return;
+    }
     // Interface sounds have no place in the hall, so the hall ignores them.
     if (loop || !isfinite(v->pos[0])) send=NULL;
     for (int k=0;k<frames;k++) {
@@ -170,7 +220,7 @@ static void block_mix(Audio *a,float *out,int frames) {
     for (int j=LOOPS;j<VOICES;j++) if (a->voice[j].active) voice_mix(a,a->voice+j,false,out,send,frames);
     hall_mix(a,send,out,frames);
     for (int k=0;k<frames;k++) {
-        a->master+=(a->listener.levels[0]-a->master)/(a->rate*.022f);
+        a->master+=(a->listener.levels[MASTER]-a->master)/(a->rate*.022f);
         float gain=a->master/32768.f;
         out[2*k]=limit(out[2*k]*gain);
         out[2*k+1]=limit(out[2*k+1]*gain);
@@ -224,6 +274,7 @@ void audio_update(Audio *a,const Engine *g,bool focused) {
     if (atomic_exchange(&a->disconnected,false) && a->stream) {
         AAudioStream_close(a->stream);
         a->stream=NULL;
+        audio_reset_stream(a);
     }
     if (!a->stream && focused && --a->retry<=0) {
         a->retry=120;
@@ -234,13 +285,19 @@ void audio_update(Audio *a,const Engine *g,bool focused) {
     const float *h=g->in+BXR_IN_HEAD;
     float x=h[3],y=h[4],z=h[5],w=h[6];
     Cue c={.id=-1,.pos={h[0],h[1],h[2]},.right={1-2*(y*y+z*z),2*(x*y+w*z),2*(x*z-w*y)}};
-    const bool play=g->status[0]==1,boss=play && g->status[41]>0;
+    c.state=(int)g->status[0];
+    c.serial=(int)g->status[28];
+    const bool play=c.state==1,boss=play && g->status[41]>0;
+    const bool mirror=play && !boss && g->status[72]>0 && a->clips[24].samples>0;
     float music=g->save[29]*.1f;
-    c.levels[0]=focused?g->save[28]*.1f:0;
+    c.levels[MASTER]=focused?g->save[28]*.1f:0;
+    c.levels[EFFECTS]=fmaxf(0,1-((g->save[127]>>5)&15)*.1f);
+    c.levels[SPEECH]=fmaxf(0,1-((g->save[127]>>9)&15)*.1f);
     c.focus=play && g->status[15]>0;
-    c.levels[1]=play?.33f:.21f;
-    c.levels[2]=boss?0:music*(play?.53f:.68f);
-    c.levels[3]=boss?music*.49f:0;
+    c.levels[AIR]=c.levels[EFFECTS]*(play?.33f:.21f);
+    c.levels[DUSK]=boss || mirror?0:music*(play?.53f:.68f);
+    c.levels[LAMENT]=boss?music*.49f:0;
+    c.levels[PARALLAX]=mirror?music*.53f:0;
     push(a,c);
     if (!focused) return;
     for (unsigned i=0;i<g->out[BXR_OUT_EVENTS];i++) {
@@ -279,7 +336,7 @@ Audio *audio_open(void *assets) {
         fclose(f);
 #endif
         if (!c->data || c->samples<=0) { c->samples=0; continue; }
-        if (i>=FIRST_LOOP && i<FIRST_LOOP+LOOPS) a->voice[i-FIRST_LOOP]=(Voice){.id=i,.active=true,.pitch=1};
+        for (int j=0;j<LOOPS;j++) if (i==loops[j]) a->voice[j]=(Voice){.id=i,.active=true,.pitch=1};
     }
     return a;
 }

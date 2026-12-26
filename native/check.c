@@ -177,6 +177,88 @@ static bool test_hall(Engine *g) {
     return closed>0 && closed<open*.5f;
 }
 
+// Probe the actual PCM after the limiter, including the centered spotter bus.
+static float mix_peak(Audio *a,Engine *g,bool focused) {
+    // Include the beat of space left for the final shot before a reply.
+    static float samples[2*24000];
+    audio_update(a,g,focused);
+    audio_mix(a,samples,24000);
+    float peak=0;
+    for (int i=0;i<48000;i++) {
+        if (!isfinite(samples[i]) || fabsf(samples[i])>1) return INFINITY;
+        peak=fmaxf(peak,fabsf(samples[i]));
+    }
+    return peak;
+}
+
+static bool test_channels(Engine *g) {
+    Audio *a=audio_open("assets");
+    if (!a) return false;
+    g->status[0]=1;
+    g->status[15]=g->status[41]=0;
+    g->status[72]=1;
+    g->save[28]=10;
+    g->save[29]=0;
+    g->save[127]=10<<5; // No effects or forge ambience.
+    uint32_t *e=g->events;
+    e[0]=BXR_EVENT_SOUND;
+    float data[]={1,1,NAN,NAN,NAN};
+    memcpy(e+2,data,sizeof data);
+    g->out[BXR_OUT_EVENTS]=1;
+    e[1]=28;
+    if (mix_peak(a,g,true)>.00001f) return false;
+    for (unsigned id=31;id<35;id++) {
+        g->status[28]++;
+        e[1]=id;
+        float peak=mix_peak(a,g,true);
+        if (peak<.04f || peak>.95f) return false;
+    }
+    g->out[BXR_OUT_EVENTS]=0;
+    g->status[0]=2;
+    if (mix_peak(a,g,true)>.00001f) return false;
+    g->status[0]=1;
+    g->out[BXR_OUT_EVENTS]=1;
+    g->save[127]|=10<<9; // Muting the spotter leaves no tail on resume.
+    if (mix_peak(a,g,true)>.00001f) return false;
+    g->save[127]=10<<9;
+    for (unsigned id=25;id<=30;id++) {
+        g->status[28]++;
+        e[1]=id;
+        float peak=mix_peak(a,g,true);
+        if (peak<.08f || peak>.95f) return false;
+    }
+    g->save[127]=10<<5;
+    g->save[29]=10;
+    g->out[BXR_OUT_EVENTS]=0;
+    float score=mix_peak(a,g,true);
+    if (score<.008f || score>.5f) return false;
+    g->save[29]=0;
+    for (int i=0;i<14;i++) mix_peak(a,g,true);
+    g->out[BXR_OUT_EVENTS]=1;
+    e[1]=31;
+    if (mix_peak(a,g,true)<.04f) return false;
+    g->out[BXR_OUT_EVENTS]=0;
+    mix_peak(a,g,false);
+    if (mix_peak(a,g,true)>.00001f) return false;
+    // Disconnect partway through a word, with another one in the queue.
+    // The new stream must stay silent even before its first game frame.
+    g->out[BXR_OUT_EVENTS]=1;
+    if (mix_peak(a,g,true)<.04f) return false;
+    e[1]=34;
+    audio_update(a,g,true);
+    audio_reset_stream(a);
+    float start[512];
+    audio_mix(a,start,256);
+    for (int i=0;i<512;i++) if (fabsf(start[i])>.00001f) return false;
+    g->out[BXR_OUT_EVENTS]=0;
+    if (mix_peak(a,g,true)>.00001f) return false;
+    g->out[BXR_OUT_EVENTS]=1;
+    if (mix_peak(a,g,true)<.04f) return false;
+    audio_close(a);
+    LOG("All 11 reflection recordings, independent levels, interruption and stream reset passed");
+    return true;
+}
+
 static double milliseconds(void) {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC,&t);
@@ -243,7 +325,7 @@ int main(int argc,char **argv) {
     if ((times && fclose(times)!=0) || fclose(report)!=0 || ferror(stdin)) return 14;
     glFinish();
     LOG("Rendered %u image(s) at %dx%d",count,width,height);
-    if (!test_mix(&game) || !test_hall(&game)) { WARN("Mixer test failed"); return 16; }
+    if (!test_mix(&game) || !test_hall(&game) || !test_channels(&game)) { WARN("Mixer test failed"); return 16; }
     renderer_close(renderer);
     engine_close(&game);
     screen_close(&s);

@@ -1,4 +1,4 @@
-import { State as S } from '../lib/bridge.js'
+import { State as S, optionAt } from '../lib/bridge.js'
 import { icon } from '../lib/icons.js'
 
 const modes = ['Campaign','Arcade','Survival','Daily challenge']
@@ -9,10 +9,8 @@ const groups = [
   ['Combat',[0,14,5,8,4,13]],
   ['Comfort',[1,2,3,16,17,18]],
   ['Picture',[12,15,6,7,9]],
-  ['Sound & save',[10,11]],
+  ['Sound & save',[10,11,19,20]],
 ]
-// The last two options share the final word of a save. Older saves hold zero.
-const optionAt = (p,k) => k<17 ? p[18+k] : (p[127]>>((k-17)*2))&3
 export const dared = (p,room) => (p[76+room]&2)!==0
 const help = [
   ['Shoot & survive',[
@@ -169,7 +167,7 @@ function settings(g) {
   const tips = ['New runs use these settings. Start from Rooms to change a saved campaign’s difficulty or oath. Oaths add 50% score.',
     'For seated play, choose Seated and Room scale. Every chamber can be solved without moving.',
     'Reduced motion stills decorative effects. Moving hazards stay active.',
-    'Sound controls the master volume. Every cue also has a light or a shape.']
+    'Sound controls the master volume. Spotter calls stay on screen even when muted.']
   return frame('Settings','Preferences',tabs(groups.map(q=>q[0]),page)+`
     <div class="settings-list">${groups[page][1].map(k=>{
       const label=g.label(15,k)

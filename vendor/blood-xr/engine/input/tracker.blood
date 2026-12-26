@@ -73,6 +73,7 @@ priv struct Memory {
     history: History = History {}
     /// Seconds since the hand was last seen.
     gap: f32 = 0.0
+    missing_pose: bool = false
     had_joints: bool = false
     had_pointer: bool = false
     /// The headset sends pointers for this hand's pinches, so the joints alone don't select.
@@ -246,12 +247,16 @@ priv fn step(
     let ended = m.had_pointer && !pointing
     let joints = shape.is_some()
     let bare = h.kind == bxr.abi.HAND_TRACKED_HAND
+    // A connected gamepad can still report buttons and axes after both poses go stale.
+    let controller = h.kind == bxr.abi.HAND_CONTROLLER
+    let pose = (h.tracked & (bxr.abi.TRACKED_GRIP | bxr.abi.TRACKED_AIM)) != 0
     // A hand whose joints vanish is lost even if the host still lists it. One that never had any
     // is a host that only reports pinches.
-    let seen = pointing || ended || h.kind == bxr.abi.HAND_CONTROLLER
+    let seen = pointing || ended || (controller && (f.mode == bxr.abi.MODE_FLAT || pose))
         || (bare && (joints || h.trigger > 0.0 || (!m.had_joints && h.tracked != 0)))
     if !seen {
         lose(mut s, mut m, dt)
+        m.missing_pose = controller
         return
     }
 
@@ -279,6 +284,14 @@ priv fn step(
 
     place(mut s, mut m, f, h, hand, joints, pointer, since)
     press(mut s, mut m, f, h, joints, pointing, dt)
+    // Keep the held state for release guards. A button already down when the
+    // controller comes back wasn't pressed at its new position.
+    if m.missing_pose && source == .Controller && !pointing {
+        s.select.down = false
+        s.grab.down = false
+        s.menu.down = false
+    }
+    m.missing_pose = false
     if s.source == .Hand && !pointing { pin_aim(mut s, mut m, dt) }
     if joints { read_gesture(mut s, mut m, dt) } else { s.gesture = .None }
     if s.grab.up {

@@ -1,0 +1,83 @@
+namespace veinshot
+
+test "effects and spotter volumes leave rail controls and legacy saves intact" {
+    let p = Profile { taught: true }
+    p.options[OPT_RAIL] = 1
+    p.options[OPT_REACH] = 2
+    p.options[OPT_AUDIO] = 0
+    let data = [0u32; 128]
+    for fx in 0..11u64 {
+        for voice in 0..11u64 {
+            p.options[OPT_EFFECTS] = fx
+            p.options[OPT_VOICE] = voice
+            p.encode(mut data)
+            let q = Profile.decode(data)
+            assert q.options[OPT_EFFECTS] == fx && q.options[OPT_VOICE] == voice
+            assert q.options[OPT_AUDIO] == 0 && q.options[OPT_MUSIC] == 4
+            assert q.taught && q.options[OPT_RAIL] == 1 && q.options[OPT_REACH] == 2
+        }
+    }
+    assert data[127] == 22
+    data[127] = 0xffffffff
+    let q = Profile.decode(data)
+    assert q.options[OPT_EFFECTS] == 10 && q.options[OPT_VOICE] == 10
+}
+
+test "mirror coaching is once per visit and a bank must hit a goal to earn praise" {
+    let p = Profile {}
+    let r = Run.new()
+    r.open_room(p,4)
+    assert r.spot(0.01) == 31 && note_text(r.spotter.line) == "Bank it off the mirror."
+    r.command(mut p,HALT,0)
+    assert r.spot(0.01) == 0 && r.spotter.line == 0
+    r.command(mut p,AGAIN,0)
+    for i in 0..45u64 { assert r.spot(0.06) == 0 }
+    let at = r.arena.pieces[1].pos
+    let edge = math.Vec3.Y.cross(r.arena.pieces[1].normal).normalize_or_zero()
+    assert !r.shoot(mut p,eye(),at.add(edge.scale(0.9)).sub(eye()).normalize_or_zero(),1,VESPER,0,0.0)
+    assert r.spot(0.01) == 0
+    r.arena.cues.clear()
+    r.arena.cue(BANKED,at,0)
+    assert r.spot(0.01) == 0
+    r.arena.cues.clear()
+    assert r.shoot(mut p,eye(),at.sub(eye()).normalize_or_zero(),1,VESPER,0,0.0)
+    assert r.spot(0.01) == 32 && note_text(r.spotter.line) == "Clean bank."
+    r.arena.cues.clear()
+    r.finish(mut p,true)
+    assert r.spot(0.01) == 0
+    r.arena.cues.clear()
+    for i in 0..70u64 { assert r.spot(0.05) == 0 }
+}
+
+test "only a fresh victory calls a clear, never a defeat, restored gift or immediate replay" {
+    let p = Profile {}
+    let r = Run.new()
+    r.begin(p,CAMPAIGN,0)
+    r.finish(mut p,false)
+    assert r.spot(0.03) == 0
+    r.retry(p)
+    r.finish(mut p,true)
+    assert r.spot(0.03) == 33 && note_text(r.spotter.line) == "Chamber clear."
+    let resumed = Run.new()
+    resumed.resume(p)
+    assert resumed.state == WON && resumed.spot(0.03) == 0
+    r.retry(p)
+    for i in 0..50u64 { assert r.spot(0.05) == 0 }
+    r.finish(mut p,true)
+    assert r.spot(0.03) == 0
+    r.open_room(p,35)
+    for phase in 0..3u64 {
+        for i in 0..r.arena.pieces.len() {
+            if r.arena.pieces[i].kind == WARD { assert r.damage(i,2,true) }
+        }
+        assert r.damage(r.arena.boss,50,true)
+        r.tick(mut p,0.03,eye())
+        assert r.state == PLAY && r.spot(0.03) == 0
+        r.arena.cues.clear()
+    }
+    for i in 0..r.arena.pieces.len() {
+        if r.arena.pieces[i].kind == TURRET { assert r.damage(i,2,false) }
+    }
+    r.tick(mut p,0.03,eye())
+    assert r.state == FINISHED && r.spot(0.03) == 34 && note_text(r.spotter.line) == "Keeper down."
+}

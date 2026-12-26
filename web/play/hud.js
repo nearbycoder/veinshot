@@ -1,4 +1,4 @@
-import {State as S} from '../lib/bridge.js'
+import {State as S,STATUS} from '../lib/bridge.js'
 import {drawMenu,number,padded,originLabel,cleared} from './menus.js'
 import {icon,icons} from '../lib/icons.js'
 
@@ -20,7 +20,7 @@ export function notify(message) {
 export class Display {
   constructor() {
     icons()
-    this.before = new Float32Array(72)
+    this.before = new Float32Array(STATUS)
     this.before.fill(-1000)
     this.seen = false
     this.x = -1
@@ -141,6 +141,10 @@ export class Display {
     if (fresh || s[35]!==b[35]) {
       display(nodes.note,s[35]!==0 && !(sentries && s[35]===31))
       set(nodes.note,s[35]?game.label(14,s[35]):'')
+    }
+    if (fresh || s[73]!==b[73] || s[35]!==b[35]) {
+      display(nodes.spotter,s[73]!==0 && !s[35])
+      set(nodes.spotter,s[73]?game.label(14,s[73]):'')
     }
     if (fresh || s[36]!==b[36]) {
       display(nodes.badge,s[36]!==0)

@@ -240,12 +240,12 @@ fn Lectern.map(mut l: Lectern, mut w: bxr.World, a: Art, page: u64, p: Profile) 
 }
 
 fn Lectern.settings(mut l: Lectern, mut w: bxr.World, a: Art, page: u64, p: Profile) {
-    let order = [0u64,14,5,8,4,13,1,2,3,16,17,18,12,15,6,7,9,NONE,10,11,NONE,NONE,NONE,NONE]
+    let order = [0u64,14,5,8,4,13,1,2,3,16,17,18,12,15,6,7,9,NONE,10,11,19,20,NONE,NONE]
     let group = ["Combat","Comfort","Picture","Sound"]
     let tips = ["Start from Rooms to apply new difficulty or oath. Oaths add 50%.",
                 "Snap turning and seated play are the defaults.",
                 "Reduced motion keeps hazards moving and stills the scenery.",
-                "Every cue also has a light or a shape."]
+                "Sound sets the master volume. The plaque repeats spotter calls."]
     l.title(mut w,a,group[page],tips[page])
     for i in 0..6u64 {
         let id = order[page*6+i]
@@ -326,7 +326,8 @@ fn Lectern.refresh(mut l: Lectern, mut w: bxr.World, r: Run, p: Profile, single:
                else if l.rail.holding { if r.rounds < r.mag() { 98u64 } else { 97u64 } }
                else if r.lesson == 2 && r.reloading > 0.0 { 96u64 }
                else if single && (r.lesson == 2 || r.message_time > 0.0 && r.message == 23) { 95u64 }
-               else if r.message_time > 0.0 { r.message } else if r.badge_time > 0.0 { 100+r.new_badge }
+               else if r.message_time > 0.0 { r.message } else if r.spotter.line != 0 { r.spotter.line }
+               else if r.badge_time > 0.0 { 100+r.new_badge }
                else if r.lesson > 0 { 200+r.lesson*4+r.way() } else { 0u64 }
     if l.note != note {
         l.note = note
@@ -472,7 +473,11 @@ fn Game.reach(mut g: Game, mut w: bxr.World, f: bxr.input.Frame, actors: [bxr.in
             g.desk.rail.dip += clamp(f.dt,0.0,0.075)
             if g.desk.rail.dip > 0.18 {
                 g.desk.rail.dip = 0.0
-                if g.run.hand_load() { w.haptic(main.to_u32(),0.72,64.0); g.gun.slam = 1.0 }
+                if g.run.hand_load() {
+                    g.run.arena.cue(TAKEN,g.desk.rail.bowl)
+                    w.haptic(main.to_u32(),0.72,64.0)
+                    g.gun.slam = 1.0
+                }
             }
         } else { g.desk.rail.dip = 0.0 }
     }

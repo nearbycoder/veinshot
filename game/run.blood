@@ -26,6 +26,7 @@ struct Echo {
 
 struct Run {
     arena: Arena
+    spotter: Spotter = Spotter {}
     state: u64 = LOBBY
     reveal: f32 = 0.0
     restore_seat: bool = false

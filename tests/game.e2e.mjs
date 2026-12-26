@@ -204,9 +204,16 @@ test('use the room map, bank a blocked shot, then move a weight without firing',
   await shot('dragging')
   await move(2.35,5)
   await page.mouse.up()
-  await page.waitForFunction(()=>observed.status[45]===999 && observed.status[23]>.75)
+  await page.waitForFunction(()=>observed.status[45]===999 && observed.status[9]===150)
   assert.equal(await page.evaluate(()=>observed.status[22]),0)
-  for (const target of [[-1.52,2.81,8.5],[1.52,2.81,8.5],[0,3.92,8.5]]) await shoot(page,target)
+  // The room clock includes the drag. Wait for each heart to clear the rising gate.
+  const targets=[[-1.52,2.81,8.5],[1.52,2.81,8.5],[0,3.92,8.5]]
+  for (const [i,target] of targets.entries()) {
+    await page.mouse.move(...project(...target,page.viewportSize()))
+    await page.waitForFunction(()=>observed.status[61]===1)
+    await shoot(page,target)
+    assert.equal(await page.evaluate(()=>observed.status[21]),i+1)
+  }
   await page.getByRole('heading',{name:'Room cleared'}).waitFor()
   assert.equal(await page.locator('.stars .earned').count(),3)
   clean()

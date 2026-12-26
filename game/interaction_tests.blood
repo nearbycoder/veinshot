@@ -1,6 +1,12 @@
 namespace veinshot
 
-fn vr_frame(mut w: bxr.World, mut g: Game, target: math.Vec3, trigger: bool, secondary: bool = false, eye_y: f32 = 1.55, hand: u64 = 1, stick_x: f32 = 0.0, stick_y: f32 = 0.0, bare: bool = false, free: math.Vec3 = ORIGIN, free_press: bool = false) {
+const BOTH_POSES: u32 = bxr.abi.TRACKED_AIM | bxr.abi.TRACKED_GRIP
+
+fn vr_frame(
+    mut w: bxr.World, mut g: Game, target: math.Vec3, trigger: bool, secondary: bool = false,
+    eye_y: f32 = 1.55, hand: u64 = 1, stick_x: f32 = 0.0, stick_y: f32 = 0.0, bare: bool = false,
+    free: math.Vec3 = ORIGIN, free_press: bool = false, tracked: u32 = BOTH_POSES,
+) {
     let input: [f32; 1024] = [0.0f32; 1024]
     input[bxr.abi.IN_MODE] = bxr.abi.MODE_VR.to_f32()
     input[bxr.abi.IN_DT] = 1.0 / 90.0
@@ -9,7 +15,7 @@ fn vr_frame(mut w: bxr.World, mut g: Game, target: math.Vec3, trigger: bool, sec
     input[bxr.abi.IN_HEAD+6] = 1.0
     let h = bxr.abi.IN_HANDS + hand*bxr.abi.HAND_STRIDE
     input[h] = if bare { bxr.abi.HAND_TRACKED_HAND.to_f32() } else { bxr.abi.HAND_CONTROLLER.to_f32() }
-    input[h+bxr.abi.HAND_TRACKED] = (bxr.abi.TRACKED_AIM | bxr.abi.TRACKED_GRIP).to_f32()
+    input[h+bxr.abi.HAND_TRACKED] = tracked.to_f32()
     input[h+bxr.abi.HAND_STICK_X] = stick_x
     input[h+bxr.abi.HAND_STICK_Y] = stick_y
     if trigger { input[h+bxr.abi.HAND_TRIGGER] = 1.0 }
@@ -32,7 +38,7 @@ fn vr_frame(mut w: bxr.World, mut g: Game, target: math.Vec3, trigger: bool, sec
         let at = w.rig.point_to_room(free)
         let o = bxr.abi.IN_HANDS + (1-hand)*bxr.abi.HAND_STRIDE
         input[o] = input[h]
-        input[o+bxr.abi.HAND_TRACKED] = input[h+bxr.abi.HAND_TRACKED]
+        input[o+bxr.abi.HAND_TRACKED] = BOTH_POSES.to_f32()
         if free_press { input[o+(if bare { bxr.abi.HAND_TRIGGER } else { bxr.abi.HAND_SQUEEZE })] = 1.0 }
         for id in [bxr.abi.HAND_AIM,bxr.abi.HAND_GRIP] {
             input[o+id] = at.x
@@ -522,6 +528,111 @@ test "tracking loss or changing input cannot pass a held shot to another hand" {
             assert g.run.attempts == before+1
         }
     }
+}
+
+/// Keep reporting this gamepad while either or both of its poses disappear.
+@derive(Copy)
+struct TestController {
+    hand: u64
+    stick: math.Vec2 = math.Vec2.ZERO
+    other: math.Vec3 = ORIGIN
+}
+
+fn TestController.frame(p: TestController, mut w: bxr.World, mut g: Game, trigger: bool, tracked: u32 = BOTH_POSES) {
+    vr_frame(mut w,mut g,v(0.0,3.13,-7.3),trigger,false,1.55,p.hand,p.stick.x,p.stick.y,false,p.other,false,tracked)
+}
+
+test "a connected controller without poses stops immediately and cannot fire on return" {
+    for hand in [0u64,1] {
+        for gap in [1u64,50] {
+            let w = bxr.World.new()
+            let g = setup(mut w)
+            g.profile.levels = [3u64; 36]
+            g.profile.gun = if hand == 0 { HORNET } else { PIKE }
+            g.profile.options[OPT_HAND] = 1-hand
+            g.profile.options[OPT_TRAVEL] = 2
+            g.profile.options[OPT_TURN] = 2
+            g.run.begin(g.profile,CAMPAIGN,0)
+            let pad = TestController { hand }
+            pad.stick = if hand == 0 { xy(0.0,-1.0) } else { xy(1.0,0.0) }
+            // Try a brief gap alone and a longer one with a fallback hand.
+            if gap > 1 { pad.other = v(0.25,1.12,-0.2) }
+            for i in 0..25u64 { pad.frame(mut w,mut g,false) }
+            let moved = w.rig
+            assert moved.pos.z < -0.1 || moved.yaw.abs() > 0.1
+            for i in 0..gap {
+                pad.frame(mut w,mut g,true,0)
+                assert w.rig == moved && !g.tracker.hands[hand].tracked
+                assert g.run.attempts == 0 && g.run.charge == 0.0
+            }
+            let pose = if gap == 1 { bxr.abi.TRACKED_GRIP } else { bxr.abi.TRACKED_AIM }
+            for i in 0..15u64 { pad.frame(mut w,mut g,true,pose) }
+            assert w.rig != moved && g.primary == hand && g.wait_release
+            pad.stick = math.Vec2.ZERO
+            for i in 0..6u64 { pad.frame(mut w,mut g,false,pose) }
+            assert g.run.attempts == 0 && g.run.charge == 0.0 && !g.wait_release
+            pad.frame(mut w,mut g,true,pose)
+            pad.frame(mut w,mut g,false,pose)
+            assert g.run.attempts == 1
+        }
+    }
+}
+
+test "an off-hand trigger pulled out of view cannot spend Focus on return" {
+    for gap in [1u64,50] {
+        let w = bxr.World.new()
+        let g = setup(mut w)
+        g.profile.levels = [3u64; 36]
+        g.run.begin(g.profile,CAMPAIGN,0)
+        let pad = TestController { hand: 0, other: v(0.15,1.31,-0.175) }
+        pad.frame(mut w,mut g,false)
+        for i in 0..gap { pad.frame(mut w,mut g,true,0) }
+        for i in 0..4u64 { pad.frame(mut w,mut g,true) }
+        assert g.run.meter == 1.0 && g.run.focus == 0.0
+        pad.frame(mut w,mut g,false)
+        pad.frame(mut w,mut g,true)
+        assert g.run.focus > 0.0 && g.run.attempts == 0
+    }
+}
+
+test "a gap in a snap turn is not a return to centre" {
+    for hand in [0u64,1] {
+        let w = bxr.World.new()
+        let g = setup(mut w)
+        g.profile.levels = [3u64; 36]
+        g.profile.options[OPT_TRAVEL] = 0
+        g.profile.options[OPT_TURN] = 0
+        g.run.begin(g.profile,CAMPAIGN,0)
+        let pad = TestController { hand, other: v(0.25,1.12,-0.2) }
+        pad.frame(mut w,mut g,false)
+        pad.stick = xy(1.0,0.0)
+        pad.frame(mut w,mut g,false)
+        let turned = w.rig
+        assert turned.yaw.abs() > 0.5
+        pad.frame(mut w,mut g,false,0)
+        pad.frame(mut w,mut g,false)
+        assert w.rig == turned
+        pad.stick = math.Vec2.ZERO
+        pad.frame(mut w,mut g,false)
+        pad.stick = xy(1.0,0.0)
+        pad.frame(mut w,mut g,false)
+        assert w.rig.yaw.abs() > 1.0
+    }
+}
+
+test "one left controller can snap on the first push after a teleport" {
+    let w = bxr.World.new()
+    let g = setup(mut w)
+    g.profile.levels = [3u64; 36]
+    g.profile.options[OPT_TRAVEL] = 1
+    g.profile.options[OPT_TURN] = 0
+    g.run.begin(g.profile,CAMPAIGN,0)
+    let floor = v(0.71,0.0,-1.24)
+    for i in 0..20u64 { vr_frame(mut w,mut g,floor,false,false,1.55,0,0.0,-1.0) }
+    for i in 0..6u64 { vr_frame(mut w,mut g,floor,false,false,1.55,0) }
+    assert w.rig.pos.z < -0.5 && w.rig.yaw == 0.0
+    vr_frame(mut w,mut g,floor,false,false,1.55,0,1.0)
+    assert (w.rig.yaw + bxr.interact.TURN_30).abs() < 0.001
 }
 
 test "a button reload clears the dry warning and does not queue a shot" {

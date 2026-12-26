@@ -187,6 +187,10 @@ priv fn report(r: Run, p: Profile, mut fields: [f32]) {
     fields[69] = r.spree.to_f32()
     fields[70] = r.arena.phase.to_f32()
     fields[71] = p.black().to_f32()
+    if fields.len() >= 74 {
+        fields[72] = if r.arena.reflector != EMPTY { 1.0 } else { 0.0 }
+        fields[73] = r.spotter.line.to_f32()
+    }
 }
 
 @export("bxr_save")

@@ -16,7 +16,9 @@ def append(apk: Path, folder: Path):
     with ZipFile(apk, "a") as archive:
         files = sorted(path for path in folder.rglob("*") if path.is_file())
         assert len([f for f in files if f.suffix == ".so"]) == 3
-        assert len([f for f in files if f.suffix == ".pcm"]) == 24
+        assert {f.relative_to(folder).as_posix() for f in files if f.suffix == ".pcm"} == {
+            f"assets/pcm/{i}.pcm" for i in range(35)
+        }
         for source in files:
             key = source.relative_to(folder).as_posix()
             entry = ZipInfo(key, (2026, 1, 1, 0, 0, 0))

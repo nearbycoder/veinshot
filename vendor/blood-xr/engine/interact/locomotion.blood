@@ -18,6 +18,7 @@ pub struct Turn {
 /// jolt, too short to notice as lag.
 const TURN_EASE: f32 = 0.07
 const TURN_STOP: f32 = 0.04
+const SNAP_RELEASE: f32 = 0.4
 
 /// Takes `rate` toward `want`, and returns how far that turned in `dt`. The same at any frame rate.
 priv fn eased(mut rate: f32, want: f32, dt: f32) -> f32 {
@@ -48,7 +49,7 @@ pub fn Turn.step(mut t: Turn, mut rig: bxr.input.Rig, stick_x: f32, head: math.V
     } else if t.ready && push > 0.7 {
         t.ready = false
         angle = -std.f32.copysign(t.snap, stick_x)
-    } else if push < 0.4 {
+    } else if push < SNAP_RELEASE {
         t.ready = true
     }
     if angle != 0.0 { rig.turn_about(head, angle) }
@@ -205,6 +206,9 @@ pub struct Locomotion {
     /// How much to darken the edges of the view for comfort, 0 to 1. It rises while the view
     /// slides and stays 0 for turns and teleports.
     pub vignette: f32 = 0.0
+    /// Which stick last drove the turn. Either can do it when walking is off.
+    priv turn_hand: u64 = 1
+    priv wait_center: [bool; 2] = [false; 2]
     priv swing: Swing = Swing {}
     priv shown: [Shown; 2] = [Shown {}; 2]
     priv lean: [Lean; 2] = [Lean {}; 2]
@@ -567,12 +571,20 @@ fn Locomotion.sticks(
         l.teleport.cancel(mut w)
     }
     let x: f32 = 0.0
+    if !actors[l.turn_hand].active { l.turn.rate = 0.0 }
     for h in 0..2u64 {
         let s = actors[h].stick
         if walks && h == 0 { continue }
+        // A missing stick cannot re-arm its own snap or block the other stick.
+        if !actors[h].active {
+            if !l.turn.ready { l.wait_center[h] = true }
+            continue
+        }
         // A thumb wanders up and down as it pushes to the side, which must not stop a smooth turn.
         let across = if l.turn.snap <= 0.0 { s.x * sideways(s) } else if s.x.abs() < s.y.abs() { 0.0 } else { s.x }
-        if across.abs() > x.abs() { x = across }
+        if l.turn.snap <= 0.0 || across.abs() < SNAP_RELEASE { l.wait_center[h] = false }
+        if l.wait_center[h] { continue }
+        if across.abs() > x.abs() { x = across; l.turn_hand = h }
     }
     if busy {
         // The stick is turning the marker. It must come back before it can turn the player.
@@ -581,12 +593,12 @@ fn Locomotion.sticks(
     } else {
         out.turned = l.turn.step(mut rig, x, head.pos, dt)
         if l.turn.snap > 0.0 && out.turned != 0.0 {
-            l.teleport.cues.play(mut w, .Turn, if actors[1].stick.x.abs() >= actors[0].stick.x.abs() { 1 } else { 0 }, head.pos)
+            l.teleport.cues.play(mut w, .Turn, l.turn_hand.to_u32(), head.pos)
         }
     }
     out.jumped = !(out.landed is .None) || (l.turn.snap > 0.0 && out.turned != 0.0)
     let stick = if !walks || out.landed.is_some() { math.Vec2.ZERO } else { actors[0].stick }
-    if out.landed.is_some() { l.walk.vel = math.Vec3.ZERO }
+    if out.landed.is_some() || !actors[0].active { l.walk.vel = math.Vec3.ZERO }
     let _ = l.walk.step(mut rig, stick, rig.to_world(room_head), dt)
     if l.grab_world && !busy { l.world_grab.step(mut rig, actors, hands, l.mute) }
     out
