@@ -118,6 +118,8 @@ pub struct Teleport {
     /// The wrist when the arc appeared, and the ray, steadied.
     priv wrist: f32 = 0.0
     priv ray: bxr.input.PoseFilter
+    /// Elapsed time between consecutive closed samples. The first sample starts the clock.
+    priv closing: bool = false
     priv shut_for: f32 = 0.0
     priv unsure: f32 = 0.0
     /// Where the arc led a moment ago, and a moment before that.
@@ -196,12 +198,13 @@ fn Teleport.sign(
     for h in 0..2u64 {
         let s = shown[h]
         if s.sign == .None { t.fresh[h] = true }
-        if t.hand == NONE && free[h] && t.fresh[h] && s.sign == .Ell && s.time >= SIGN_HOLD && s.finger.y < 0.6 {
+        if t.hand == NONE && free[h] && s.observed && t.fresh[h] && s.sign == .Ell && s.time >= SIGN_HOLD && s.finger.y < 0.6 {
             t.hand = h.to_u32()
             t.by_stick = false
             t.by_sign = true
             t.wrist = s.roll()
             t.ray.reset()
+            t.closing = false
             t.shut_for = 0.0
             t.unsure = 0.0
             t.since = 0.0
@@ -212,11 +215,19 @@ fn Teleport.sign(
     if !t.by_sign { return .None }
     let h = t.hand.to_u64()
     let s = shown[h]
+    // A short gap can keep the arc in place, but contributes no evidence of a landing.
+    if free[h] && !s.observed {
+        t.closing = false
+        t.shut_for = 0.0
+        return .None
+    }
     // A folding finger points back at its owner, which isn't turning away.
     let away = !s.bending && (s.finger.y > 0.87 || s.finger.dot(ahead(bxr.input.heading(head))) < -0.35)
     let opening = s.fold < FOLD_OUT
     if !free[h] || away || opening || t.unsure > UNSURE { t.fresh[h] = false; t.stop(mut w); return .None }
-    if s.shut && s.fold > STILL_FOLDED { t.shut_for += dt } else { t.shut_for = 0.0 }
+    let closed = s.shut && s.fold > STILL_FOLDED
+    t.shut_for = if closed && t.closing { t.shut_for + dt } else { 0.0 }
+    t.closing = closed
     if s.shut || s.sign != .Ell {
         // The arc waits where it was until it is clear what the hand means to do.
         t.unsure += dt

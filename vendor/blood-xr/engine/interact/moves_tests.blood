@@ -274,6 +274,61 @@ test "opening the hand, relaxing it, turning it away or losing it calls the arc 
     }
 }
 
+test "a relaxing hand stays closed for less than the landing delay" {
+    let m = mover(120.0)
+    m.dice = dice(631 * 5 + 1)
+    m.noise = 0.0015
+    m.ease(1, ell(1, 0.1, 0.0), 0.3)
+    m.wait(0.5)
+    assert m.l.teleport.aiming().is_some()
+    let to = ell(1, 0.1, 0.0)
+    to.rest = 0.3
+    to.index = 0.25
+    to.thumb = 0.1
+    to.at.y = 0.95
+    let took = m.dice.range(0.12, 0.45)
+    m.ease(1, to, took)
+    m.wait(0.5)
+    assert m.jumps == 0 && m.l.teleport.aiming() is .None
+}
+
+test "an unseen hand cannot finish closing the teleport arc" {
+    for hz in RATES {
+        let m = mover(hz)
+        m.ease(1, ell(1, 0.1, 0.0), 0.3)
+        m.wait(0.5)
+        assert m.l.teleport.aiming().is_some()
+        m.hands[1].thumb = 0.0
+        m.frame()
+        assert m.jumps == 0
+        m.hands[1].seen = false
+        m.wait(0.18)
+        assert m.jumps == 0
+        m.hands[1].seen = true
+        m.hands[1].rest = 0.1
+        m.wait(0.3)
+        assert m.jumps == 0 && m.l.teleport.aiming() is .None
+    }
+}
+
+test "a thumb out of view cannot keep turning the player" {
+    for hz in RATES {
+        let m = mover(hz)
+        m.ease(1, thumb_up(1, 0.0), 0.3)
+        m.wait(0.3)
+        m.ease(1, thumb_up(1, 1.0), 0.25)
+        m.wait(0.45)
+        assert m.turned.abs() > 0.2
+        m.clear()
+        m.hands[1].seen = false
+        m.wait(0.2)
+        assert m.turned == 0.0
+        m.hands[1].seen = true
+        m.wait(0.3)
+        assert m.turned == 0.0
+    }
+}
+
 test "a glance away from the cameras doesn't lose the arc" {
     let m = mover()
     m.ease(1, ell(1, 0.1, 0.0), 0.3)

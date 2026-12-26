@@ -510,7 +510,7 @@ priv fn Locomotion.lean_turn(
     for h in 0..2u64 {
         let k = l.lean[h]
         let s = l.shown[h]
-        let lean: Option<f32> = if free[h] && l.may(.Turn) && !l.swing.running && s.sign == .Thumb { s.lean(look) } else { .None }
+        let lean: Option<f32> = if free[h] && t.hands[h].tracked && l.may(.Turn) && !l.swing.running && s.sign == .Thumb { s.lean(look) } else { .None }
         let .Some(angle) = lean else { l.lean[h] = Lean {}; continue }
         k.until = std.f32.max(k.until - dt, 0.0)
         if angle.abs() < UPRIGHT {

@@ -24,6 +24,8 @@ const FOLD_OUT: f32 = 0.46
 @derive(Copy)
 pub struct Shown {
     pub sign: Sign = Sign.None
+    /// The pose comes from a new observation on this frame.
+    pub observed: bool = false
     /// Seconds it has lasted, or since the last one ended.
     pub time: f32 = 0.0
     /// How curled the middle, ring and little fingers are.
@@ -42,11 +44,12 @@ pub struct Shown {
 /// Reads hand `h`. A hand out of sight keeps showing what it did.
 pub fn Shown.step(mut s: Shown, t: bxr.input.Tracker, f: bxr.input.Frame, h: u64, dt: f32) {
     let state = t.hands[h]
-    if state.live && !state.tracked { return }
+    if state.live && !state.tracked { s.observed = false; return }
     if !state.live || state.source != .Hand || !f.has_joints(h) || state.shape.size <= 0.0 {
         s = Shown { time: s.time + dt }
         return
     }
+    s.observed = true
     let shape = state.shape
     let root = f.joint_pos(h, bxr.input.JOINT_THUMB_KNUCKLE)
     let tip = f.joint_pos(h, bxr.input.JOINT_THUMB_TIP)
