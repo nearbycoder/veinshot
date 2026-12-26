@@ -205,6 +205,8 @@ pub struct Locomotion {
     /// How much to darken the edges of the view for comfort, 0 to 1. It rises while the view
     /// slides and stays 0 for turns and teleports.
     pub vignette: f32 = 0.0
+    /// Which stick last drove the turn. Either can do it when walking is off.
+    priv turn_hand: u64 = 1
     priv swing: Swing = Swing {}
     priv shown: [Shown; 2] = [Shown {}; 2]
     priv lean: [Lean; 2] = [Lean {}; 2]
@@ -572,21 +574,24 @@ fn Locomotion.sticks(
         if walks && h == 0 { continue }
         // A thumb wanders up and down as it pushes to the side, which must not stop a smooth turn.
         let across = if l.turn.snap <= 0.0 { s.x * sideways(s) } else if s.x.abs() < s.y.abs() { 0.0 } else { s.x }
-        if across.abs() > x.abs() { x = across }
+        if across.abs() > x.abs() { x = across; l.turn_hand = h }
     }
     if busy {
         // The stick is turning the marker. It must come back before it can turn the player.
         l.turn.ready = false
         l.turn.rate = 0.0
+    } else if !actors[l.turn_hand].active {
+        // Stop immediately. Missing input isn't a centred stick that re-arms a snap.
+        l.turn.rate = 0.0
     } else {
         out.turned = l.turn.step(mut rig, x, head.pos, dt)
         if l.turn.snap > 0.0 && out.turned != 0.0 {
-            l.teleport.cues.play(mut w, .Turn, if actors[1].stick.x.abs() >= actors[0].stick.x.abs() { 1 } else { 0 }, head.pos)
+            l.teleport.cues.play(mut w, .Turn, l.turn_hand.to_u32(), head.pos)
         }
     }
     out.jumped = !(out.landed is .None) || (l.turn.snap > 0.0 && out.turned != 0.0)
     let stick = if !walks || out.landed.is_some() { math.Vec2.ZERO } else { actors[0].stick }
-    if out.landed.is_some() { l.walk.vel = math.Vec3.ZERO }
+    if out.landed.is_some() || !actors[0].active { l.walk.vel = math.Vec3.ZERO }
     let _ = l.walk.step(mut rig, stick, rig.to_world(room_head), dt)
     if l.grab_world && !busy { l.world_grab.step(mut rig, actors, hands, l.mute) }
     out

@@ -25,6 +25,7 @@ This distribution pins [Blood XR revision 5dfcc10](https://github.com/nearbycode
 
 | Need | Implementation |
 | --- | --- |
+| Stop stale controller input | [Tracker](../vendor/blood-xr/engine/input/tracker.blood) requires at least one current grip or aim pose in XR. The first recovered sample restores held buttons without issuing new presses. [Locomotion](../vendor/blood-xr/engine/interact/locomotion.blood) drops the missing stick's velocity and keeps a held snap turn latched. |
 | Preserve seated calibration on teleport and keep the walking boundary at floor level | [Locomotion.floor_offset](../vendor/blood-xr/engine/interact/locomotion.blood) separates the physical tracking origin from the floor. The new suspension method also cancels a pending arc and clears velocity when play stops. |
 | Use host commands and read data safely after WASM memory growth | [Experience.refresh](../vendor/blood-xr/host/core.js) and [GameBridge](../web/lib/bridge.js) rebind typed views. |
 | Gothic materials in both renderers | [GLSL generator](../vendor/blood-xr/host/gl/shaders.js) supplies stone, gilding, metal with a hall reflection, lit cores, blood, glass vials, panorama, water and one sprite look for fire, smoke, flashes, light shafts and stains. [Native generation](../native/generate.mjs) specializes shader keys from the live Blood material table, emits ABI constants and adapts output for an sRGB framebuffer. |

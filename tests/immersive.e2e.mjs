@@ -3,16 +3,16 @@ import {test} from 'node:test'
 import {fixture,eyes} from './browser.mjs'
 import * as a from '../vendor/blood-xr/host/abi.js'
 
-async function aim(page,[x,y,d]) {
-  await page.evaluate(({x,y,d})=>{
-    const right=device.controllers.right
-    right.position.set(0.13,1.03,-0.22)
+async function aim(page,[x,y,d],side='right') {
+  await page.evaluate(({x,y,d,side})=>{
+    const hand=device.controllers[side], from=side==='left' ? -0.13 : 0.13
+    hand.position.set(from,1.03,-0.22)
     // The emulator's head is at 1.25 m. The game seated rig brings it to 1.55 m.
-    const dx=x-0.13, dy=y-1.33, dz=-d+0.22
+    const dx=x-from, dy=y-1.33, dz=-d+0.22
     const w=Math.hypot(dx,dy,dz)-dz
     const n=Math.hypot(dx,dy,w)
-    right.quaternion.set(dy/n,-dx/n,0,w/n)
-  },{x,y,d})
+    hand.quaternion.set(dy/n,-dx/n,0,w/n)
+  },{x,y,d,side})
 }
 async function button(page,name,value) {
   await page.evaluate(({name,value})=>device.controllers.right.updateButtonValue(name,value),{name,value})
@@ -125,6 +125,58 @@ test('losing the viewer pose suspends play, then the headset desk resumes withou
   assert.equal(await page.evaluate(()=>observed.status[22]),1)
   await page.evaluate(()=>testSession.end())
   await page.getByRole('heading',{name:'Paused'}).waitFor()
+  clean()
+})
+
+test('a connected XR controller can lose both poses without walking or firing at the last target',async t=>{
+  const {page,loaded,progress,clean}=await fixture(t,{headset:true,viewport:{width:560,height:350},path:'play/?go=campaign'})
+  await page.evaluate(()=>{
+    const p=observed.profile.slice()
+    p[20]=2 // Smooth walking with the left stick and gun in the same hand.
+    p[22]=1
+    p[127]|=16
+    localStorage.setItem('veinshot.profile.v1',JSON.stringify([...p]))
+  })
+  await page.reload()
+  await loaded()
+  await page.getByRole('button',{name:/Enter VR/}).click()
+  await page.waitForFunction(()=>observed.x.input[3]===1 && observed.status[0]===1)
+  await aim(page,eyes[1],'left')
+  await page.waitForFunction(()=>observed.status[61]===1)
+  const z=a.IN_HEAD+2
+  await page.evaluate(()=>{
+    const left=[...testSession.inputSources].find(s=>s.handedness==='left' && s.gamepad)
+    const pose=XRFrame.prototype.getPose
+    XRFrame.prototype.getPose=function(space,ref) {
+      if (window.lost && (space===left.gripSpace || space===left.targetRaySpace)) return null
+      return pose.call(this,space,ref)
+    }
+    device.controllers.left.updateAxes('thumbstick',0,-1)
+  })
+  await page.waitForFunction(z=>observed.x.input[z]<-.05,z)
+  await page.evaluate(()=>{window.lost=true})
+  await progress(3)
+  const stopped=await page.evaluate(z=>observed.x.input[z],z)
+  await page.evaluate(()=>device.controllers.left.updateButtonValue('trigger',1))
+  await progress(12)
+  const input=await page.evaluate(()=>[...observed.x.input])
+  assert.equal(input[a.IN_HANDS],a.HAND_CONTROLLER)
+  assert.equal(input[a.IN_HANDS+a.HAND_TRACKED],0)
+  assert.equal(input[a.IN_HANDS+a.HAND_STICK_Y],-1)
+  assert.equal(input[a.IN_HANDS+a.HAND_TRIGGER],1)
+  assert.equal(input[z],stopped)
+  await page.evaluate(()=>{window.lost=false})
+  await progress(4)
+  assert.ok(await page.evaluate(z=>observed.x.input[z],z)<stopped)
+  assert.equal(await page.evaluate(()=>observed.status[22]),0)
+  await page.evaluate(()=>{
+    device.controllers.left.updateAxes('thumbstick',0,0)
+    device.controllers.left.updateButtonValue('trigger',0)
+  })
+  await progress(4)
+  await page.evaluate(()=>device.controllers.left.updateButtonValue('trigger',1))
+  await page.waitForFunction(()=>observed.status[22]>0)
+  await page.evaluate(()=>testSession.end())
   clean()
 })
 

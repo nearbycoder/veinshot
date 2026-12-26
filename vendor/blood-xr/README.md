@@ -11,7 +11,8 @@ Android compiler wrapper are adapted from the same revision.
 
 * [host/core.js](host/core.js) exposes a refresh operation so extensions that grow WASM memory can rebind the frame views immediately.
 * [host/gl/shaders.js](host/gl/shaders.js) adds the surface treatments, panorama, water and lighting used by Veinshot.
-* [engine/interact/locomotion.blood](engine/interact/locomotion.blood) keeps seated height calibration separate from the floor used for walking and teleporting. Its suspension API clears arcs and movement when opening menus.
+* [engine/input/tracker.blood](engine/input/tracker.blood) requires an aim or grip pose for headset controllers. Buttons held across a tracking gap resume without a new press.
+* [engine/interact/locomotion.blood](engine/interact/locomotion.blood) keeps seated height calibration separate from the floor used for walking and teleporting. Its suspension API clears arcs and movement when opening menus. Losing the stick's controller stops walking or turning without rearming a snap.
 * The font license uses LF line endings.
 
 The [native host](../../native) and [replay tests](../../docs/native.md) live alongside the engine. The Khronos and OS adapters use the frame contract already defined in Blood XR.

@@ -8,7 +8,7 @@ Run commands from the repository root after [installing the toolchain](../README
 | --- | --- |
 | `npm test` | Blood type checking, unit and integration cases, a release web build, WASM interface, WebXR host tests, content, asset and link checks |
 | `BLOOD_NO_VERDICT_CACHE=1 blood test game` | Rerun Blood simulations without cached test results |
-| `npm run e2e` | Chromium, real pointer and touch events, a simulated Quest 3 WebXR session using IWER with pose loss and recovery, the website, both galleries, playback, captions, early taps, sound, saved gift choices, a mirror route, a weight puzzle and offline reload |
+| `npm run e2e` | Chromium, real pointer and touch events, a simulated Quest 3 WebXR session using IWER with independent viewer and controller pose loss and recovery, the website, both galleries, playback, captions, early taps, sound, saved gift choices, a mirror route, a weight puzzle and offline reload |
 | `npm run native:test` | 2,000 native vs WASM HUD snapshots, offscreen GLES readbacks, left and right views, listener movement, hall reverb, Focus filter and mute |
 | `npm run perf` | Two warmed tours, draw-list sizes and timings for 3,564 measured frames each in flat and simulated stereo modes |
 | `npm run perf:gles` | Optional Linux two-pass GLES benchmark covering every room, with GPU completion fences |
@@ -71,6 +71,7 @@ This is a local regression baseline. It excludes headset composition, audio, har
 
 1. Start seated. Check eye height, text legibility, stereo alignment, clear view of the closest low targets, comfortable reach to the rack and the bowl, rail height and recenter. Check both gun hands.
 2. Play the lesson with controllers and again with bare hands. Check that taking a charge and touching it to the gun feels reliable. Then shoot a chalice, reload, grip a weight, pause, resume and switch weapons. Check profile changes, focus loss, disconnected controllers and a move between hands and controllers.
+   With smooth movement and a left-handed gun, hold the left stick forward. If the controller loses both poses while connected, movement must stop. Pull the trigger during the gap and keep holding it. Movement should resume when tracking returns. Firing must wait for a release and a fresh press.
 3. When hands are available, test menu pinches, drag and release, off-hand focus and loss of tracking during a charge. Verify that a release after tracking loss never fires the lance.
 4. With adequate clear space, try standing, physical leaning, snap turns and optional teleport. Recenter after moving. Check comfort vignette, large HUD, reduced motion, flash suppression and strong aim assist.
 5. Compare audio left/right position when turning. Check background, resume, independent sound and music levels, re-entry to XR and persistent saves after cold launch.
