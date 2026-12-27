@@ -62,7 +62,7 @@ Open [localhost:4173](http://localhost:4173/). The following commands run from t
 
 | Command | Purpose |
 | --- | --- |
-| `npm run build` | Compile Blood 0.0.19 and assemble a complete static site in `dist/` |
+| `npm run build` | Compile Blood 0.0.24 and assemble a complete static site in `dist/` |
 | `npm run bundle` | Rebuild and verify `reports/site/veinshot-web.zip` with Python 3 |
 | `npm start` | Serve that directory on loopback |
 | `npm test` | Check Blood, simulate rooms and loadouts, rebuild, then test the distribution and host |
