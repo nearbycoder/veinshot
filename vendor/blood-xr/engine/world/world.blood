@@ -189,9 +189,7 @@ pub fn World.write_stream(mut w: World, id: MeshId, f: |mut [f32], mut [u32]| ->
     assert w.meshes[i].stream
     let verts = w.meshes[i].mesh.verts.len()
     let most = w.meshes[i].mesh.indices.len()
-    let (vertices, indices) = f(
-        mut w.meshes[i].mesh.verts.slice_mut(0, verts), mut w.meshes[i].mesh.indices.slice_mut(0, most),
-    )
+    let (vertices, indices) = f(mut w.meshes[i].mesh.verts[..], mut w.meshes[i].mesh.indices[..])
     assert vertices * bxr.abi.VERTEX_STRIDE <= verts && indices <= most
     w.stream_rev += 1
     w.meshes[i].rev = w.stream_rev

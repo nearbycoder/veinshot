@@ -9,7 +9,7 @@ The environments, guns, projectiles, mechanisms, enemies and effects are built b
 ## Engine and toolchain
 
 * [Blood XR](vendor/blood-xr/README.md), copyright © 2026 Josh Hamilton, [MIT](vendor/blood-xr/LICENSE). Revision [5dfcc10](https://github.com/nearbycoder/blood-xr/tree/5dfcc100f41668ed5d7a519832dc43625283fdbc) supplies the selected engine and host modules, glyph atlas and the basis of the compiler bootstrap, export interface and Android compiler wrapper. This distribution extends locomotion calibration, suspension, core view refresh and GLSL generation.
-* [Blood](https://github.com/anomalyco/blood/tree/2d107f137191b2c89b36998034017627a48fbf34) 0.0.19 including the standard library and math package, copyright © 2026 Anomaly, [MIT](licenses/blood/LICENSE). See its [notices](licenses/blood/THIRD-PARTY-NOTICES.md) and [Unicode license](licenses/blood/UNICODE-LICENSE.txt).
+* [Blood](https://github.com/anomalyco/blood/tree/41b020de0f8213cccfbd1d538d937ca0eb4b9c1a) 0.0.24 including the standard library and math package, copyright © 2026 Anomaly, [MIT](licenses/blood/LICENSE). See its [notices](licenses/blood/THIRD-PARTY-NOTICES.md) and [Unicode license](licenses/blood/UNICODE-LICENSE.txt).
 
 ## Fonts
 
